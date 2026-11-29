@@ -258,6 +258,11 @@ function WordsCard({ n, settings, setSettings }) {
           {settings.plainWords ? 'On' : 'Off'}
         </SetSwitch>
       </SetField>
+      <SetField label="Sounds" hint="Little chimes: when the cloud GPU is up and running, a tick as each queued video finishes, and when the render queue is done.">
+        <SetSwitch checked={settings.soundEffects !== false} onChange={(on) => set({ soundEffects: on })}>
+          {settings.soundEffects !== false ? 'On' : 'Off'}
+        </SetSwitch>
+      </SetField>
       <SetField label="For example">
         <div className="set-words words-exact">
           {WORD_SAMPLES.map(([a, b]) => (

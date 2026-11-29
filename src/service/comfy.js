@@ -29,6 +29,9 @@ export class Comfy {
     // The person's own cloud (Modal, RunPod): a CloudPrep (cloudprep.js), set by the app. It answers model lists
     // without waking the GPU and puts a graph's models and LoRAs in the cloud's storage before it's queued.
     this.prep = null
+    // Modal (main sets it): async, throws when a request would boot a container the person didn't start —
+    // no cloud GPU starts on its own, even with cloud mode selected.
+    this.gate = null
   }
 
   // Whether this ComfyUI runs on Linux or a Mac, where its model lists use forward slashes. Techlit Studio's own cloud and
@@ -71,6 +74,7 @@ export class Comfy {
   }
 
   async req(route, opts = {}) {
+    if (this.gate) await this.gate()
     try {
       return await this.once(route, opts)
     } catch (err) {

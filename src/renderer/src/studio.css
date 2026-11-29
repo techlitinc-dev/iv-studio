@@ -20510,6 +20510,43 @@ html.chat-window body {
   gap: 8px;
   margin-top: 10px;
 }
+/* the queue page's cloud GPU row: state, the Start button, the rule */
+.rqueue-gpu {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+/* Create's enhancer toggle under the prompt, and its before/after */
+.enhance-field {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.enhance-field .check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.enhance-field .check input {
+  margin-top: 3px;
+}
+.enhance-preview {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+}
+/* the saved-shots bar sits right under the templates bar, tighter */
+.savedshots-bar {
+  margin-top: 0;
+}
 /* the shot picker, grouped by scene */
 .rqueue-pick {
   display: grid;
@@ -20546,6 +20583,45 @@ html.chat-window body {
 }
 .rqueue-shot.off {
   opacity: 0.45;
+}
+.rqueue-shot-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.rqueue-note {
+  font-weight: 400;
+}
+/* the director's take pick on an upscale row */
+.rqueue-takes {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+.rqueue-takes + .dim {
+  margin-left: 0;
+}
+.take-chip {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 1px 7px;
+  background: none;
+  cursor: pointer;
+}
+.take-chip.on {
+  border-color: var(--pink, #e2547a);
+  color: var(--pink, #e2547a);
+}
+/* the interrupted queue's resume banner */
+.rqueue-resume {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
 }
 
 /* ---------- Story explorer: stats, proportional timeline, navigator tree ---------- */

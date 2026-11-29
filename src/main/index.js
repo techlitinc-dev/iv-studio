@@ -46,6 +46,8 @@ import { Reframes } from '../service/reframe'
 import { offeredFx, CLIP_FX, FreefieldApps } from '../service/freefield'
 import { ClayPreviz } from '../service/claypreviz'
 import { RenderQueue, estimate as queueEstimate } from '../service/renderqueue'
+import { SavedShots } from '../service/savedshots'
+import { enhancePrompt } from '../service/promptenhance'
 import { DEFAULT_TRACKS } from '../service/timeline'
 import { SCENE_KINDS, SIZZLE_FORMATS, Sizzles } from '../service/sizzle'
 import { initUpdater, updateState, MANUAL as UPDATE_MANUAL } from './updater'
@@ -193,6 +195,7 @@ let sounds = null
 let images = null
 let civitai = null
 let runpodWake = null // starts a RunPod pod when the last one idled off (set up with the cloud handlers)
+let modalGate = null // refuses Modal requests that would boot a container on their own (set up with the cloud handlers)
 let cloudPrepFor = null // (provider, comfy) => the CloudPrep for the person's own cloud (set up with the cloud handlers)
 let cloudVoice = null // () => the voice engine on the person's own cloud while rendering there, else null (cloud handlers)
 const pending = new Set() // job ids the window is waiting on
@@ -375,6 +378,12 @@ function makeStudio() {
   // Settings → Your PC → First renders: the size every hunt uses when it names none of its own
   studio.previewSize = () => savedPreviewMp(readSettings(BASE))
   if (onRunPod) studio.comfy.waker = () => runpodWake?.()
+  // Modal boots a container on any request to its address: with no auto-start, only a person-started GPU or a
+  // running cloud task (setup) may pass (the gate itself is defined with the cloud handlers)
+  if (s.target === 'cloud' && (s.cloudProvider || 'modal') === 'modal') studio.comfy.gate = () => modalGate?.()
+  // the prompt enhancer (promptenhance.js): Create's "Enhance" toggle and the queue's saved shots both come
+  // through generatePreviews, so the pass lives here, on the writer picked in Settings → Prompt writer
+  studio.promptEnhance = (asked) => enhancePrompt(asked, { writer: writerOf(readSettings(BASE)), gpuBusy: () => studio.gpuBusy?.() })
   // the person's own cloud: model lists without a GPU, and a render's models and LoRAs put there first (cloudprep.js)
   if (s.target === 'cloud' && (onRunPod || ((s.cloudProvider || 'modal') === 'modal' && s.cloud?.url))) {
     const comfy = studio.comfy
@@ -1378,8 +1387,11 @@ app.whenReady().then(() => {
   const customFlows = new CustomFlows({ dataDir: DATA, studio: () => studio })
   // Feature films (feature.js): acts and sequences over the productions above, with the trailer (a Sizzle) and songs (Music)
   const features = new Features({ dataDir: DATA, productions: () => productions, edits: () => edits, studio: () => studio, writer: () => writerOf(readSettings(BASE)), onChange: (id) => send('features:changed', { id }) })
-  // The overnight render queue (renderqueue.js): every pending shot of a film, one after another, with progress
-  const renderQueue = new RenderQueue({ studio: () => studio, productions: () => productions, features: () => features, onEvent: (s) => send('renderqueue:state', s) })
+  // The overnight render queue (renderqueue.js): every pending shot of a film, one after another, with progress.
+  // kind 'saved' renders the person's saved shots (savedshots.js) instead. When a run ends — done, failed or
+  // cancelled — the cloud GPU is shut down (queueEnded, with the cloud handlers below), never left billing.
+  const savedShots = new SavedShots({ dataDir: DATA })
+  const renderQueue = new RenderQueue({ studio: () => studio, productions: () => productions, features: () => features, savedShots: () => savedShots, onEvent: (s) => send('renderqueue:state', s), onEnd: () => queueEnded(), file: path.join(DATA, 'render-queue.json') })
   handle('renderqueue:pending', (kind, id, mode = 'previz', speed = 'balanced', retakes = false) => {
     const items = renderQueue.board(kind, id, mode, retakes)
     return { items, estimate: queueEstimate(items.filter((i) => i.queueable), speed, mode) }
@@ -1387,6 +1399,9 @@ app.whenReady().then(() => {
   handle('renderqueue:start', (opts) => renderQueue.start(opts))
   handle('renderqueue:cancel', () => renderQueue.cancel())
   handle('renderqueue:state', () => renderQueue.state())
+  // the app closed mid-night: follow the jobs still on ComfyUI and run what's left; and failures only, again
+  handle('renderqueue:resume', () => renderQueue.resume())
+  handle('renderqueue:retry', () => renderQueue.retry())
   handle('features:list', () => features.list())
   handle('features:get', (id) => features.get(id))
   handle('features:create', (opts) => features.create(opts))
@@ -1529,6 +1544,10 @@ app.whenReady().then(() => {
   handle('productions:drawAngles', async (id, locationId, opts) => {
     await voices.release()
     return productions.drawAngles(id, locationId, opts)
+  })
+  handle('productions:drawPlaces', async (id, opts) => {
+    await voices.release()
+    return productions.drawPlaces(id, opts)
   })
   // The editor's full-screen workspace: the window itself goes full screen too.
   // Film craft (filmcraft.js, after Sam Wasserman's Slate): the cinematography setups and coverage plans, and the
@@ -1870,13 +1889,13 @@ app.whenReady().then(() => {
     return { pods, volumeGone }
   })
   // The Cloud page's Sync LoRAs button: every LoRA and RefMod on this PC to the volume, new and changed ones only.
-  // Starts the pod when it's off (the person asked); after a fresh start the wake's own sync has already run, and
-  // this one finds nothing left (the ledger), so it costs nothing.
+  // Starts the pod when it's off (the person asked — one of the few places a pod may start); after a fresh start
+  // the wake's own sync has already run, and this one finds nothing left (the ledger), so it costs nothing.
   handle('cloud:syncLoras', () =>
     cloudTask('syncing LoRAs to your cloud', async () => {
       const s = readSettings(BASE)
       if (s.target !== 'cloud' || (s.cloudProvider || 'modal') !== 'runpod') throw new Error('Syncing LoRAs is for your own RunPod cloud: set it up and switch rendering to it on the Cloud page.')
-      await wakeRunpod()
+      await wakeRunpod({ create: true })
       return cloudPrepFor('runpod', null).syncLocal()
     })
   )
@@ -1889,14 +1908,42 @@ app.whenReady().then(() => {
     await shell.openExternal(`${url.replace(/\/$/, '')}/?iv_token=${runpodToken()}`)
     return { ok: true }
   })
-  // A running pod's address: the current one when its ComfyUI answers, else a booting one of ours, else a new
-  // pod in the volume's data center. Single flight: the window and a render asking at once start one pod.
+  // The render queue ended (done, failed or cancelled): shut the cloud GPU down, so a finished night never
+  // leaves a pod billing. This PC and Comfy Cloud have nothing to stop.
+  const queueEnded = async () => {
+    const s = readSettings(BASE)
+    if (s.target !== 'cloud') return
+    const p = s.cloudProvider || 'modal'
+    try {
+      if (p === 'runpod') await runpod.stopAll()
+      else if (p === 'modal') {
+        if (!cloud.toolkitReady()) return
+        await cloud.stopGpu()
+        modalStarted = false
+      } else return
+      send('cloud:gpuOff', { body: 'The render queue is done, so the cloud GPU was shut down. Start it again when you want to render.' })
+    } catch (err) {
+      send('cloud:log', `Could not shut the cloud GPU down after the queue: ${err.message}`)
+    }
+  }
+  // Modal's cloud boots a container on any request to its address (scale to zero). With no auto-start that may
+  // happen only when the person started the GPU (cloud:wake) or a cloud task is running (setup); anything else
+  // is refused with words instead of quietly billing a cold start.
+  let modalStarted = false
+  modalGate = async () => {
+    if (modalStarted || cloudBusy) return
+    throw new Error('The cloud GPU is off, and Techlit Studio doesn’t start it on its own. Start it on the Cloud page or the Render queue page, then render again.')
+  }
+  // A running pod's address: the current one when its ComfyUI answers, else a booting one of ours. With create,
+  // a new pod in the volume's data center when none is up — only the person's own asks (the Cloud page's Start,
+  // Sync LoRAs, the RunPod setup) pass create: a render, a model download or a LoRA sync never boots a GPU on
+  // its own. Single flight: the window and a render asking at once start one pod.
   // A pod may start only while rendering is switched to this cloud (Cloud page → Render on → The cloud): in
   // This-PC mode nothing here may wake a GPU, whatever calls it (a render, Sync LoRAs, the storage view). The
   // one deliberate exception is the RunPod Set up flow (evenLocal): it runs from My PC by design, and its pod
   // installs ComfyUI onto the volume while the person watches.
   let waking = null
-  const wakeRunpod = ({ evenLocal = false } = {}) =>
+  const wakeRunpod = ({ evenLocal = false, create = false } = {}) =>
     (waking ||= (async () => {
       const s = readSettings(BASE)
       if (!evenLocal && (s.target !== 'cloud' || (s.cloudProvider || 'modal') !== 'runpod')) throw new Error('Techlit Studio renders on This PC, so no cloud GPU will start. Switch Render on to the cloud on the Cloud page first.')
@@ -1924,6 +1971,7 @@ app.whenReady().then(() => {
         }
         let url = current ? r.url : (await runpod.pods())[0]?.url
         if (!url) {
+          if (!create) throw new Error('No cloud GPU is running, and Techlit Studio doesn’t start one on its own. Start it on the Cloud page or the Render queue page, then try again.')
           if (cloudBudgetCheck(cloudBudget(), cloudToday()).over) throw overBudgetError()
           send('cloud:log', 'Starting a cloud GPU on RunPod…')
           t.start('pod', 'Asking RunPod for a GPU')
@@ -2399,25 +2447,33 @@ app.whenReady().then(() => {
     if (provider() === 'comfycloud') throw new Error('Comfy Cloud runs no GPU of yours between renders, so there is nothing to shut down.')
     if (provider() === 'runpod') return runpod.stopAll()
     if (!cloud.toolkitReady()) throw new Error('The cloud tools are not installed.')
+    modalStarted = false
     return cloud.stopGpu()
   })
-  // Wakes the cloud GPU (a cold start loads ComfyUI; Modal holds the request until it is up).
+  // Wakes the cloud GPU (a cold start loads ComfyUI; Modal holds the request until it is up). This is the
+  // person's own Start: the one place a pod or container may be created on demand.
   handle('cloud:wake', async () => {
     const t0 = Date.now()
     if (provider() === 'runpod') {
-      studio.comfy.url = await wakeRunpod()
+      studio.comfy.url = await wakeRunpod({ create: true })
       const stats = await studio.comfy.req('/system_stats', { timeout: 60000 })
       return { seconds: Math.round((Date.now() - t0) / 1000), gpu: stats.devices?.[0]?.name }
     }
     if (cloudBudgetCheck(cloudBudget(), cloudToday()).over) throw overBudgetError()
-    for (;;) {
-      try {
-        const stats = await studio.comfy.req('/system_stats', { timeout: 600000 })
-        return { seconds: Math.round((Date.now() - t0) / 1000), gpu: stats.devices?.[0]?.name }
-      } catch (err) {
-        if (!err.starting || Date.now() - t0 > 900000) throw err
-        await new Promise((r) => setTimeout(r, 5000))
+    modalStarted = true
+    try {
+      for (;;) {
+        try {
+          const stats = await studio.comfy.req('/system_stats', { timeout: 600000 })
+          return { seconds: Math.round((Date.now() - t0) / 1000), gpu: stats.devices?.[0]?.name }
+        } catch (err) {
+          if (!err.starting || Date.now() - t0 > 900000) throw err
+          await new Promise((r) => setTimeout(r, 5000))
+        }
       }
+    } catch (err) {
+      modalStarted = false
+      throw err
     }
   })
   // openai: the OpenAI-compatible server's answer ({ ok, url, models, error } plus the chosen model), only when it's the writer
@@ -3608,6 +3664,14 @@ app.whenReady().then(() => {
   handle('createmem:clearLast', (kind) => createMem.clearLast(kind))
   handle('createmem:saveTemplate', (kind, t) => createMem.saveTemplate(kind, t))
   handle('createmem:deleteTemplate', (kind, id) => createMem.deleteTemplate(kind, id))
+  // Saved shots (savedshots.js): Create's whole configuration kept per shot, for the queue's render-all
+  handle('savedshots:list', () => savedShots.list())
+  handle('savedshots:get', (id) => savedShots.get(id))
+  handle('savedshots:save', (shot) => savedShots.save(shot))
+  handle('savedshots:remove', (id) => savedShots.remove(id))
+  handle('savedshots:move', (id, dir) => savedShots.move(id, dir))
+  // The prompt enhancer's preview (promptenhance.js): the same pass a render runs when the shot's toggle is on
+  handle('prompt:enhance', (req) => enhancePrompt(req, { writer: writerOf(readSettings(BASE)), gpuBusy: () => studio.gpuBusy?.() }).then((prompt) => ({ prompt })))
   handle('cast:list', () => studio.cast.members())
   handle('cast:places', () => studio.cast.places())
   handle('cast:savePlace', (place) => studio.cast.savePlace(place))

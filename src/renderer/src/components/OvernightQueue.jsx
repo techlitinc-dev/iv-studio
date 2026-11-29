@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { SPEEDS, SPEED_IDS } from '../../../service/speed'
 import { Step, Choices, Summary, SummaryDock, SummaryFrame } from './FlowKit'
 import Stage from './Stage'
 
-// Render queue (its own sidebar page, renderqueue.js): the shots you pick of a film, rendered one after another
-// overnight. Previz mode hunts takes; final mode also finishes (filmed shots go straight to the finish). Takes
-// and quality up front, progress per shot and overall, a sound when the night is done. The queue drives the
-// film's own flow; it changes nothing about how shots render.
+// Render queue (its own sidebar page, renderqueue.js): the shots you pick, rendered one after another —
+// a film's storyboard shots, or your saved shots (savedshots.js) with every setting they were saved with.
+// Previz mode hunts takes; final mode also finishes. Progress per shot and overall; the sounds (a tick per
+// finished video, the done chime) play app-wide from App.jsx. In cloud mode the GPU starts only from here
+// (or the Cloud page) — never on its own — and shuts down when the queue ends.
 const TAKES = [
   [1, '1 take', 'Quickest; reroll later if it misses'],
   [2, '2 takes', 'A choice per shot'],
@@ -17,48 +18,75 @@ const MODES = [
   ['previz', 'Previz render', 'Hunt takes for the picked shots — fast, small, for judging the film'],
   ['final', 'Final render', 'New shots: takes, then finish take 1. Filmed shots: straight to the finish']
 ]
+// saved shots only: upscale the best take of each shot's latest run, all with one common setup
+const UPSCALE_MODE = ['upscale', 'Upscale', 'Preview to upscale: the best take of each shot’s latest run, all with one common setup']
+const DLSS_STYLES = ['Default', 'Natural', 'Cinematic']
 const fmtDur = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`)
 
-// a two-note chime when the night is done, made with WebAudio (no sound file needed)
-function chime() {
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)()
-    const note = (f, at, len) => {
-      const o = ctx.createOscillator()
-      const g = ctx.createGain()
-      o.type = 'sine'
-      o.frequency.value = f
-      g.gain.setValueAtTime(0.0001, at)
-      g.gain.exponentialRampToValueAtTime(0.25, at + 0.03)
-      g.gain.exponentialRampToValueAtTime(0.0001, at + len)
-      o.connect(g).connect(ctx.destination)
-      o.start(at)
-      o.stop(at + len + 0.05)
-    }
-    note(660, ctx.currentTime, 0.35)
-    note(880, ctx.currentTime + 0.22, 0.6)
-    setTimeout(() => ctx.close(), 1500)
-  } catch {}
-}
-
-export default function OvernightQueue({ notify }) {
+export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
+  const remote = !!setup?.remote
   const [films, setFilms] = useState([]) // [{ key: 'feature:id' | 'project:id', name, group }]
-  const [filmId, setFilmId] = useState('')
+  const [filmId, setFilmId] = useState('') // 'saved' or a film key
   const [mode, setMode] = useState('previz')
   const [takes, setTakes] = useState(2)
   const [speed, setSpeed] = useState('balanced')
   const [retakes, setRetakes] = useState(false)
+  // the upscale queue's one common setup for every shot: the sharpener and its size
+  const [up, setUp] = useState({ engine: 'seedvr2', resolution: 1080, scale: 2, strength: 0.8, style: 'Default', detail: 0 })
+  const setU = (patch) => setUp((u) => ({ ...u, ...patch }))
+  // the director's own take per shot (upscale), over the ranking's best: { shotId: candidate }
+  const [takePicks, setTakePicks] = useState({})
+  // saved queue: skip shots that already have takes; chain: each shot continues the previous shot's take
+  const [skipFilmed, setSkipFilmed] = useState(false)
+  const [chain, setChain] = useState(false)
+  // how many shots render at once (saved and upscale only; a chain is single file)
+  const [parallel, setParallel] = useState(1)
   const [sound, setSound] = useState(true)
   const [pending, setPending] = useState(null) // { items, estimate }
   const [picked, setPicked] = useState(() => new Set()) // the shots in the queue, by shotId
   const [q, setQ] = useState(null) // the queue's live state
-  const wasRunning = useRef(false)
+  const [gpu, setGpu] = useState(null) // the cloud GPU's usage read (cloud:usage), when rendering on the cloud
+  const [starting, setStarting] = useState(false)
+  // the sounds switch is the app's soundEffects setting (Settings), so the GPU-ready sound follows it too
+  useEffect(() => {
+    window.ivstudio.settings.get().then((s) => setSound(s.soundEffects !== false), () => {})
+  }, [])
+  const setSoundSaved = (on) => {
+    setSound(on)
+    window.ivstudio.settings.set({ soundEffects: on }).catch(() => {})
+  }
+  // the cloud GPU's state, for the Start row: polled, never woken by the poll (cloud:usage only lists)
+  useEffect(() => {
+    if (!remote) return
+    let live = true
+    const poll = () => window.ivstudio.cloud.usage().then((u) => live && setGpu(u), () => {})
+    poll()
+    const t = setInterval(poll, 10000)
+    return () => {
+      live = false
+      clearInterval(t)
+    }
+  }, [remote])
+  const gpuUp = !remote || !!gpu?.hosted || !!gpu?.running?.length
+  async function startGpu() {
+    setStarting(true)
+    try {
+      const w = await window.ivstudio.cloud.wake()
+      notify(`Cloud GPU ready${w.gpu ? ` (${w.gpu.replace(/^cuda:\d+ /, '').replace(/ : \w+$/, '')})` : ''} in ${w.seconds} s.`, 'ok')
+      setGpu(await window.ivstudio.cloud.usage().catch(() => null))
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setStarting(false)
+    }
+  }
   useEffect(() => {
     ;(async () => {
       const [fs, ps] = await Promise.all([window.ivstudio.features.list().catch(() => []), window.ivstudio.productions.list().catch(() => [])])
       const full = await Promise.all(fs.map((f) => window.ivstudio.features.get(f.id).catch(() => null)))
       const inFeature = new Set(full.filter(Boolean).flatMap((f) => (f.sequences || []).map((s) => s.id)))
       const list = [
+        { key: 'saved', name: 'Saved shots', group: 'Create' },
         ...fs.map((f) => ({ key: `feature:${f.id}`, name: f.name, group: 'Feature films' })),
         ...ps.filter((p) => !inFeature.has(p.id)).map((p) => ({ key: `project:${p.id}`, name: p.name, group: 'Projects' }))
       ]
@@ -66,24 +94,21 @@ export default function OvernightQueue({ notify }) {
       if (list.length) setFilmId((v) => v || list[0].key)
     })()
     window.ivstudio.renderQueue.state().then(setQ, () => {})
-    const off = window.ivstudio.renderQueue.onState((s) => {
-      setQ(s)
-      if (wasRunning.current && !s.running && s.finishedAt && !s.cancelled) {
-        if (sound) chime()
-        notify(`The queue is done: ${s.done} of ${s.total} shot${s.total === 1 ? '' : 's'} rendered${s.failed ? `, ${s.failed} failed` : ''}.`, s.failed ? 'error' : 'info')
-      }
-      wasRunning.current = s.running
-    })
+    const off = window.ivstudio.renderQueue.onState(setQ)
     return off
-  }, [sound])
+  }, [])
+  const saved = filmId === 'saved'
+  const upscaling = mode === 'upscale'
   useEffect(() => {
     if (!filmId) return
-    const [kind, id] = filmId.split(':')
+    const [filmKind, filmKey] = filmId.split(':')
+    const [kind, id] = upscaling ? ['upscale', saved ? '' : filmKey] : saved ? ['saved', ''] : [filmKind, filmKey]
     window.ivstudio.renderQueue.pending(kind, id, mode, speed, retakes).then((p) => {
       setPending(p)
       setPicked(new Set(p.items.filter((i) => i.queueable).map((i) => i.shotId))) // every renderable shot picked by default
+      setTakePicks({}) // a new source or mode: the take picks start over from the ranking's best
     }, () => setPending(null))
-  }, [filmId, mode, speed, retakes])
+  }, [filmId, mode, speed, retakes, saved, upscaling])
   const running = !!q?.running
   const items = pending?.items || []
   // the shots grouped by scene, in story order, for the picker
@@ -93,11 +118,14 @@ export default function OvernightQueue({ notify }) {
     if (!groups.length || groups[groups.length - 1].key !== key) groups.push({ key, shots: [] })
     groups[groups.length - 1].shots.push(i)
   }
-  const chosen = items.filter((i) => i.queueable && picked.has(i.shotId))
+  // skip-filmed (saved queue): shots that already have takes sit out
+  const pickable = (i) => i.queueable && !(skipFilmed && saved && !upscaling && i.hasTakes)
+  const chosen = items.filter((i) => pickable(i) && picked.has(i.shotId))
   const e = SPEEDS[speed].estimate
   const hunts = chosen.filter((i) => !i.hasTakes).length
-  const finishes = mode === 'final' ? chosen.length : 0
-  const estSeconds = hunts * e.hunt + finishes * e.finish
+  const finishes = mode === 'final' && !upscaling ? chosen.length : 0
+  // an upscale is one enhance job a shot: SeedVR2 minutes, DLSS seconds, faces about five minutes (rough)
+  const estSeconds = upscaling ? chosen.length * (up.engine === 'dlss' ? 20 : up.engine === 'faces' ? 300 : 240) : hunts * e.hunt + finishes * e.finish
   const toggle = (shotId) => setPicked((s) => (s.has(shotId) ? new Set([...s].filter((x) => x !== shotId)) : new Set([...s, shotId])))
   const toggleGroup = (g) =>
     setPicked((s) => {
@@ -109,10 +137,15 @@ export default function OvernightQueue({ notify }) {
     })
   // the right-hand note of a shot row: why it can't join, or what it costs
   const noteOf = (i) => {
-    if (i.queueable) {
+    if (pickable(i)) {
+      if (upscaling) return `take ${takePicks[i.shotId] ?? i.take} · ${i.seconds}s`
+      if (saved) return `${i.seconds}s · as saved`
       if (!i.hasTakes) return `${i.seconds}s`
       return mode === 'final' && !retakes ? 'has takes — finishes only' : 'retake — new takes'
     }
+    if (i.queueable && skipFilmed && saved && !upscaling && i.hasTakes) return 'has takes — skipped'
+    if (upscaling) return 'no takes yet'
+    if (saved) return 'no prompt'
     if (i.status === 'cut') return 'cut'
     if (!i.hasPrompt) return 'no prompt'
     if (i.status === 'finished') return 'finished'
@@ -124,9 +157,20 @@ export default function OvernightQueue({ notify }) {
   const stepPct = current?.progress?.max ? Math.round((current.progress.value / current.progress.max) * 100) : null
   async function start() {
     try {
-      const [kind, id] = filmId.split(':')
-      await window.ivstudio.renderQueue.start({ kind, id, mode, retakes, shotIds: [...picked], takes, speed })
-      notify('The queue is running. Leave the app open; it renders one shot after another.', 'info')
+      const [filmKind, filmKey] = filmId.split(':')
+      const [kind, id] = upscaling ? ['upscale', saved ? null : filmKey] : saved ? ['saved', null] : [filmKind, filmKey]
+      await window.ivstudio.renderQueue.start({
+        kind,
+        id,
+        mode: upscaling ? 'previz' : mode,
+        retakes,
+        shotIds: [...picked].filter((shotId) => chosen.some((i) => i.shotId === shotId)),
+        takes,
+        speed,
+        ...(upscaling ? { enhance: up, takePicks, parallel } : {}),
+        ...(saved && !upscaling ? { chain, parallel: chain ? 1 : parallel } : {})
+      })
+      notify(upscaling ? 'The upscale queue is running. Leave the app open; it upscales one shot after another.' : 'The queue is running. Leave the app open; it renders one shot after another.', 'info')
     } catch (err) {
       notify(err.message)
     }
@@ -135,29 +179,62 @@ export default function OvernightQueue({ notify }) {
     await window.ivstudio.renderQueue.cancel().catch(() => {})
     notify('Stopping after the current render…', 'info')
   }
+  async function retryFailed() {
+    try {
+      await window.ivstudio.renderQueue.retry()
+      notify('Retrying the failed shots.', 'info')
+    } catch (err) {
+      notify(err.message)
+    }
+  }
+  async function resumeQueue() {
+    try {
+      await window.ivstudio.renderQueue.resume()
+      notify('Resuming the interrupted queue.', 'info')
+    } catch (err) {
+      notify(err.message)
+    }
+  }
+  // a finished item's results live in the shot's project — open it to watch the takes
+  async function openItem(i) {
+    try {
+      if (i.projectId) return openShot?.(i.projectId)
+      if (i.seqId === 'saved') {
+        const s = await window.ivstudio.savedShots.get(i.shotId)
+        if (s.projectId) return openShot?.(s.projectId)
+      }
+      notify('That shot has no renders yet.', 'info')
+    } catch (err) {
+      notify(err.message)
+    }
+  }
   const film = films.find((f) => f.key === filmId)
+  const upLabel = up.engine === 'dlss' ? `DLSS 5 · ${up.scale}×` : up.engine === 'faces' ? `Refine faces · ${up.strength.toFixed(2)}` : `SeedVR2 · ${up.resolution}p`
   const facts = [
-    ['Film', film?.name || 'none yet'],
-    ['Mode', mode === 'final' ? 'Final render' : 'Previz render'],
+    [saved ? 'Shots' : 'Film', film?.name || 'none yet'],
+    ['Mode', upscaling ? 'Upscale' : mode === 'final' ? 'Final render' : 'Previz render'],
     ['Shots picked', `${chosen.length} of ${items.length}`],
-    ['Takes', String(takes)],
-    ['Quality', SPEEDS[speed].label],
-    ['About', fmtDur(estSeconds)]
+    ...(upscaling ? [['Sharpener', upLabel], ['Final size', up.engine === 'dlss' ? `${up.scale}× the take` : up.engine === 'faces' ? 'the take’s own size' : `${up.resolution}p short side`]] : saved ? [['Setup', chain ? 'Chained — each continues the last' : 'As saved per shot']] : [['Takes', String(takes)], ['Quality', SPEEDS[speed].label]]),
+    ['About', fmtDur(estSeconds)],
+    ...(remote && !gpu?.hosted && gpu?.perHour ? [['Costs about', `$${((estSeconds / 3600) * gpu.perHour).toFixed(2)}`]] : []),
+    ...(remote ? [['Cloud GPU', gpu?.hosted ? 'Comfy Cloud · per run' : gpuUp ? 'on — shuts down when the queue ends' : 'off — start it first']] : [])
   ]
   const action = running
     ? { label: 'Stop the queue', onClick: cancel, disabled: false }
-    : { label: chosen.length ? `Render ${chosen.length} shot${chosen.length === 1 ? '' : 's'} overnight` : 'Pick at least one shot', onClick: start, disabled: !chosen.length }
+    : !gpuUp
+      ? { label: 'Start the cloud GPU first', onClick: startGpu, disabled: starting }
+      : { label: chosen.length ? `${upscaling ? 'Upscale' : 'Render'} ${chosen.length} shot${chosen.length === 1 ? '' : 's'}${upscaling ? '' : ' overnight'}` : 'Pick at least one shot', onClick: start, disabled: !chosen.length }
   return (
     <div className="rqueue-page create-v2 flow-page">
-      <Stage effect="cogs" art="queue" title="Render queue" kicker="The shots you pick, overnight">
-        <p className="stage-note small">Pick a film, pick its shots, and the queue renders them one after another — lines said, takes hunted, the storyboard fills in. Leave the app open; a sound tells you when the night is done.</p>
+      <Stage effect="cogs" art="queue" title="Render queue" kicker="The shots you pick, all at once">
+        <p className="stage-note small">Pick your saved shots or a film’s, and the queue renders them one after another — lines said, takes hunted, the storyboard fills in. Leave the app open; a sound tells you as each video lands and when the night is done.{remote ? ' The cloud GPU starts only when you say so, and shuts down when the queue ends.' : ''}</p>
       </Stage>
 
       <div className="create-layout">
         <div className="create-steps">
-          <Step n={1} title="The film and the mode" sub="Previz hunts takes to judge the film; final renders the shots to their finished size.">
+          <Step n={1} title="The shots and the mode" sub="Saved shots render with every setting they were saved with; a film’s shots render through its storyboard. Previz hunts takes to judge; final renders to the finished size.">
             <label className="previz-character small">
-              Film{' '}
+              Shots{' '}
               <select value={filmId} onChange={(e) => setFilmId(e.target.value)} disabled={running}>
                 {[...new Set(films.map((f) => f.group))].map((g) => (
                   <optgroup key={g} label={g}>
@@ -170,25 +247,36 @@ export default function OvernightQueue({ notify }) {
                 ))}
               </select>
             </label>
-            {!films.length && <p className="small dim">No films or projects yet — write a storyboard first (Projects or Features).</p>}
-            <Choices label="Mode" options={MODES} value={mode} onChange={setMode} />
+            {!films.length && <p className="small dim">No saved shots, films or projects yet — save shots in Create, or write a storyboard first (Projects or Features).</p>}
+            <Choices label="Mode" options={[...MODES, UPSCALE_MODE]} value={mode} onChange={setMode} />
+            {remote && !gpu?.hosted && (
+              <div className="rqueue-gpu small">
+                <span className={`mono ${gpuUp ? 'pink' : 'dim'}`}>{gpuUp ? 'Cloud GPU: on' : 'Cloud GPU: off'}</span>
+                {!gpuUp && (
+                  <button className="btn btn-small" disabled={starting} onClick={startGpu}>
+                    {starting ? 'Starting the GPU… (a cold start can take minutes)' : 'Start the cloud GPU'}
+                  </button>
+                )}
+                <span className="dim">The GPU starts only when you ask, and shuts down when the queue ends.</span>
+              </div>
+            )}
           </Step>
 
-          <Step n={2} title="The shots" sub="Every scene and every shot, in story order. Renderable shots are picked to start; the rest show why they can't join.">
+          <Step n={2} title="The shots" sub={upscaling ? (saved ? 'Your saved shots that have takes. The best take of each shot’s latest run is upscaled; a shot without takes can’t join.' : 'The film’s shots that have takes. The picked take of each is upscaled; a shot without takes can’t join.') : saved ? 'Your saved shots, with everything they were saved with. Picked to start; a shot without a prompt can’t join.' : 'Every scene and every shot, in story order. Renderable shots are picked to start; the rest show why they can’t join.'}>
             <div className="media-actions">
-              <button className="link-btn small" onClick={() => setPicked(new Set(items.filter((i) => i.queueable).map((i) => i.shotId)))}>
+              <button className="link-btn small" onClick={() => setPicked(new Set(items.filter((i) => pickable(i)).map((i) => i.shotId)))}>
                 Pick all
               </button>
               <button className="link-btn small" onClick={() => setPicked(new Set())}>
                 Pick none
               </button>
               <span className="small dim">
-                {chosen.length} of {items.filter((i) => i.queueable).length} renderable picked · {items.length} shots in all
+                {chosen.length} of {items.filter((i) => pickable(i)).length} renderable picked · {items.length} shots in all
               </span>
             </div>
             <div className="rqueue-pick">
               {groups.map((g) => {
-                const able = g.shots.filter((i) => i.queueable)
+                const able = g.shots.filter((i) => pickable(i))
                 const all = able.length > 0 && able.every((i) => picked.has(i.shotId))
                 return (
                   <div key={g.key} className="rqueue-scene">
@@ -200,19 +288,182 @@ export default function OvernightQueue({ notify }) {
                       </span>
                     </label>
                     {g.shots.map((i) => (
-                      <label key={i.shotId} className={`rqueue-shot small ${i.queueable ? '' : 'off'}`}>
-                        <input type="checkbox" checked={i.queueable && picked.has(i.shotId)} disabled={!i.queueable} onChange={() => toggle(i.shotId)} />
-                        <span>{i.title}</span>
+                      <div key={i.shotId} className={`rqueue-shot small ${pickable(i) ? '' : 'off'}`}>
+                        <label className="rqueue-shot-pick">
+                          <input type="checkbox" checked={pickable(i) && picked.has(i.shotId)} disabled={!pickable(i)} onChange={() => toggle(i.shotId)} />
+                          <span>
+                            {i.title}
+                            {i.note && <span className="dim rqueue-note"> — {i.note}</span>}
+                          </span>
+                        </label>
+                        {/* the director's pick: which take of the shot's latest run gets upscaled */}
+                        {upscaling && i.queueable && (
+                          <span className="rqueue-takes">
+                            {i.takes.map((t) => (
+                              <button
+                                key={t}
+                                className={`take-chip mono small ${(takePicks[i.shotId] ?? i.take) === t ? 'on' : ''}`}
+                                title={`Upscale take ${t}${i.bestTake === t ? ' (the ranking’s best)' : ''}`}
+                                onClick={() => setTakePicks((p) => ({ ...p, [i.shotId]: t }))}
+                              >
+                                {i.bestTake === t ? '★' : ''}{t}
+                              </button>
+                            ))}
+                          </span>
+                        )}
                         <span className="dim">{noteOf(i)}</span>
-                      </label>
+                      </div>
                     ))}
                   </div>
                 )
               })}
-              {pending && !items.length && <p className="small dim">This film has no shots yet — write its storyboard first.</p>}
+              {pending && !items.length && <p className="small dim">{upscaling ? 'No shots with takes yet — render them first (Previz or Final mode), then upscale them here.' : saved ? 'No saved shots yet — set shots up in Create and Save shot them, then pick them here.' : 'This film has no shots yet — write its storyboard first.'}</p>}
             </div>
           </Step>
 
+          {upscaling ? (
+            <Step n={3} title="The sharpener — one setup for every shot" sub="Every picked shot’s take is upscaled with these same settings. The sound toggle is the app’s, as on every queue.">
+              <div className="row">
+                <span className="row-label">Sharpener</span>
+                <div className="enhancer-pick">
+                  <div className="segmented">
+                    <button className={up.engine === 'seedvr2' ? 'on' : ''} onClick={() => setU({ engine: 'seedvr2' })}>
+                      SeedVR2
+                    </button>
+                    {!ownCloud && (
+                      <button className={up.engine === 'dlss' ? 'on' : ''} onClick={() => setU({ engine: 'dlss' })}>
+                        DLSS 5
+                      </button>
+                    )}
+                    {!remote && (
+                      <button className={up.engine === 'faces' ? 'on' : ''} onClick={() => setU({ engine: 'faces' })}>
+                        Refine faces
+                      </button>
+                    )}
+                  </div>
+                  <span className="dim small">
+                    {up.engine === 'seedvr2'
+                      ? 'Restores detail and upscales, keeping faces, motion and sound. The cleanest; a few minutes a shot.'
+                      : up.engine === 'dlss'
+                        ? 'Upscales fast, keeping faces, motion and sound. Adds some skin texture; less strength stays closer to the take.'
+                        : 'Redraws small or blurry faces with H3 against the shot’s character, and stitches them back. Keeps the take’s size.'}
+                  </span>
+                </div>
+              </div>
+              {up.engine === 'faces' && (
+                <div className="row">
+                  <span className="row-label">Face strength</span>
+                  <div className="enhancer-pick">
+                    <div className="strength-slider">
+                      <input type="range" min={0.2} max={0.6} step={0.05} value={up.strength} aria-label="Face strength" onChange={(e) => setU({ strength: Number(e.target.value) })} />
+                      <span className="mono strength-value">{up.strength.toFixed(2)}</span>
+                    </div>
+                    <span className="dim small">{up.strength > 0.45 ? 'Stronger: closer to the character, but the expression can change.' : 'Keeps the expression; sharpens a small or blurry face toward the character.'}</span>
+                  </div>
+                </div>
+              )}
+              {up.engine === 'seedvr2' ? (
+                <>
+                  <div className="row">
+                    <span className="row-label">Final size</span>
+                    <div className="segmented">
+                      {[1080, 1440, 2160].map((r) => (
+                        <button key={r} className={up.resolution === r ? 'on' : ''} onClick={() => setU({ resolution: r })}>
+                          {r}p
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="row">
+                    <span className="row-label">Added detail</span>
+                    <div className="enhancer-pick">
+                      <div className="strength-slider">
+                        <input type="range" min={0} max={0.5} step={0.05} value={up.detail} aria-label="Added detail" onChange={(e) => setU({ detail: Number(e.target.value) })} />
+                        <span className="mono strength-value">{up.detail.toFixed(2)}</span>
+                      </div>
+                      <span className="dim small">{up.detail === 0 ? 'Restores what is there, faithfully.' : up.detail < 0.2 ? 'Lets it redraw a little more.' : 'Lets it redraw more: smoother skin, but faces can change.'}</span>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="row">
+                    <span className="row-label">Final size</span>
+                    <div className="segmented">
+                      {[1, 2].map((s) => (
+                        <button key={s} className={up.scale === s ? 'on' : ''} onClick={() => setU({ scale: s })}>
+                          {s}×
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="row">
+                    <span className="row-label">Strength</span>
+                    <div className="enhancer-pick">
+                      <div className="strength-slider">
+                        <input type="range" min={0} max={2} step={0.1} value={up.strength} aria-label="DLSS strength" onChange={(e) => setU({ strength: Number(e.target.value) })} />
+                        <span className="mono strength-value">{up.strength.toFixed(1)}</span>
+                      </div>
+                      <span className="dim small">{up.strength < 0.5 ? 'Gentle: closest to the take, little added texture.' : up.strength > 1.2 ? 'Strong: more contrast and skin texture; it can look gritty.' : 'Balanced: the tested setting is 0.8.'}</span>
+                    </div>
+                  </div>
+                  <div className="row">
+                    <span className="row-label">Style</span>
+                    <div className="segmented">
+                      {DLSS_STYLES.map((s) => (
+                        <button key={s} className={up.style === s ? 'on' : ''} onClick={() => setU({ style: s })}>
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+              <div className="row">
+                <span className="row-label">At once</span>
+                <div className="enhancer-pick">
+                  <div className="segmented">
+                    {[1, 2, 3].map((p) => (
+                      <button key={p} className={parallel === p ? 'on' : ''} onClick={() => setParallel(p)}>
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="dim small">How many shots upscale in parallel. 1 is the safe night; 2–3 for a big cloud GPU.</span>
+                </div>
+              </div>
+              <label className="rqueue-check small">
+                <input type="checkbox" checked={sound} onChange={(e) => setSoundSaved(e.target.checked)} /> Play sounds — a tick per finished video, a low note when one fails, a chime when the queue is done
+              </label>
+            </Step>
+          ) : saved ? (
+            <Step n={3} title="How they run" sub="Each saved shot renders with its own takes, size, quality and enhancer toggle — exactly as you saved it.">
+              <label className="rqueue-check small">
+                <input type="checkbox" checked={skipFilmed} onChange={(e) => setSkipFilmed(e.target.checked)} /> Skip shots that already have takes — only the unrendered ones run
+              </label>
+              <label className="rqueue-check small">
+                <input type="checkbox" checked={chain} onChange={(e) => setChain(e.target.checked)} /> Chain the shots — each one continues the previous shot’s take (in the order above)
+              </label>
+              {!chain && (
+                <div className="row">
+                  <span className="row-label">At once</span>
+                  <div className="enhancer-pick">
+                    <div className="segmented">
+                      {[1, 2, 3].map((p) => (
+                        <button key={p} className={parallel === p ? 'on' : ''} onClick={() => setParallel(p)}>
+                          {p}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="dim small">How many shots render in parallel. 1 is the safe night; 2–3 for a big cloud GPU.</span>
+                  </div>
+                </div>
+              )}
+              <label className="rqueue-check small">
+                <input type="checkbox" checked={sound} onChange={(e) => setSoundSaved(e.target.checked)} /> Play sounds — a tick per finished video, a low note when one fails, a chime when the queue is done
+              </label>
+            </Step>
+          ) : (
           <Step n={3} title="Takes and quality" sub="Takes are hunted per new shot; quality is the film's speed preset, saved on its sequences.">
             <Choices label="Takes" options={TAKES} value={takes} onChange={setTakes} />
             <Choices label="Quality" options={QUALITIES} value={speed} onChange={setSpeed} className="flow-four" />
@@ -220,12 +471,21 @@ export default function OvernightQueue({ notify }) {
               <input type="checkbox" checked={retakes} onChange={(e) => setRetakes(e.target.checked)} /> Retakes — hunt new takes even for shots that have them, finished ones too
             </label>
             <label className="rqueue-check small">
-              <input type="checkbox" checked={sound} onChange={(e) => setSound(e.target.checked)} /> Play a sound when the queue is done
+              <input type="checkbox" checked={sound} onChange={(e) => setSoundSaved(e.target.checked)} /> Play sounds — a tick per finished video, a chime when the queue is done, the GPU ready
             </label>
           </Step>
+          )}
 
           {(running || q?.total > 0) && (
             <Step n={4} title="The night so far" sub={running ? 'Rendering one shot after another. Stop lands after the current render.' : 'The last run.'}>
+              {q?.interrupted && !running && (
+                <div className="rqueue-resume small">
+                  <span>The app closed while this queue was running. The renders on ComfyUI kept going; resume to collect them and run what’s left.</span>
+                  <button className="btn btn-small btn-primary" disabled={!gpuUp} title={gpuUp ? '' : 'Start the cloud GPU first'} onClick={resumeQueue}>
+                    Resume the queue
+                  </button>
+                </div>
+              )}
               <div className="rqueue-overall">
                 <div className="rqueue-bar big">
                   <span style={{ width: `${pct}%` }} />
@@ -233,10 +493,15 @@ export default function OvernightQueue({ notify }) {
                 <span className="mono small">
                   {q.done + q.failed} / {q.total} · {pct}%{q.failed ? ` · ${q.failed} failed` : ''}
                 </span>
+                {!running && q.failed > 0 && !q.interrupted && (
+                  <button className="btn btn-small" onClick={retryFailed}>
+                    Retry the {q.failed} failed
+                  </button>
+                )}
               </div>
               {current && (
                 <p className="small dim">
-                  Now: {current.title} ({current.seqTitle}){current.status === 'finishing' ? ' — finishing' : ''}
+                  Now: {current.title} ({current.seqTitle}){current.status === 'finishing' ? ' — finishing' : current.status === 'upscaling' ? ' — upscaling' : ''}
                   {stepPct != null ? ` — step ${current.progress.value} of ${current.progress.max} (${stepPct}%)` : ''}
                 </p>
               )}
@@ -250,8 +515,14 @@ export default function OvernightQueue({ notify }) {
                   <div key={i.shotId} className={`rqueue-item ${i.status}`}>
                     <span className="rqueue-item-name small">
                       {i.title} <span className="dim">· {i.seqTitle}</span>
+                      {i.note && <span className="dim rqueue-note"> — {i.note}</span>}
                     </span>
                     <span className={`mono small rqueue-status ${i.status}`}>{i.status === 'error' ? `failed: ${i.error}` : i.status}</span>
+                    {i.status === 'done' && (
+                      <button className="link-btn mono small" onClick={() => openItem(i)}>
+                        Open
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>

@@ -906,68 +906,14 @@ export class Productions {
       const p = this.get(id)
       const sc = p.scenes.find((s) => s.id === sid)
       if (!sc) continue
-      const castNames = p.cast.map((c) => this.character(c.characterId)?.name).filter(Boolean)
-      const loc = p.locations.find((l) => l.name.toLowerCase() === (sc.location || '').toLowerCase())
-      // the scene's share of the film's length, by how much script it has
-      const size = (s) => sceneText(s).length
-      const share = Math.max(6, Math.round((p.targetSeconds * size(sc)) / Math.max(1, p.scenes.reduce((n, s) => n + size(s), 0))))
-      const head = [`Film: ${p.name}${p.logline ? `. ${p.logline}` : ''}`, castNames.length ? `Cast: ${castNames.join(', ')}` : '', loc?.description ? `${loc.name}: ${loc.description}` : '', lookWords(p.look) ? `Look: ${lookWords(p.look)}` : '']
-      // a coverage plan (Slate's): exactly its shots, in its order, each named by its slot
-      const plan = sc.coverage?.shots?.length ? sc.coverage : null
-      const people = [...new Set(p.cast.map((c) => this.character(c.characterId)?.name?.split(/\s+/)[0] || c.as).filter(Boolean))]
-      // A long scene (a 5-minute film can be one scene of several minutes) is planned in parts of about a minute,
-      // each carrying on from where the last ended, and each answer may hold only as many shots as its seconds
-      // allow, so a small local writer can't loop until it's cut off. An answer cut off anyway keeps the shots it
-      // finished, and the board says so (GitHub #27). A coverage plan is planned whole.
-      const parts = plan ? [{ text: sceneText(sc), seconds: share }] : sceneParts(sc, share)
-      const out = { shots: [], _cut: false }
-      for (const [k, part] of parts.entries()) {
-        const where = parts.length > 1 ? [`This is part ${k + 1} of ${parts.length} of the scene: plan the shots for this part only.`, out.shots.length ? `It opens as the previous part ended: ${out.shots[out.shots.length - 1].ends || out.shots[out.shots.length - 1].action}` : ''] : []
-        const user = [...head, ...where, `Seconds for this ${parts.length > 1 ? 'part' : 'scene'}: about ${part.seconds} (${Math.max(1, Math.round(part.seconds / 6))} shots or so).`, `Scene:\n${part.text}`].filter(Boolean).join('\n')
-        const schema = plan ? SHOT_SCHEMA : shotSchemaFor(part.seconds)
-        const long = part.seconds > 60
-        const got = await askWriter(this.writer(), { system: plan ? `${SHOT_RULES}\n\n${coverageRules(plan, { people })}` : SHOT_RULES, user, schema, cpu, ctx: long ? 24576 : 16384, maxTokens: long ? 14000 : 8000, salvage: true })
-        const planned = (got.shots || []).filter((s) => s && String(s.action || '').trim())
-        // every line of the part's script in a shot (a coverage plan keeps its own slots)
-        const kept = plan ? { shots: planned, added: 0 } : keepLines(planned, part.elements)
-        out.shots.push(...kept.shots)
-        out.added = (out.added || 0) + kept.added
-        if (got._cut) out._cut = true
-      }
-      if (plan) out.shots = out.shots.slice(0, plan.shots.length)
-      const sceneNo = p.scenes.findIndex((s) => s.id === sid) + 1
-      if (!out.shots.length) throw new Error(`The writer gave no shots for scene ${sceneNo}. Try again, or pick another writer in Settings → Prompt writer.`)
-      const seenEnds = new Set()
-      for (const s of out.shots) {
-        const e = String(s.ends || '').trim().toLowerCase().replace(/\s+/g, ' ')
-        if (e && seenEnds.has(e)) s.ends = ''
-        else if (e) seenEnds.add(e)
-      }
-      const shots = (out.shots || []).map((s, k) => ({
-        id: id6(),
-        action: String(s.action || '').trim(),
-        staging: String(s.staging || '').trim(),
-        camera: String(s.camera || '').trim(),
-        ends: String(s.ends || '').trim(),
-        characters: (s.characters || []).map(String),
-        // the writer sometimes copies a cue's "(to herself)" or "(V.O.)" into the name
-        speaker: String(s.speaker || '').replace(/\s*\(.*?\)\s*/g, ' ').trim(),
-        line: String(s.line || '').trim(),
-        seconds: Math.min(10, Math.max(3, Math.round(Number(s.seconds) || 5))),
-        prompt: '',
-        character: this.mainCharacter(p, s),
-        projectId: null,
-        voiceLine: null,
-        intent: cleanIntent(s.intent),
-        ...(plan?.shots[k] ? { slot: plan.shots[k].slot } : {})
-      }))
+      const { shots, sceneNo, cut, added } = await this.planSceneBlock(p, sc, { cpu })
       this.patch(id, (q) => {
         const t = q.scenes.find((s) => s.id === sid)
         if (t) Object.assign(t, { shots, stale: false })
         q.breakdown.scenesDone++
         q.breakdown.shots += shots.length
-        if (out._cut) q.breakdown.cutScenes = [...(q.breakdown.cutScenes || []), sceneNo]
-        if (out.added) q.breakdown.restoredLines = (q.breakdown.restoredLines || 0) + out.added
+        if (cut) q.breakdown.cutScenes = [...(q.breakdown.cutScenes || []), sceneNo]
+        if (added) q.breakdown.restoredLines = (q.breakdown.restoredLines || 0) + added
       })
       // a shot whose prompt can't be written is left to write again from its drawer; the rest carry on
       for (const sh of shots) {
@@ -983,6 +929,78 @@ export class Productions {
     }
     const sketchError = sketch ? await this.sketch(id).then(() => null, (err) => err.message) : null
     this.patch(id, (q) => (q.breakdown = { ...q.breakdown, state: 'done', sketchError, at: now() }))
+  }
+
+  // Plan one scene's shots with the writer, exactly as Break it down plans them, but without
+  // touching the production: the shots come back for review and the caller decides what to
+  // keep (Weft and other MCP agents plan scene by scene this way; a person edits then saves).
+  async planScene(id, sceneId, { cpu } = {}) {
+    const p = this.get(id)
+    const sc = p.scenes.find((s) => s.id === sceneId)
+    if (!sc) throw new Error('No such scene.')
+    const busy = cpu ?? (await this.studio().gpuBusy().catch(() => false))
+    return this.planSceneBlock(p, sc, { cpu: busy })
+  }
+
+  // The writer call behind one scene's shots, shared by the breakdown and planScene.
+  // Returns the shot objects the breakdown would store, ready to review or patch in.
+  async planSceneBlock(p, sc, { cpu }) {
+    const castNames = p.cast.map((c) => this.character(c.characterId)?.name).filter(Boolean)
+    const loc = p.locations.find((l) => l.name.toLowerCase() === (sc.location || '').toLowerCase())
+    // the scene's share of the film's length, by how much script it has
+    const size = (s) => sceneText(s).length
+    const share = Math.max(6, Math.round((p.targetSeconds * size(sc)) / Math.max(1, p.scenes.reduce((n, s) => n + size(s), 0))))
+    const head = [`Film: ${p.name}${p.logline ? `. ${p.logline}` : ''}`, castNames.length ? `Cast: ${castNames.join(', ')}` : '', loc?.description ? `${loc.name}: ${loc.description}` : '', lookWords(p.look) ? `Look: ${lookWords(p.look)}` : '']
+    // a coverage plan (Slate's): exactly its shots, in its order, each named by its slot
+    const plan = sc.coverage?.shots?.length ? sc.coverage : null
+    const people = [...new Set(p.cast.map((c) => this.character(c.characterId)?.name?.split(/\s+/)[0] || c.as).filter(Boolean))]
+    // A long scene (a 5-minute film can be one scene of several minutes) is planned in parts of about a minute,
+    // each carrying on from where the last ended, and each answer may hold only as many shots as its seconds
+    // allow, so a small local writer can't loop until it's cut off. An answer cut off anyway keeps the shots it
+    // finished, and the board says so (GitHub #27). A coverage plan is planned whole.
+    const parts = plan ? [{ text: sceneText(sc), seconds: share }] : sceneParts(sc, share)
+    const out = { shots: [], _cut: false }
+    for (const [k, part] of parts.entries()) {
+      const where = parts.length > 1 ? [`This is part ${k + 1} of ${parts.length} of the scene: plan the shots for this part only.`, out.shots.length ? `It opens as the previous part ended: ${out.shots[out.shots.length - 1].ends || out.shots[out.shots.length - 1].action}` : ''] : []
+      const user = [...head, ...where, `Seconds for this ${parts.length > 1 ? 'part' : 'scene'}: about ${part.seconds} (${Math.max(1, Math.round(part.seconds / 6))} shots or so).`, `Scene:\n${part.text}`].filter(Boolean).join('\n')
+      const schema = plan ? SHOT_SCHEMA : shotSchemaFor(part.seconds)
+      const long = part.seconds > 60
+      const got = await askWriter(this.writer(), { system: plan ? `${SHOT_RULES}\n\n${coverageRules(plan, { people })}` : SHOT_RULES, user, schema, cpu, ctx: long ? 24576 : 16384, maxTokens: long ? 14000 : 8000, salvage: true })
+      const planned = (got.shots || []).filter((s) => s && String(s.action || '').trim())
+      // every line of the part's script in a shot (a coverage plan keeps its own slots)
+      const kept = plan ? { shots: planned, added: 0 } : keepLines(planned, part.elements)
+      out.shots.push(...kept.shots)
+      out.added = (out.added || 0) + kept.added
+      if (got._cut) out._cut = true
+    }
+    if (plan) out.shots = out.shots.slice(0, plan.shots.length)
+    const sceneNo = p.scenes.findIndex((s) => s.id === sc.id) + 1
+    if (!out.shots.length) throw new Error(`The writer gave no shots for scene ${sceneNo}. Try again, or pick another writer in Settings → Prompt writer.`)
+    const seenEnds = new Set()
+    for (const s of out.shots) {
+      const e = String(s.ends || '').trim().toLowerCase().replace(/\s+/g, ' ')
+      if (e && seenEnds.has(e)) s.ends = ''
+      else if (e) seenEnds.add(e)
+    }
+    const shots = (out.shots || []).map((s, k) => ({
+      id: id6(),
+      action: String(s.action || '').trim(),
+      staging: String(s.staging || '').trim(),
+      camera: String(s.camera || '').trim(),
+      ends: String(s.ends || '').trim(),
+      characters: (s.characters || []).map(String),
+      // the writer sometimes copies a cue's "(to herself)" or "(V.O.)" into the name
+      speaker: String(s.speaker || '').replace(/\s*\(.*?\)\s*/g, ' ').trim(),
+      line: String(s.line || '').trim(),
+      seconds: Math.min(10, Math.max(3, Math.round(Number(s.seconds) || 5))),
+      prompt: '',
+      character: this.mainCharacter(p, s),
+      projectId: null,
+      voiceLine: null,
+      intent: cleanIntent(s.intent),
+      ...(plan?.shots[k] ? { slot: plan.shots[k].slot } : {})
+    }))
+    return { shots, sceneNo, cut: out._cut, added: out.added || 0 }
   }
 
   character(cid) {
@@ -1572,6 +1590,26 @@ export class Productions {
   async drawPlace(images, fam, p, loc, sc) {
     const rec = await images.create({ mode: 'generate', model: fam.models[0], prompt: placePrompt({ place: loc.name, time: sc.time, description: loc.description, look: p.look?.notes }), aspect: p.aspect, megapixels: 0.5, count: 1, name: `${p.name} · ${loc.name}`, tag: `film:${p.id}` })
     return this.picture(images, rec, 'place picture')
+  }
+  // The "Generate all backgrounds" button on Cast and places: draws every place that has no picture yet (all of
+  // them again with redo), the same picture sketching would draw, so the sets can be made before the board.
+  // A real photo uploaded for a place always wins; a place no scene names is drawn without a time of day.
+  async drawPlaces(id, { redo = false } = {}) {
+    let p = this.get(id)
+    const { images, drawer } = await this.pictureModels('Places', p)
+    let drawn = 0
+    for (const loc of p.locations) {
+      if (!redo && (loc.pictures || []).some((f) => fs.existsSync(f))) continue
+      const sc = p.scenes.find((s) => String(s.location || '').toLowerCase() === loc.name.toLowerCase()) || {}
+      const file = await this.drawPlace(images, drawer, p, loc, sc).catch(() => null)
+      if (!file) continue
+      drawn++
+      p = this.patch(id, (q) => {
+        const l = q.locations.find((x) => x.id === loc.id)
+        l.pictures = [file, ...l.pictures.filter((f) => f !== file)]
+      })
+    }
+    return { drawn, places: (p.locations || []).length }
   }
   // Draws a face for someone no character preset plays (from their description, if the person gave one) and keeps
   // it on their cast entry ({ as, characterId: null, description, face }). again: a new face.

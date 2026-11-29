@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { selectionFor } from './selection'
 import { setSimpleWords } from './words'
 import { applyA11y } from './a11y'
+import { gpuReady, gpuOff, tick, chime, failNote } from './sound'
 import { SetupPill } from './components/SetupProgress'
 import { AgentPill, useAgentRun } from './components/AgentRun'
 import ChatPanel, { ChatButton, useChat } from './components/ChatPanel'
@@ -230,9 +231,41 @@ export default function App() {
 
   // the cloud setup ending (on any page): a message, and the notification's click opens the Cloud page
   useEffect(() => {
-    const offDone = window.ivstudio.cloud.onSetupDone?.((d) => notify(`${d.title}. ${d.body}`, d.ok ? 'ok' : 'error'))
+    let sounds = true
+    window.ivstudio.settings.get().then((s) => (sounds = s.soundEffects !== false), () => {})
+    const offDone = window.ivstudio.cloud.onSetupDone?.((d) => {
+      notify(`${d.title}. ${d.body}`, d.ok ? 'ok' : 'error')
+      // the GPU is configured and running: say so with a rising figure (the queue's own end chime is separate)
+      if (d.ok && sounds) gpuReady()
+    })
+    // the render queue shut the cloud GPU down when it ended
+    const offGpuOff = window.ivstudio.cloud.onGpuOff?.((d) => {
+      notify(d.body, 'info')
+      if (sounds) gpuOff()
+    })
     const offOpen = window.ivstudio.cloud.onOpen?.(() => setPage('cloud'))
-    return () => (offDone?.(), offOpen?.())
+    return () => (offDone?.(), offGpuOff?.(), offOpen?.())
+  }, [notify])
+
+  // the render queue's sounds and its done message, from any page (the queue page itself only shows progress):
+  // a tick as each video lands, a low note when one fails, the chime and a note when the night is done
+  useEffect(() => {
+    let prevDone = 0
+    let prevFailed = 0
+    let wasRunning = false
+    const off = window.ivstudio.renderQueue.onState(async (s) => {
+      const sounds = (await window.ivstudio.settings.get().catch(() => null))?.soundEffects !== false
+      if (s.running && s.done > prevDone && sounds) tick()
+      if (s.running && s.failed > prevFailed && sounds) failNote()
+      prevDone = s.running ? s.done : 0
+      prevFailed = s.running ? s.failed : 0
+      if (wasRunning && !s.running && s.finishedAt && !s.cancelled) {
+        if (sounds) chime()
+        notify(`The queue is done: ${s.done} of ${s.total} shot${s.total === 1 ? '' : 's'} rendered${s.failed ? `, ${s.failed} failed` : ''}.`, s.failed ? 'error' : 'info')
+      }
+      wasRunning = s.running
+    })
+    return off
   }, [notify])
 
   const recheck = useCallback(async () => {

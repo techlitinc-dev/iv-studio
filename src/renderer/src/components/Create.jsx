@@ -26,6 +26,8 @@ import { CinemaChips, CinemaPicker, PromptTools, useSlate } from './CraftKit'
 import { withSetups, withoutSetups } from '../../../service/setuptext'
 import { starterById, starterForm } from '../starters'
 import TemplateBar from './Templates'
+import SavedShotsBar from './SavedShots'
+import { PromptDiff } from './Compare'
 import { showFor } from '../../../service/bible'
 
 // the preview pass's tested sampler and scheduler (plan.js DEFAULTS)
@@ -135,7 +137,9 @@ const FRESH_FORM = {
   motion_style: 'live_action', // the Motion and Performance style (contract.js): how the principles read
   intent: null, // the Shot Contract's intent (contract.js): why the shot exists and what changes in it
   locks: null, // the Shot Contract's locks: what holds across the take (contract.js)
-  camera: null // the structured camera pick (camera.js): size, angle, movement, pace
+  camera: null, // the structured camera pick (camera.js): size, angle, movement, pace
+  enhance: false, // the prompt enhancer (promptenhance.js): natural motion & cinematic texture, added at render time
+  enhanceStrength: 'full' // 'light': a touch, not a rewrite
 }
 const MAX_BEATS = 5 // beats.js MAX_BEATS
 // the parts of a form a speed preset sets; they don't count as a change of setup
@@ -277,6 +281,27 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
     const patch = await filled(t.form)
     setForm((f) => ({ ...f, ...patch, ...(!t.form.media && patch.mode !== f.mode ? { media: [] } : {}) }))
     setStarter(null)
+  }
+  // a saved shot (savedshots.js) loads whole: every setting back, as a new shot (no run to join)
+  async function loadSavedShot(shot) {
+    const patch = await filled(shot.form)
+    setForm({ ...structuredClone(FRESH_FORM), ...patch, projectId: null, projectName: '' })
+    setStarter(null)
+    notify(`Loaded "${shot.name}" — every setting is back. Save shot under the same name keeps it updated.`, 'info')
+  }
+  // the enhancer's preview (promptenhance.js): the same pass the render runs when the toggle is on
+  const [enhancing, setEnhancing] = useState(false)
+  const [enhancePreview, setEnhancePreview] = useState(null)
+  async function previewEnhance() {
+    setEnhancing(true)
+    try {
+      const r = await window.ivstudio.prompts.enhance({ prompt: form.prompt, seconds: form.seconds, mode: form.mode, camera: form.camera, character: charName || null, motionStyle: form.motion_style, strength: form.enhanceStrength })
+      setEnhancePreview({ before: form.prompt, after: r.prompt })
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setEnhancing(false)
+    }
   }
   const engineName = (id) => ENGINES.find(([e]) => e === id)?.[1] || 'MiniMax H3'
   const templateSummary = (f) =>
@@ -469,6 +494,8 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
       refmods: q.refmods || [],
       retention: q.retention ?? 1,
       extraLoras: q.extraLoras || [],
+      enhance: q.enhance ?? false,
+      enhanceStrength: q.enhanceStrength === 'light' ? 'light' : 'full',
       voiceLine: asked?.voiceLine || null,
       voiceItem: asked?.voiceLine ? { kind: 'audio', path: asked.voiceLine } : null,
       media
@@ -731,6 +758,7 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
         mediaWord="the pictures, clips and voice line"
         notify={notify}
       />
+      <SavedShotsBar form={form} suggest={form.prompt.trim().split(/\s+/).slice(0, 6).join(' ')} onLoad={loadSavedShot} notify={notify} />
 
       {form.projectId && (
         <p className="notice editing-run">
@@ -1044,6 +1072,37 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
             />
             <MentionNotes notes={plan?.notes} />
             {form.prompt.trim() && <Findings findings={findings} onFix={(prompt) => set({ prompt })} />}
+            <div className="create-field enhance-field" data-tour="create-enhance">
+              <label className="check small">
+                <input type="checkbox" checked={!!form.enhance} onChange={(e) => (set({ enhance: e.target.checked }), setEnhancePreview(null))} />
+                <span>
+                  Enhance the prompt — natural motion in the surroundings, natural body motion, cinematic texture. The writer adds it when the shot renders; your words stay the shot’s own (the enhanced version shows as “As rendered”).
+                </span>
+              </label>
+              {form.enhance && form.prompt.trim() && (
+                <>
+                  <span className="segmented enhance-strength" role="group" aria-label="Enhancement strength">
+                    <button className={form.enhanceStrength !== 'light' ? 'on' : ''} onClick={() => set({ enhanceStrength: 'full' })} title="The full pass: body movement, surroundings and cinematic texture">
+                      Full
+                    </button>
+                    <button className={form.enhanceStrength === 'light' ? 'on' : ''} onClick={() => set({ enhanceStrength: 'light' })} title="A touch: one sentence of movement, one of atmosphere, close to your words">
+                      Light
+                    </button>
+                  </span>
+                  <button className="link-btn mono small" disabled={enhancing} onClick={previewEnhance}>
+                    {enhancing ? 'Enhancing… (the writer is working)' : 'Preview the enhancement'}
+                  </button>
+                </>
+              )}
+              {enhancePreview && (
+                <div className="enhance-preview">
+                  <PromptDiff before={enhancePreview.before} after={enhancePreview.after} />
+                  <button className="link-btn mono small" onClick={() => setEnhancePreview(null)}>
+                    Hide
+                  </button>
+                </div>
+              )}
+            </div>
             <div className="create-field" data-tour="create-beats">
               <span className="create-label mono">Timeline</span>
               {form.beats.length === 0 ? (

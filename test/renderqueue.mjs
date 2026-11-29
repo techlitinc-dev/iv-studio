@@ -2,6 +2,9 @@
 // selection, one-at-a-time order, errors skip ahead, cancel stops — with a fake studio/productions, no ComfyUI.
 //   node test/renderqueue.mjs
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { RenderQueue, estimate } from '../src/service/renderqueue.js'
 
 let n = 0
@@ -40,7 +43,7 @@ const PRODS = {
   s2: { name: 'Chase', scenes: [{ id: 'sc2', heading: 'INT. CAR - NIGHT', location: 'Car', shots: [{ id: 'f', prompt: 'F drives.', seconds: 8 }] }] }
 }
 // what the shot's jobs say (productions.shotState): b has takes and picked take 2, nothing finished
-const STATES = { pB: { status: 'pick', candidates: [{ n: 1 }, { n: 2 }], picked: 2 } }
+const STATES = { pB: { status: 'pick', candidates: [{ n: 1 }, { n: 2 }], picked: 2, previewsJob: 'jobB' } }
 
 function fake({ failOn = null } = {}) {
   const calls = []
@@ -66,6 +69,7 @@ function fake({ failOn = null } = {}) {
       if (failOn && jobId === `job_${failOn}`) return { status: 'error', error: 'out of memory' }
       return { status: 'success', progress: { value: 8, max: 8 } }
     },
+    enhanceFinal: async (opts) => (calls.push(['enhance', opts.jobId, opts.candidate, opts.engine, opts.resolution ?? null, opts.scale ?? null, opts.strength ?? null, opts.style ?? null, opts.detail ?? null]), { id: `enh_${opts.jobId}_${opts.candidate}` }),
     cancelJob: async (jobId) => calls.push(['cancel', jobId])
   }
   const features = { get: () => FEATURE }
@@ -181,6 +185,246 @@ await ok('the estimate: hunts for shots without takes, a finish per shot in fina
   assert.equal(estimate(items, 'fast', 'previz').seconds, 2 * 60)
   assert.equal(estimate(items, 'fast', 'final').seconds, 2 * 60 + 3 * 116)
   assert.deepEqual(estimate(items, 'fast', 'final'), { seconds: 2 * 60 + 3 * 116, hunts: 2, finishes: 3 })
+})
+
+// saved shots (savedshots.js): each renders with its own saved form through generatePreviews, its project is
+// remembered after the first run, final mode finishes take 1, and the end of the night calls onEnd
+const SAVED = [
+  { id: 's1', name: 'Gate, wide', seconds: 5, engine: 'h3', mode: 'text', enhance: true, hasPrompt: true, projectId: null },
+  { id: 's2', name: 'No prompt yet', seconds: 5, engine: 'h3', mode: 'text', enhance: false, hasPrompt: false, projectId: null },
+  { id: 's3', name: 'Car chase', seconds: 8, engine: 'h3', mode: 'text', enhance: false, hasPrompt: true, projectId: 'projX' }
+]
+const SAVED_FORMS = {
+  s1: { prompt: 'A waits.', seconds: 5, previews: 3, enhance: true, camera: { size: 'wide', movement: 'dolly', pace: 'slow' } },
+  s2: { prompt: '' },
+  s3: { prompt: 'F drives.', seconds: 8, megapixels: 0.3, steps: 4, previews: 1 } // the low preset, exactly
+}
+function fakeSaved({ failOn = null } = {}) {
+  const calls = []
+  const shots = new Map(SAVED.map((x) => [x.id, { ...x }]))
+  // the shots' projects and their latest runs, for the upscale queue: projX's run has two takes, take 2 the ranking's best
+  const JOBS = {
+    runA: { id: 'runA', kind: 'previews', outputs: [{ kind: 'preview', candidate: 1, path: '/a1.mp4' }, { kind: 'preview', candidate: 2, path: '/a2.mp4' }], ranking: { takes: [{ candidate: 2, best: true }] } },
+    runB: { id: 'runB', kind: 'previews', outputs: [{ kind: 'preview', candidate: 1, path: '/b1.mp4' }] }
+  }
+  const PROJECTS = { projX: { jobs: ['runA'] }, projY: { jobs: ['runB'] } }
+  const savedShots = {
+    list: () => [...shots.values()],
+    get: (id) => ({ ...shots.get(id), form: SAVED_FORMS[id] }),
+    setProject: (id, projectId) => (calls.push(['setProject', id, projectId]), shots.set(id, { ...shots.get(id), projectId }))
+  }
+  const failedOnce = new Set()
+  const studio = {
+    generatePreviews: async (input) => {
+      calls.push(['previews', input.projectName, input.projectId || null, input.prompt, input.previews ?? null, input.enhance ?? null])
+      return { id: `job_${input.projectName}`, projectId: `proj_${input.projectName}` }
+    },
+    finishCandidate: async (opts) => (calls.push(['finish', opts.jobId, opts.candidate, opts.fallbackSpeed ?? null]), { id: `fin_${opts.jobId}` }),
+    enhanceFinal: async (opts) => (calls.push(['enhance', opts.jobId, opts.candidate, opts.engine, opts.resolution ?? null, opts.scale ?? null, opts.strength ?? null, opts.style ?? null, opts.detail ?? null]), { id: `enh_${opts.jobId}_${opts.candidate}` }),
+    getProject: (id) => PROJECTS[id] || null,
+    getJob: (id) => JOBS[id] || { id, projectId: 'proj_x' },
+    localCopy: async (out) => `/chained/${String(out.path || out.url).split('/').pop()}`,
+    // failOn fails a job once (a retry of it succeeds), matching how a flaky night behaves
+    refreshJob: async (jobId) => {
+      if (failOn && jobId.includes(failOn) && !failedOnce.has(jobId)) {
+        failedOnce.add(jobId)
+        return { status: 'error', error: 'boom' }
+      }
+      return { status: 'success', progress: { value: 1, max: 1 }, outputs: [{ kind: 'preview', candidate: 1, path: '/take1.mp4' }] }
+    },
+    cancelJob: async () => {}
+  }
+  let ended = null
+  const rq = new RenderQueue({ studio: () => studio, productions: () => ({}), features: () => ({}), savedShots: () => savedShots, onEvent: () => {}, onEnd: (s) => (ended = s) })
+  return { rq, calls, shots, ended: () => ended }
+}
+
+await ok('saved shots: the board lists them all, only shots with a prompt queueable', async () => {
+  const { rq } = fakeSaved()
+  const items = rq.board('saved', null, 'previz')
+  assert.deepEqual(items.map((i) => i.shotId), ['s1', 's2', 's3'])
+  assert.deepEqual(items.filter((i) => i.queueable).map((i) => i.shotId), ['s1', 's3'])
+  assert.equal(items[0].title, 'Gate, wide')
+  assert.equal(items[0].seqTitle, 'Saved shots')
+  assert.deepEqual(rq.pending('saved', null).map((i) => i.shotId), ['s1', 's3'])
+})
+
+await ok('saved shots render one after another, each with its own saved form; the project is remembered', async () => {
+  const { rq, calls, shots } = fakeSaved()
+  await rq.start({ kind: 'saved', mode: 'previz', shotIds: ['s1', 's3'], speed: 'balanced' })
+  await runOut(rq)
+  const runs = calls.filter(([c]) => c === 'previews')
+  assert.deepEqual(runs.map(([, name]) => name), ['Gate, wide', 'Car chase'], 'one after another, in order')
+  assert.deepEqual(runs[0].slice(2), [null, 'A waits.', 3, true], 's1: new project, its own prompt, takes and enhancer toggle')
+  assert.deepEqual(runs[1].slice(2), ['projX', 'F drives.', 1, null], 's3 joins its remembered project')
+  assert.deepEqual(calls.filter(([c]) => c === 'setProject'), [['setProject', 's1', 'proj_Gate, wide']], 'only the first run sets the project')
+  assert.equal(shots.get('s1').projectId, 'proj_Gate, wide')
+  assert.equal(rq.state().done, 2)
+})
+
+await ok('saved shots in final mode finish take 1 after the takes, at the shot’s own preset', async () => {
+  const { rq, calls } = fakeSaved()
+  await rq.start({ kind: 'saved', mode: 'final', shotIds: ['s1', 's3'], speed: 'balanced' })
+  await runOut(rq)
+  const seq = calls.filter(([c]) => c === 'previews' || c === 'finish').map(([c, a, b, d]) => (c === 'finish' ? `finish:${a}:${b}:${d}` : `previews:${a}`))
+  assert.deepEqual(seq, ['previews:Gate, wide', 'finish:job_Gate, wide:1:balanced', 'previews:Car chase', 'finish:job_Car chase:1:low'], 's3’s form is the low preset; s1 is custom, so the queue’s fallback')
+})
+
+await ok('saved shots: a failure skips ahead, and the end of the night calls onEnd either way', async () => {
+  const { rq, ended } = fakeSaved({ failOn: 'Gate, wide' })
+  await rq.start({ kind: 'saved', mode: 'previz', shotIds: ['s1', 's3'], speed: 'balanced' })
+  await runOut(rq)
+  for (const end = Date.now() + 1000; Date.now() < end && !ended(); await wait(20));
+  assert.equal(rq.state().failed, 1)
+  assert.equal(rq.state().done, 1)
+  assert.ok(ended(), 'onEnd fired')
+  assert.equal(ended().total, 2)
+})
+
+await ok('saved shots: nothing to render says why', async () => {
+  const { rq } = fakeSaved()
+  await assert.rejects(() => rq.start({ kind: 'saved', mode: 'previz', shotIds: ['s2'], speed: 'balanced' }), /Pick at least one shot/)
+  const empty = new RenderQueue({ studio: () => ({}), productions: () => ({}), features: () => ({}), savedShots: () => ({ list: () => [], get: () => null }), onEvent: () => {} })
+  await assert.rejects(() => empty.start({ kind: 'saved', mode: 'previz', speed: 'balanced' }), /No saved shots with a prompt yet/)
+})
+
+await ok('the upscale board: only shots with takes queue, the ranking’s best take picked', async () => {
+  const { rq, shots } = fakeSaved()
+  shots.set('s1', { ...shots.get('s1'), projectId: 'projY' }) // a run without a ranking: take 1
+  const items = rq.board('upscale', null)
+  assert.deepEqual(items.map((i) => i.shotId), ['s1', 's2', 's3'])
+  assert.deepEqual(items.filter((i) => i.queueable).map((i) => i.shotId), ['s1', 's3'], 's2 has no project, so no takes')
+  assert.equal(items.find((i) => i.shotId === 's3').take, 2, 'the ranking’s best take')
+  assert.equal(items.find((i) => i.shotId === 's1').take, 1, 'no ranking: take 1')
+  assert.deepEqual(rq.pending('upscale', null).map((i) => i.shotId), ['s1', 's3'])
+})
+
+await ok('the upscale queue: every picked take through the one common SeedVR2 setup, one after another', async () => {
+  const { rq, calls, ended } = fakeSaved()
+  await rq.start({ kind: 'upscale', mode: 'previz', shotIds: ['s3'], speed: 'balanced', enhance: { engine: 'seedvr2', resolution: 1440, detail: 0.2 } })
+  await runOut(rq)
+  for (const end = Date.now() + 1000; Date.now() < end && !ended(); await wait(20));
+  assert.deepEqual(calls.filter(([c]) => c === 'enhance'), [['enhance', 'runA', 2, 'seedvr2', 1440, null, null, null, 0.2]])
+  assert.equal(rq.state().done, 1)
+  assert.ok(ended(), 'onEnd fired')
+})
+
+await ok('the upscale queue: DLSS passes its scale, strength and style; unknown values get defaults', async () => {
+  const { rq, calls } = fakeSaved()
+  await rq.start({ kind: 'upscale', mode: 'previz', shotIds: ['s3'], speed: 'balanced', enhance: { engine: 'dlss', scale: 2, strength: 0.6, style: 'Cinematic' } })
+  await runOut(rq)
+  assert.deepEqual(calls.filter(([c]) => c === 'enhance'), [['enhance', 'runA', 2, 'dlss', null, 2, 0.6, 'Cinematic', null]])
+  const { rq: rq2, calls: calls2 } = fakeSaved()
+  await rq2.start({ kind: 'upscale', mode: 'previz', shotIds: ['s3'], speed: 'balanced', enhance: { engine: 'dlss', scale: 7, resolution: 999 } })
+  await runOut(rq2)
+  assert.deepEqual(calls2.filter(([c]) => c === 'enhance').map((x) => x.slice(3)), [['dlss', null, 2, null, null, null]], 'a silly scale falls back to 2×')
+})
+
+await ok('the upscale queue: nothing to upscale says why; a failed upscale skips ahead', async () => {
+  const { rq } = fakeSaved()
+  await assert.rejects(() => rq.start({ kind: 'upscale', mode: 'previz', shotIds: ['s2'], speed: 'balanced', enhance: { engine: 'seedvr2' } }), /Pick at least one shot/)
+  const empty = new RenderQueue({ studio: () => ({}), productions: () => ({}), features: () => ({}), savedShots: () => ({ list: () => [], get: () => null }), onEvent: () => {} })
+  await assert.rejects(() => empty.start({ kind: 'upscale', mode: 'previz', speed: 'balanced' }), /No shots with takes yet/)
+  const { rq: rq3 } = fakeSaved({ failOn: 'enh_runA' })
+  await rq3.start({ kind: 'upscale', mode: 'previz', shotIds: ['s3'], speed: 'balanced', enhance: { engine: 'seedvr2', resolution: 1080, detail: 0 } })
+  await runOut(rq3)
+  assert.equal(rq3.state().failed, 1)
+  assert.match(rq3.state().items[0].error, /boom/)
+})
+
+await ok('the director’s take pick overrides the ranking’s best; faces is a sharpener with its strength clamped', async () => {
+  const { rq, calls } = fakeSaved()
+  await rq.start({ kind: 'upscale', mode: 'previz', shotIds: ['s3'], speed: 'balanced', enhance: { engine: 'faces', strength: 0.9 }, takePicks: { s3: 1 } })
+  await runOut(rq)
+  assert.deepEqual(calls.filter(([c]) => c === 'enhance'), [['enhance', 'runA', 1, 'faces', null, null, 0.6, null, null]], 'take 1, not the best; 0.9 clamps to 0.6')
+})
+
+await ok('parallel lanes run the picked shots at once, and storyboard kinds stay single file', async () => {
+  const { rq, calls } = fakeSaved()
+  await rq.start({ kind: 'upscale', mode: 'previz', shotIds: ['s3'], speed: 'balanced', enhance: { engine: 'seedvr2', resolution: 1080, detail: 0 }, parallel: 9 })
+  assert.equal(rq.opts.parallel, 3, 'clamped to 3')
+  await runOut(rq)
+  assert.equal(calls.filter(([c]) => c === 'enhance').length, 1)
+  const { rq: rq2 } = fakeSaved()
+  await rq2.start({ kind: 'upscale', mode: 'previz', shotIds: ['s3'], speed: 'balanced', enhance: { engine: 'seedvr2' }, parallel: 2 })
+  await runOut(rq2)
+  assert.equal(rq2.state().done, 1)
+})
+
+await ok('retry re-runs only the failures, with the same setup', async () => {
+  const { rq, calls } = fakeSaved({ failOn: 'Car chase' })
+  await rq.start({ kind: 'saved', mode: 'previz', shotIds: ['s1', 's3'], speed: 'balanced' })
+  await runOut(rq)
+  assert.equal(rq.state().failed, 1)
+  const before = calls.filter(([c]) => c === 'previews').length
+  await rq.retry()
+  await runOut(rq)
+  const after = calls.filter(([c]) => c === 'previews')
+  assert.equal(after.length - before, 1, 'only the failed shot ran again')
+  assert.equal(after[after.length - 1][1], 'Car chase')
+  assert.equal(rq.state().done, 2)
+  assert.equal(rq.state().failed, 0)
+  await assert.rejects(() => rq.retry(), /Nothing failed/)
+})
+
+await ok('a chained saved queue renders each shot as a Continue of the previous shot’s take', async () => {
+  const { rq, calls } = fakeSaved()
+  await rq.start({ kind: 'saved', mode: 'previz', shotIds: ['s1', 's3'], speed: 'balanced', chain: true, parallel: 3 })
+  assert.equal(rq.opts.parallel, 1, 'a chain is single file')
+  await runOut(rq)
+  const runs = calls.filter(([c]) => c === 'previews')
+  assert.equal(runs.length, 2)
+  assert.equal(rq.state().done, 2)
+})
+
+await ok('a film’s shots with takes join the upscale queue too, the shot’s picked take first', async () => {
+  const { rq, calls } = fake()
+  const items = rq.board('upscale', 'f1')
+  assert.deepEqual(items.filter((i) => i.queueable).map((i) => i.shotId), ['b'], 'only the filmed shot joins')
+  const b = items.find((i) => i.shotId === 'b')
+  assert.equal(b.take, 2, 'the take the shot picked')
+  assert.deepEqual(b.takes, [1, 2])
+  assert.equal(b.sourceJobId, 'jobB')
+  assert.equal(b.projectId, 'pB')
+  await rq.start({ kind: 'upscale', id: 'f1', mode: 'previz', shotIds: ['b'], speed: 'balanced', enhance: { engine: 'seedvr2', resolution: 1080, detail: 0 } })
+  await runOut(rq)
+  assert.deepEqual(calls.filter(([c]) => c === 'enhance'), [['enhance', 'jobB', 2, 'seedvr2', 1080, null, null, null, 0]])
+  assert.equal(rq.state().done, 1)
+})
+
+await ok('the night is kept on disk: an app that closed mid-queue resumes where it was', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ivrq-'))
+  const file = path.join(dir, 'render-queue.json')
+  // the state as a crash left it: one done, one in flight on ComfyUI, one waiting
+  const { rq: donor, calls } = fakeSaved()
+  await donor.start({ kind: 'saved', mode: 'previz', shotIds: ['s1', 's3'], speed: 'balanced' })
+  await runOut(donor)
+  const s = donor.state()
+  const crashed = {
+    items: [
+      { ...s.items[0], status: 'rendering', jobId: 'job_in_flight' },
+      { ...s.items[1], status: 'waiting', jobId: null }
+    ],
+    opts: { kind: 'saved', id: null, mode: 'previz', retakes: false, takes: 2, speed: 'balanced', parallel: 1 },
+    startedAt: s.startedAt,
+    finishedAt: null,
+    running: true,
+    cancelled: false
+  }
+  fs.writeFileSync(file, JSON.stringify(crashed))
+  const { rq, calls: calls2 } = fakeSaved()
+  rq.file = file
+  rq.load()
+  assert.equal(rq.state().interrupted, true)
+  assert.equal(rq.state().canResume, true)
+  await rq.resume()
+  await runOut(rq)
+  assert.equal(rq.state().done, 2, 'the in-flight job was followed, the waiting one ran')
+  assert.equal(calls2.filter(([c]) => c === 'previews').length, 1, 'only the waiting shot submitted anew')
+  assert.equal(rq.state().interrupted, false)
+  // and the file says so, for the next start
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).running, false)
+  fs.rmSync(dir, { recursive: true, force: true })
 })
 
 console.log(`\n${n} checks`)

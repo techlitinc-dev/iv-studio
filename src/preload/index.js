@@ -73,6 +73,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
     drawFace: call('productions:drawFace'),
     useFace: call('productions:useFace'),
     drawAngles: call('productions:drawAngles'),
+    drawPlaces: call('productions:drawPlaces'),
     onChanged: on('productions:changed')
   },
   // Feature films: acts and sequences over productions, with a trailer (Sizzle) and songs (Music) (src/service/feature.js)
@@ -308,13 +309,16 @@ contextBridge.exposeInMainWorld('ivstudio', {
     stop: call('cloud:stop'),
     usage: call('cloud:usage'),
     onLog: on('cloud:log'),
+    // the render queue shut the cloud GPU down when it ended
+    onGpuOff: on('cloud:gpuOff'),
     // models a cloud render needs: the question (onAsk, then answer) and how the download goes (onPrep)
     onAsk: on('cloud:ask'),
     answer: call('cloud:answer'),
     onPrep: on('cloud:prep'),
     hfToken: call('cloud:hfToken')
   },
-  prompts: { status: call('prompts:status'), write: call('prompts:write'), idea: call('prompts:idea'), story: call('prompts:story'), pull: call('prompts:pull'), openai: call('prompts:openai'), onPull: on('prompts:pull') },
+  prompts: { status: call('prompts:status'), write: call('prompts:write'), idea: call('prompts:idea'), story: call('prompts:story'), pull: call('prompts:pull'), openai: call('prompts:openai'), onPull: on('prompts:pull'), enhance: call('prompt:enhance') },
+  savedShots: { list: call('savedshots:list'), get: call('savedshots:get'), save: call('savedshots:save'), remove: call('savedshots:remove'), move: call('savedshots:move') },
   setup: {
     check: call('setup:check'),
     installNodes: call('setup:installNodes'),
@@ -431,7 +435,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
   // Workflows → Previz (src/service/claypreviz.js): LTX clay takes, then one made real by H3
   claypreviz: { status: call('claypreviz:status'), runs: call('claypreviz:runs'), deleteRun: call('claypreviz:deleteRun'), take: call('claypreviz:take'), realism: call('claypreviz:realism'), write: call('claypreviz:write'), onProgress: on('claypreviz:progress') },
   // The overnight render queue (src/service/renderqueue.js)
-  renderQueue: { pending: call('renderqueue:pending'), start: call('renderqueue:start'), cancel: call('renderqueue:cancel'), state: call('renderqueue:state'), onState: on('renderqueue:state') },
+  renderQueue: { pending: call('renderqueue:pending'), start: call('renderqueue:start'), cancel: call('renderqueue:cancel'), state: call('renderqueue:state'), resume: call('renderqueue:resume'), retry: call('renderqueue:retry'), onState: on('renderqueue:state') },
   // Create's last setup and saved templates (src/service/createmem.js)
   createMemory: { get: call('createmem:get'), saveLast: call('createmem:saveLast'), clearLast: call('createmem:clearLast'), saveTemplate: call('createmem:saveTemplate'), deleteTemplate: call('createmem:deleteTemplate') },
   cast: { list: call('cast:list'), places: call('cast:places'), savePlace: call('cast:savePlace'), deletePlace: call('cast:deletePlace') },

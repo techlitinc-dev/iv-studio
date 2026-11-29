@@ -20,7 +20,8 @@ const TESTS = [
   'recommended', 'describe', 'softmouth', 'dailies', 'terms', 'continue-full', 'portable-update', 'chat-extras',
   'picture-setup', 'chat-text', 'hermes-acp', 'ollama-start', 'writer-pick', 'agent-names', 'writer-json', 'codex-images',
   'createmem', 'localchat', 'cloudspend', 'customflows', 'gptimages', 'beats', 'preflight', 'shotstatus', 'look', 'camera',
-  'contract', 'motion', 'grammar', 'review', 'planner', 'film-contract', 'previz', 'claypreviz', 'renderqueue'
+  'contract', 'motion', 'grammar', 'review', 'planner', 'film-contract', 'previz', 'claypreviz', 'renderqueue',
+  'savedshots', 'promptenhance'
 ]
 // These also take a Python with aiohttp for their live gate tests; without one they run their service tests and skip the gate.
 const PY_TESTS = ['runpod', 'cloudprep', 'cloudvoice']

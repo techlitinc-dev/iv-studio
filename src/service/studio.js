@@ -512,6 +512,26 @@ export class Studio {
     return out
   }
 
+  // The prompt enhancer (promptenhance.js), shared by the H3, LTX and Seedance preview paths: the writer adds
+  // natural motion and cinematic texture to the prompt the model reads; the shot's own words stay in plan.asked.
+  // A writer that doesn't answer never blocks the render — it goes as written, with a note on the job.
+  async enhanceAsked(asked, given) {
+    const originalPrompt = asked.prompt
+    let note = null
+    if (given.enhance && this.promptEnhance && String(originalPrompt || '').trim()) {
+      try {
+        const better = await this.promptEnhance({ ...asked, strength: given.enhanceStrength === 'light' ? 'light' : 'full', character: this.characters().find((c) => c.id === asked.character)?.name || null })
+        if (better && better !== originalPrompt) {
+          asked.prompt = better
+          note = 'The writer enhanced the prompt — the shot page shows your words and, under “As rendered”, the enhanced ones.'
+        }
+      } catch (err) {
+        note = `The prompt enhancer didn’t answer (${err.message}), so the shot rendered with your prompt as written.`
+      }
+    }
+    return { originalPrompt, note }
+  }
+
   // Local files (absolute paths) are uploaded into ComfyUI's input folder; names already in input pass through.
   async stage(file, sub) {
     if (!file) return file
@@ -530,6 +550,9 @@ export class Studio {
     // a speed preset (speed.js) fills the preview size, steps and takes the request leaves out
     // and the saved first-render size (Settings → Your PC) where the request names none
     const asked = applySpeed(withPreviewSize(given, this.previewSize?.()))
+    // the prompt enhancer (promptenhance.js): the writer adds natural motion and cinematic texture; the shot's
+    // own words stay in plan.asked. A writer that doesn't answer never blocks the render — it goes as written.
+    const { originalPrompt, note: enhanceNote } = await this.enhanceAsked(asked, given)
     // @ mentions (cast.js): the picked character's becomes {char}; anyone or anywhere else with a picture is attached.
     // extra: members only this shot can mention (a music video's references: people, products, places, things)
     const members = [...this.cast.members(), ...extra.filter((m) => m?.handle && m.picture)]
@@ -591,13 +614,15 @@ export class Studio {
     // the original voice line path: the staged name points into ComfyUI's input folder (wiped with a cloud pod),
     // and the missing-file checks must test the original, not the copy
     if (voiceLine && voiceLine !== request.voiceLine) plan.request.voiceLineSrc = request.voiceLine
-    // the run keeps what was asked as written (mentions and all, media as local files), for "Edit and run again"
-    plan.asked = { prompt: asked.prompt, mode: asked.mode, media: (asked.media || []).map((m) => ({ kind: m.kind, file: m.file || m.path, ...(m.softMouth ? { softMouth: true } : {}) })), voiceLine: asked.voiceLine || null, ...(asked.with?.length ? { with: asked.with } : {}) }
+    // the run keeps what was asked as written (mentions and all, media as local files), for "Edit and run again";
+    // with the enhancer on, asked.prompt is the person's own words and request.prompt the enhanced one
+    plan.asked = { prompt: originalPrompt, mode: asked.mode, media: (asked.media || []).map((m) => ({ kind: m.kind, file: m.file || m.path, ...(m.softMouth ? { softMouth: true } : {}) })), voiceLine: asked.voiceLine || null, ...(asked.with?.length ? { with: asked.with } : {}) }
     const run = project.jobs.length + 1
     const name = `${slug(project.name)}_${project.id}_r${run}`
     plan.values['80'] = name
     const job = await this.submit({ kind: 'previews', project, plan, name })
-    return cloudFast ? this.updateJob(job.id, { note: 'Fast render (SelfLift) crashes the cloud GPU’s ComfyUI, so this shot rendered on Pika’s standard schedule instead.' }) : job
+    const jobNotes = [cloudFast ? 'Fast render (SelfLift) crashes the cloud GPU’s ComfyUI, so this shot rendered on Pika’s standard schedule instead.' : null, enhanceNote].filter(Boolean)
+    return jobNotes.length ? this.updateJob(job.id, { note: jobNotes.join(' ') }) : job
   }
 
   // What a finish of this previews job would produce, without rendering.
@@ -641,6 +666,7 @@ export class Studio {
   }
   async ltxPreviews(input) {
     const { projectId, projectName, ...asked } = input
+    const { originalPrompt, note } = await this.enhanceAsked(asked, input)
     const plan = planLtx(asked)
     await this.ltxCheck()
     const character = this.characters().find((c) => c.id === plan.request.character)
@@ -652,8 +678,9 @@ export class Studio {
     const graph = ltxGraph(plan, { stage: 'previews', name, pics })
     await this.makeRoom('ltx')
     const promptId = await this.comfy.submit(graph, { iv_studio: { kind: 'ltx', project: project.id, engine: LTX } })
-    plan.asked = { prompt: asked.prompt, mode: plan.request.mode, media: (asked.media || []).map((m) => ({ kind: m.kind, file: m.file || m.path })), engine: LTX }
-    return this.recordJob({ kind: 'previews', projectId: project.id, name, promptId, plan: { ...plan, engine: LTX } })
+    plan.asked = { prompt: originalPrompt, mode: plan.request.mode, media: (asked.media || []).map((m) => ({ kind: m.kind, file: m.file || m.path })), engine: LTX }
+    const job = this.recordJob({ kind: 'previews', projectId: project.id, name, promptId, plan: { ...plan, engine: LTX } })
+    return note ? this.updateJob(job.id, { note }) : job
   }
   async ltxFinish(source, { candidate = 1 } = {}) {
     if (!(source.outputs || []).some((o) => o.kind === 'preview' && o.candidate === Number(candidate))) throw new Error(`Take ${candidate} hasn't finished.`)
@@ -741,18 +768,20 @@ export class Studio {
 
   async seedancePreviews(input) {
     const { projectId, projectName, spend, ...asked } = input
+    const { originalPrompt, note } = await this.enhanceAsked(asked, input)
     const plan = this.seedanceRequest(asked)
     const key = this.partnerKey?.()
     if (!key) throw new Error('Seedance runs on your Comfy.org credits: add your Comfy.org API key in Settings → Comfy account.')
     const character = this.characters().find((c) => c.id === plan.request.character)
     // named from the prompt as written (the role lines Techlit Studio adds in front would name every shot "@image1 defines…")
-    const project = projectId ? this.getProject(projectId) : this.createProject(projectName || shotName(String(asked.prompt || '').replace(/@(image|video|audio)\d+/gi, ''), character))
+    const project = projectId ? this.getProject(projectId) : this.createProject(projectName || shotName(String(originalPrompt || '').replace(/@(image|video|audio)\d+/gi, ''), character))
     const run = project.jobs.length + 1
     const name = `${slug(project.name)}_${project.id}_r${run}`
     const { graph } = await this.seedanceBuild(plan, name)
-    plan.asked = { prompt: asked.prompt, mode: asked.mode, media: (asked.media || []).map((m) => ({ kind: m.kind, file: m.file || m.path })), voiceLine: asked.voiceLine || null, engine: SEEDANCE, tier: asked.tier, audio: asked.audio }
+    plan.asked = { prompt: originalPrompt, mode: asked.mode, media: (asked.media || []).map((m) => ({ kind: m.kind, file: m.file || m.path })), voiceLine: asked.voiceLine || null, engine: SEEDANCE, tier: asked.tier, audio: asked.audio }
     const promptId = await this.comfy.submit(graph, { api_key_comfy_org: key, iv_studio: { kind: 'previews', project: project.id, engine: SEEDANCE } }, { spend })
-    return this.recordJob({ kind: 'previews', projectId: project.id, name, promptId, plan: { ...plan, engine: SEEDANCE, cost: this.comfy.lastPrice || null } })
+    const job = this.recordJob({ kind: 'previews', projectId: project.id, name, promptId, plan: { ...plan, engine: SEEDANCE, cost: this.comfy.lastPrice || null } })
+    return note ? this.updateJob(job.id, { note }) : job
   }
 
   seedanceFinishPlan(source, finish = {}) {
@@ -964,10 +993,14 @@ export class Studio {
   // engine dlss: DLSS 5 with the finish's own settings (noise reduction Default 0.8), at scale 1 or 2.
   // strength (DLSS 5): its noise reduction, 0-2 (the finish uses 0.8); style: Default, Natural or Cinematic.
   // detail (SeedVR2): its latent noise, 0-1 (0 restores faithfully; more lets it invent detail).
-  async enhanceFinal({ jobId, engine = 'seedvr2', resolution = 1080, scale = 1, strength = null, style = null, detail = 0, face = null }) {
+  async enhanceFinal({ jobId, candidate = null, engine = 'seedvr2', resolution = 1080, scale = 1, strength = null, style = null, detail = 0, face = null }) {
     if (this.comfy.hosted) throw new Error('Enhance runs on this PC\'s ComfyUI or your own cloud (RunPod, Modal).')
     const source = this.getJob(jobId)
-    const out = source.outputs.find((o) => o.kind === 'final') || source.outputs.find((o) => o.kind === 'master')
+    // candidate: a take of a previews run (the upscale queue's "preview to upscale"); else the finished video
+    const out = candidate != null
+      ? source.outputs.find((o) => o.kind === 'preview' && o.candidate === Number(candidate))
+      : source.outputs.find((o) => o.kind === 'final') || source.outputs.find((o) => o.kind === 'master')
+    if (candidate != null && !out) throw new Error(`Take ${candidate} hasn't finished.`)
     const here = !!(out?.path && fs.existsSync(out.path))
     // in the person's own cloud a render made there is read where it is (its output name); others are uploaded
     if (!here && !(this.comfy.ownCloud && out?.url)) throw new Error('That render has no finished video on this PC to enhance.')
@@ -982,7 +1015,7 @@ export class Studio {
     if (!info?.SeedVR2LoadDiTModel) throw new Error('SeedVR2 isn\'t installed in ComfyUI (ComfyUI-SeedVR2_VideoUpscaler).')
     const dit = ENHANCE_MODELS.find((m) => dits.includes(m)) || dits[0]
     const fps = source.plan?.resolved?.fps || 24
-    const name = `${path.basename(out.path).replace(/\.[^.]+$/, '').replace(/-audio$/, '')}_enhanced_${resolution}`
+    const name = `${path.basename(out.path || out.url || 'take').replace(/\.[^.]+$/, '').replace(/-audio$/, '')}_enhanced_${resolution}`
     const { batch, overlap, swap } = seedvr2Batch(resolution)
     const src = await this.videoSource(this.comfy.ownCloud && out.url ? out : out.path)
     const graph = {

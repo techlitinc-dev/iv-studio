@@ -428,6 +428,38 @@ await (async (name, fn) => (await fn(), n++, console.log('ok  ' + name)))('with 
   const h3 = new Productions({ dataDir: tmp(), studio: () => null, images, sketchPicture: () => 'h3image' })
   await assert.rejects(h3.pictureModels('Sketches', null), /ComfyUI is not running[\s\S]*MiniMax H3 Image draws there/, 'a ComfyUI pick says ComfyUI is the missing piece')
 })
+await (async (name, fn) => (await fn(), n++, console.log('ok  ' + name)))('Generate all backgrounds draws only the places without a picture, from their scene and look', async () => {
+  const dir = tmp()
+  const fams = [{ id: 'flux2', label: 'Flux.2 Klein 9B', ready: true, edit: true, models: ['f2'] }]
+  const asked = []
+  const images = () => ({
+    status: async () => ({ families: fams }),
+    create: async (req) => ({ id: `set${asked.push(req) - 1}` }),
+    get: async (id) => {
+      const file = path.join(dir, `${id}.png`)
+      fs.writeFileSync(file, 'x')
+      return { status: 'success', files: [file] }
+    }
+  })
+  const films = new Productions({ dataDir: dir, studio: () => null, images })
+  const p = films.create({ name: 'Sets', aspect: '16:9' })
+  films.update(p.id, { locations: [
+    { id: 'l1', name: 'Pottery studio', description: 'shelves of bowls', pictures: [] },
+    { id: 'l2', name: 'Kitchen', description: 'a small kitchen', pictures: [] }
+  ] })
+  films.patch(p.id, (q) => (q.scenes = [{ id: 's1', location: 'Pottery studio', time: 'DAY', shots: [] }]))
+  const r = await films.drawPlaces(p.id)
+  assert.equal(r.drawn, 2)
+  assert.match(asked[0].prompt, /wide establishing shot of Pottery studio, day\. shelves of bowls\./, 'the named scene gives its time and the place its description')
+  assert.match(asked[1].prompt, /wide establishing shot of Kitchen\./, 'a place no scene names is drawn without a time of day')
+  assert.match(asked[0].prompt, /Nobody in it: an empty set/)
+  assert.equal(asked[0].aspect, '16:9', 'drawn in the film\'s frame')
+  const q = films.get(p.id)
+  assert.ok(q.locations.every((l) => l.pictures.length === 1), 'every place keeps its picture first')
+  assert.equal((await films.drawPlaces(p.id)).drawn, 0, 'places with a picture are left alone')
+  assert.equal((await films.drawPlaces(p.id, { redo: true })).drawn, 2, 'redo draws them all again')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
 
 
 // ---------- GitHub #35: a film shot opened in Create ----------

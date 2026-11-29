@@ -17,6 +17,7 @@ import { FirstRenders, useFirstRenders } from './Speed'
 import { BoardTools, BulkBar, LinesTable, SceneProg, ShotTable, useFilmBoard } from './FilmBoard'
 import FilmDash from './FilmDash'
 import FilmPlan from './FilmPlan'
+import { downloadScriptInstructions } from '../scriptInstructions'
 import { FILM_STATE, clock, estimate, first, nice, plural, ratio, src } from './filmkit'
 
 // Projects: a short film made step by step (src/service/productions.js). The list of films, and one film as a
@@ -494,6 +495,13 @@ function Story({ v, act, notify, setStep }) {
           </button>
         </div>
         {input}
+        <p className="small dim" style={{ marginTop: 16 }}>
+          Having an AI agent write your script?{' '}
+          <button className="link-btn mono small" onClick={downloadScriptInstructions}>
+            Download instructions.md
+          </button>{' '}
+          — the format rules to give it, so the import and shot planning work first try.
+        </p>
         <Foot back={() => setStep('idea')} />
       </section>
     )
@@ -513,6 +521,9 @@ function Story({ v, act, notify, setStep }) {
               Show me an example
             </button>
           )}
+          <button className="link-btn mono small" onClick={downloadScriptInstructions}>
+            Instructions.md
+          </button>
         </span>
       </div>
       {input}
@@ -679,12 +690,22 @@ function Cast({ v, act, characters, notify, go, setStep }) {
       )}
 
       <h2 className="wiz-q wiz-q-gap">Where does it happen?</h2>
-      <p className="wiz-help">Describe each place, or add a photo of it. Every shot there uses it. With no photo, one is drawn for you when the storyboard is sketched.</p>
+      <div className="wiz-outfits">
+        <span className="small dim">Describe each place, or add a photo of the real set — every shot there uses it. With no photo, one is drawn for you when the storyboard is sketched, or draw them all now.</span>
+        <button
+          className="btn btn-small"
+          disabled={!!drawing}
+          title="Draws an AI picture of every place that doesn't have one yet, from its description and the film's look — the same picture the storyboard would draw. A place with a real photo is left alone."
+          onClick={draw('places', () => P().drawPlaces(v.id), (r) => (r?.drawn ? `Drew ${plural(r.drawn, 'background')}.` : 'Every place already has a picture.'))}
+        >
+          {drawing === 'places' ? 'Drawing…' : 'Generate all backgrounds'}
+        </button>
+      </div>
       <div className="wiz-places">
         {v.locations.map((l, i) => (
           <div key={l.id} className="wiz-place">
-            <button className="wiz-place-pic" style={{ aspectRatio: ratio(v.aspect) }} onClick={() => pictureFor(i)} title={l.pictures[0] ? 'Change the photo' : 'Add a photo'}>
-              {l.pictures[0] ? <img src={fileUrl(l.pictures[0])} alt="" /> : <span className="small dim">+ Add a photo</span>}
+            <button className="wiz-place-pic" style={{ aspectRatio: ratio(v.aspect) }} onClick={() => pictureFor(i)} title={l.pictures[0] ? 'Change the photo of the set' : 'Upload a real photo of the set'}>
+              {l.pictures[0] ? <img src={fileUrl(l.pictures[0])} alt="" /> : <span className="small dim">+ Add a photo of the set</span>}
             </button>
             <input className="wiz-place-name" defaultValue={l.name} aria-label="Place name" onBlur={(e) => e.target.value !== l.name && setPlace(i, { name: e.target.value })} />
             <textarea rows={3} defaultValue={l.description} placeholder="What does it look like? The room, the light, the colours." onBlur={(e) => e.target.value !== l.description && setPlace(i, { description: e.target.value })} />
