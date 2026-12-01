@@ -21,6 +21,18 @@ const P = {
       <path d="M3.5 11h17" />
     </>
   ),
+  animator: (
+    <>
+      <path d="M12 3.5l8 4.5v8l-8 4.5L4 16V8z" />
+      <path d="M4 8l8 4.5L20 8M12 12.5v8M8 5.8l8 4.5" />
+    </>
+  ),
+  'blender-mcp': (
+    <>
+      <path d="M12 3.5l8 4.5v8l-8 4.5L4 16V8z" />
+      <path d="M4 8l8 4.5L20 8M12 12.5v8M8 5.8l8 4.5M18 17l3 3M6 17l-3 3" />
+    </>
+  ),
   library: (
     <>
       <rect x="3.5" y="5" width="17" height="14" rx="1.5" />

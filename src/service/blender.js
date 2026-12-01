@@ -6,6 +6,7 @@
 // rendered clip becomes a run here, with its camera data, ready for the Library, an edit, or Create's
 // reference mode. Blender itself is only ever a child process; no add-on is needed for this round trip.
 import { execFile, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -39,7 +40,8 @@ export function candidates({ platform = process.platform, env = process.env, rea
   } else {
     out.push('/usr/bin/blender', '/usr/local/bin/blender', '/snap/bin/blender', '/var/lib/flatpak/exports/bin/org.blender.Blender', path.join(env.HOME || os.homedir(), '.local', 'bin', 'blender'))
     // the blender.org tarball, extracted to /opt or the home folder (blender-4.2.x-linux-x64/blender)
-    for (const root of ['/opt', env.HOME || os.homedir()]) out.push(...blenderDirs(root))
+    const home = env.HOME || os.homedir()
+    for (const root of ['/opt', home, path.join(home, 'Downloads')]) out.push(...blenderDirs(root))
   }
   for (const dir of String(env.PATH || '').split(path.delimiter).filter(Boolean)) out.push(path.join(dir, EXE))
   return [...new Set(out)].filter((p) => exists(p))
@@ -125,9 +127,9 @@ export function parseProgress(line) {
 export class Blender {
   // films: () => Productions; characters: () => the character presets; getExe/saveExe: the chosen Blender
   // path in Settings; version: the app's. Resources hold previz_build.py.
-  constructor({ dataDir, resourcesDir, films, characters, getExe, saveExe, version = '', exec = run, spawnImpl = spawn, candidatesFn = candidates }) {
+  constructor({ dataDir, resourcesDir, films, characters, getExe, saveExe, version = '', exec = run, spawnImpl = spawn, candidatesFn = candidates, exportsDir = null }) {
     this.dir = path.join(dataDir, 'blender')
-    this.exportsDir = path.join(this.dir, 'exports')
+    this.exportsDir = exportsDir || path.join(this.dir, 'exports')
     this.importsDir = path.join(this.dir, 'imports')
     this.script = path.join(resourcesDir, 'blender', 'previz_build.py')
     this.films = films
@@ -194,8 +196,9 @@ export class Blender {
         const meta = JSON.parse(fs.readFileSync(path.join(dir, 'bundle.json'), 'utf8'))
         const outDir = path.join(dir, 'out')
         const rendered = fs.existsSync(outDir) ? fs.readdirSync(outDir).filter((f) => f.endsWith('.mp4')).length : 0
-        const sceneFiles = fs.existsSync(path.join(dir, 'scenes')) ? fs.readdirSync(path.join(dir, 'scenes')).filter((f) => f.endsWith('.blend')).length : 0
-        out.push({ dir, name: meta.name, filmId: meta.filmId, createdAt: meta.createdAt, scenes: meta.scenes, shots: meta.shots, takes: !!meta.takes, split: !!meta.split, sceneFiles, rendered })
+        const scenesDir = path.join(dir, 'scenes')
+        const blendFiles = fs.existsSync(scenesDir) ? fs.readdirSync(scenesDir).filter((f) => f.endsWith('.blend')).sort().map((f) => path.join(scenesDir, f)) : []
+        out.push({ dir, name: meta.name, filmId: meta.filmId, createdAt: meta.createdAt, scenes: meta.scenes, shots: meta.shots, takes: !!meta.takes, split: !!meta.split, sceneFiles: blendFiles.length, blendFiles, rendered })
       } catch {
         /* a folder without bundle.json isn't ours */
       }
@@ -203,20 +206,24 @@ export class Blender {
     return out.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
   }
 
-  // Export everything Blender needs into a new bundle folder. scenes: only these scene ids (default all);
+  // Export everything Blender needs into a new bundle folder. scenes/shots: only these ids (default all).
   // split: build one .blend per scene (scenes/Scene_XX.blend) instead of one timeline. Shot labels always
-  // keep the film's own numbering (scene 3's shots are 3.x even when scenes 1-2 stay home), so clips
+  // keep the film's own numbering (scene 3's shot 4 stays 3.4 when other shots stay home), so clips
   // rendered from any subset still attach to their exact shots. Returns its summary.
-  async exportFilm(filmId, { takes = false, scenes = null, split = false } = {}) {
+  async exportFilm(filmId, { takes = false, scenes = null, shots: shotIds = null, split = false, storyboard: includeStoryboard = true } = {}) {
     if (!fs.existsSync(this.script)) throw new Error('The Blender script (resources/blender/previz_build.py) is missing from this install.')
     const films = this.films()
     const film = await films.view(filmId)
-    let sceneList = (film.scenes || []).map((sc, i) => ({ ...sc, sceneNumber: i + 1 }))
+    let sceneList = (film.scenes || []).map((sc, i) => ({ ...sc, sceneNumber: i + 1, shots: (sc.shots || []).map((sh, j) => ({ ...sh, shotNumber: j + 1 })) }))
     if (Array.isArray(scenes) && scenes.length) sceneList = sceneList.filter((sc) => scenes.includes(sc.id))
+    if (Array.isArray(shotIds)) {
+      const picked = new Set(shotIds)
+      sceneList = sceneList.map((sc) => ({ ...sc, shots: sc.shots.filter((sh) => picked.has(sh.id)) })).filter((sc) => sc.shots.length)
+    }
     const shots = sceneList.reduce((n, sc) => n + (sc.shots || []).length, 0)
     if (!shots) throw new Error('Nothing to export: pick at least one scene with shots.')
     const { film: json, files, storyboard } = bundleFilm({ ...film, scenes: sceneList }, this.characters(), { takes })
-    const dir = path.join(this.exportsDir, `${slug(film.name)}_${Date.now().toString(36)}`)
+    const dir = path.join(this.exportsDir, `${slug(film.name)}_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`)
     fs.mkdirSync(path.join(dir, 'media'), { recursive: true })
     let copied = 0
     for (const f of files) {
@@ -225,7 +232,7 @@ export class Blender {
       copied++
     }
     fs.writeFileSync(path.join(dir, 'film.json'), JSON.stringify(json, null, 1))
-    fs.writeFileSync(path.join(dir, 'storyboard.json'), JSON.stringify(storyboard, null, 1))
+    if (includeStoryboard) fs.writeFileSync(path.join(dir, 'storyboard.json'), JSON.stringify(storyboard, null, 1))
     fs.copyFileSync(this.script, path.join(dir, 'previz_build.py'))
     let shotlist = ''
     try {
@@ -234,10 +241,20 @@ export class Blender {
     if (shotlist) fs.writeFileSync(path.join(dir, 'shotlist.md'), shotlist)
     // label → shot id, so clips rendered in Blender attach back to their exact shot as guidance videos
     const shotMap = []
-    sceneList.forEach((sc) => (sc.shots || []).forEach((sh, j) => shotMap.push({ id: sh.id, label: `${sc.sceneNumber}.${j + 1}`, scene: sc.heading || `Scene ${sc.sceneNumber}` })))
+    sceneList.forEach((sc) => (sc.shots || []).forEach((sh, j) => shotMap.push({ id: sh.id, label: `${sc.sceneNumber}.${sh.shotNumber || j + 1}`, scene: sc.heading || `Scene ${sc.sceneNumber}` })))
     const meta = { app: 'iv-studio', version: this.version, kind: 'film', filmId, name: film.name, createdAt: new Date().toISOString(), scenes: sceneList.length, shots, takes, split, media: copied, shotMap }
     fs.writeFileSync(path.join(dir, 'bundle.json'), JSON.stringify(meta, null, 1))
     return { dir, ...meta }
+  }
+
+  // A direct, ready-to-open deliverable: export the portable bundle, then ask Blender to save one
+  // .blend per film scene without rendering. The bundle stays alongside them for the render round trip.
+  async exportBlend(filmId, { onProgress = () => {}, ...opts } = {}) {
+    if (!(await this.exe())) throw new Error('Blender is required to write .blend files. Install it from blender.org, or choose its executable below.')
+    const exp = await this.exportFilm(filmId, { ...opts, split: true })
+    const built = await this.build(exp.dir, { gui: true, onProgress })
+    if ((built.blends || []).length !== exp.scenes) throw new Error(`Blender finished without writing all scene files (${built.blends?.length || 0}/${exp.scenes}). Check the Blender console for the script error.`)
+    return { ...exp, blends: built.blends }
   }
 
   // Import from Blender: every clip in the bundle's out/ becomes its shot's guidance video (Film it then
@@ -286,8 +303,11 @@ export class Blender {
     if (!fs.existsSync(path.join(dir, 'film.json'))) throw new Error('That export folder has no film.json — export the film again.')
     const script = fs.existsSync(path.join(dir, 'previz_build.py')) ? path.join(dir, 'previz_build.py') : this.script
     let split = false
+    let expectedScenes = 0
     try {
-      split = !!JSON.parse(fs.readFileSync(path.join(dir, 'bundle.json'), 'utf8')).split
+      const meta = JSON.parse(fs.readFileSync(path.join(dir, 'bundle.json'), 'utf8'))
+      split = !!meta.split
+      expectedScenes = Number(meta.scenes) || 0
     } catch {}
     if (gui && !split) {
       const child = this.spawn(exe, ['--python', script, '--', dir, '--gui'], { detached: true, stdio: 'ignore', windowsHide: false })
@@ -297,12 +317,13 @@ export class Blender {
     if (this.building) throw new Error('Blender is already building a previz.')
     this.building = { dir, startedAt: new Date().toISOString() }
     const tail = []
+    let err = ''
     try {
       await new Promise((resolve, reject) => {
         // split + gui: write the scene files only (headless, no render); split alone: files and render
         const args = ['-b', '--factory-startup', '--python', script, '--', dir, ...(split ? ['--split'] : []), ...(gui ? ['--gui'] : [])]
         const child = this.spawn(exe, args, { windowsHide: true })
-        let err = ''
+        this.building.child = child
         child.stdout.on('data', (d) => {
           for (const line of String(d).split(/\r?\n/)) {
             const p = parseProgress(line)
@@ -320,10 +341,22 @@ export class Blender {
         child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`Blender stopped with code ${code}.${err ? `\n${err.split('\n').slice(-6).join('\n')}` : ''}${tail.length ? `\n${tail.slice(-6).join('\n')}` : ''}`))))
       })
       const added = this.sync()
-      return { rendered: added.filter((r) => r.bundle === dir).length, added }
+      const scenesDir = path.join(dir, 'scenes')
+      const blends = split && gui && fs.existsSync(scenesDir) ? fs.readdirSync(scenesDir).filter((f) => f.endsWith('.blend')).sort().map((f) => path.join(scenesDir, f)) : []
+      if (split && gui && blends.length !== expectedScenes) {
+        const detail = err.trim() || tail.slice(-8).join('\n')
+        throw new Error(`Blender wrote ${blends.length} of ${expectedScenes} scene files.${detail ? `\n${detail}` : '\nOpen the bundle log for the scene that failed.'}`)
+      }
+      return { rendered: added.filter((r) => r.bundle === dir).length, added, blends }
     } finally {
       this.building = null
     }
+  }
+
+  cancelBuild() {
+    if (!this.building) return false
+    this.building.child?.kill()
+    return true
   }
 
   // Every rendered clip in every bundle's out/ that isn't a run yet becomes one (the manifest's camera
@@ -369,12 +402,39 @@ export class Blender {
   }
 
   // A previz made anywhere else (a .blend rendered by hand, another machine): copy it in as a run.
-  importFile(file, label = '') {
+  // filmId + shotId also make it that shot's guidance video, so a manual render needs no bundle or filename convention.
+  importFile(file, label = '', { filmId = null, shotId = null } = {}) {
     if (!file || !fs.existsSync(file)) throw new Error('That file isn’t there.')
+    let target = null
+    if (filmId || shotId) {
+      if (!filmId || !shotId) throw new Error('Pick both a film and a shot for the upload.')
+      const film = this.films().get(filmId)
+      const { sc, sh } = this.films().find(film, shotId)
+      const sceneNumber = film.scenes.indexOf(sc) + 1
+      const shotNumber = sc.shots.indexOf(sh) + 1
+      target = { filmId, shotId, filmName: film.name, scene: sc.heading || `Scene ${sceneNumber}`, label: `${sceneNumber}.${shotNumber}`, action: sh.action || '', prompt: sh.prompt || '', camera: sh.stage?.camera || null, cameraNote: sh.camera || '' }
+    }
     fs.mkdirSync(this.importsDir, { recursive: true })
     const dest = path.join(this.importsDir, `${Date.now().toString(36)}_${path.basename(file)}`)
     fs.copyFileSync(file, dest)
-    const r = { id: `blender_${Date.now().toString(36)}_imp`, title: label || path.basename(file).replace(/\.[^.]+$/, ''), file: dest, bundle: null, bundleName: null, source: 'import', status: 'success', people: [], createdAt: new Date().toISOString() }
+    try {
+      if (target) this.films().setShotGuidance(filmId, shotId, dest)
+    } catch (err) {
+      fs.rmSync(dest, { force: true })
+      throw err
+    }
+    const r = {
+      id: `blender_${Date.now().toString(36)}_imp`,
+      title: label || (target ? `${target.filmName} ${target.label}` : path.basename(file).replace(/\.[^.]+$/, '')),
+      file: dest,
+      bundle: null,
+      bundleName: null,
+      source: 'import',
+      status: 'success',
+      people: [],
+      createdAt: new Date().toISOString(),
+      ...(target || {})
+    }
     this.record(r)
     return r
   }

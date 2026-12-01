@@ -16,9 +16,9 @@ music, browse the Library, export a film to `.blend` scenes, and re-stage shots 
 hunts — driven over MCP by the same Techlit Studio service the app runs on, so projects, queue and
 library are shared with the app.
 
-> **Round trip without the add-on:** the app's own **Blender page** (sidebar → Blender) exports a film
-> as a bundle and builds a greybox previz with headless Blender — no add-on needed. This add-on is the
-> other direction: the studio *inside* Blender.
+> **Round trip without the add-on:** the app's own **Blender page** (sidebar → Blender) directly exports
+> ready-to-open `.blend` scene files and their media, and can render the previz with headless Blender — no
+> add-on needed. This add-on is the other direction: the studio *inside* Blender.
 
 ## Requirements
 
@@ -46,8 +46,9 @@ library are shared with the app.
 - **Create · Image** — pictures on the studio's image models, with references.
 - **Audio** — speak a line in a character's voice, make music.
 - **Film ⇄ Blender** — **Export film to Blender**: one `.blend` per scene with the VSE timeline of its
-  shots, a camera per shot, cast and place reference empties, storyboard sketches and every prompt as a
-  text block. **Send shot / Send all shots**: render a previs from a shot camera (Workbench, grey) and
+  shots, dialogue and animator-direction text strips, synchronized dialogue audio, a camera per shot, cast
+  and place reference empties, storyboard sketches and every prompt as a text block. The app's Blender page
+  also accepts a manually rendered video and can attach it directly to a chosen film shot. **Send shot / Send all shots**: render a previs from a shot camera (Workbench, grey) and
   hunt takes of it in the studio — H3 follows the clip's staging, camera and timing. And for a file that
   came from an IV Studio **bundle** (the app's Blender page, or `export_blender_bundle`): **Export to IV
   Studio** renders any missing shot clips with your scene's own settings and attaches them to their shots

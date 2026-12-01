@@ -125,12 +125,18 @@ def _image_empty(name, image_path, collection, created_objects, created_images):
 
 
 def _text_strip(editor, name, content, channel, start, end, color=(0.05, 0.05, 0.08)):
-    strip = roundtrip._strips(editor).new_effect(name, "TEXT", channel, start, end)
+    strip = roundtrip._strips(editor).new_effect(name, "TEXT", channel, start, length=end - start)
     strip.text = content
-    strip.color = color
-    strip.use_custom_color = True
-    strip.font_size = 40
-    strip.align_x = "CENTER"
+    if len(color) == 3:
+        color = (*color, 1.0)
+    if hasattr(strip, "color"):
+        strip.color = color
+    if hasattr(strip, "use_custom_color"):
+        strip.use_custom_color = True
+    if hasattr(strip, "font_size"):
+        strip.font_size = 40
+    if hasattr(strip, "align_x"):
+        strip.align_x = "CENTER"
     return strip
 
 
@@ -155,6 +161,7 @@ def build_scene_blend(film, scene_data, index, scene_dir, mapping, characters, w
     scene["ivs_place"] = scene_data.get("place") or scene_data.get("location") or ""
     scene["ivs_time"] = scene_data.get("time") or ""
     scene["ivs_look"] = (film.get("look") or {}).get("notes", "")
+    scene["ivs_animator_notes"] = scene_data.get("animatorNotes") or ""
     scene["ivs_aspect"] = film.get("aspect", "16:9")
 
     def collection(name):
@@ -192,6 +199,7 @@ def build_scene_blend(film, scene_data, index, scene_dir, mapping, characters, w
         holder["ivs_staging"] = shot.get("staging", "")
         holder["ivs_speaker"] = shot.get("speaker", "")
         holder["ivs_line"] = shot.get("line", "")
+        holder["ivs_animator_notes"] = shot.get("animatorNotes", "")
         holder["ivs_seconds"] = seconds
         holder["ivs_status"] = (shot.get("state") or {}).get("status", "draft")
         holder["ivs_frame_start"] = start
@@ -245,6 +253,12 @@ def build_scene_blend(film, scene_data, index, scene_dir, mapping, characters, w
         if line:
             who = shot.get("speaker") or ""
             _text_strip(editor, f"{label}_words", f"{who}: {line}" if who else line, 3, start, end, color=(0.02, 0.05, 0.02))
+        direction = [f"{heading} · {label}", shot.get("action") or "", shot.get("camera") or "", shot.get("staging") or "", scene_data.get("animatorNotes") or "", shot.get("animatorNotes") or ""]
+        notes = _text_strip(editor, f"{label}_direction", "\n".join(part for part in direction if part), 4, start, end, color=(0.08, 0.06, 0.02))
+        if hasattr(notes, "font_size"):
+            notes.font_size = 24
+        notes["ivs_shot_id"] = shot.get("id", "")
+        notes["ivs_animator_notes"] = shot.get("animatorNotes", "")
 
         sketch = shot.get("sketch")
         sketch = mapping.get(sketch, sketch)
@@ -281,11 +295,17 @@ def build_scene_blend(film, scene_data, index, scene_dir, mapping, characters, w
         x += 3.0
 
     script_lines = [f"{film_name} — {heading}", ""]
+    if scene_data.get("animatorNotes"):
+        script_lines.extend([f"Scene instructions: {scene_data['animatorNotes']}", ""])
     for j, shot in enumerate(shots):
         script_lines.append(f"SHOT {j + 1} ({shot.get('seconds', 5):.0f}s) — {shot.get('camera', '')}")
         script_lines.append(shot.get("action", ""))
+        if shot.get("staging"):
+            script_lines.append(f"Blocking: {shot['staging']}")
         if shot.get("line"):
             script_lines.append(f"{shot.get('speaker', '')}: {shot['line']}")
+        if shot.get("animatorNotes"):
+            script_lines.append(f"Animator instructions: {shot['animatorNotes']}")
         script_lines.append("")
     _add_text("SCRIPT", "\n".join(script_lines), created_texts)
 

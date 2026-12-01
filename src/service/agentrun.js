@@ -3,6 +3,7 @@
 // empty folder, with no tools but Techlit Studio's own MCP server, which in an agent run refuses anything that deletes,
 // installs, trains or spends (agentGuard). One run at a time; its jobs are cancelled on Stop.
 import { spawn } from 'node:child_process'
+import { hermesTurn, HERMES_NOTE } from './hermesacp.js'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -212,7 +213,7 @@ const LABELS = {
   start_training: 'Started training'
 }
 export const stepLabel = (tool) => LABELS[tool] || `${tool.charAt(0).toUpperCase()}${tool.slice(1).replace(/_/g, ' ')}`
-const toolOf = (name) => String(name || '').replace(new RegExp(`^mcp__${SERVER}__`), '')
+const toolOf = (name) => String(name || '').replace(/^mcp__[^_]+__/, '')
 
 // One line of the agent's output as events: { type: 'step', tool, label } (a tool call),
 // { type: 'stepError', tool, text } (a call the server refused or that failed), { type: 'say', text } (its words),
@@ -292,7 +293,7 @@ export function applyEvent(state, e) {
 
 // exe: the agent's program (harness.js findHarnesses). mcp: this install's server { command, args, env }.
 // onChange(state) after every change. Returns { state, stop() }.
-export function startAgentRun({ engine, exe, idea, mcp, model = '', agentName = '', extraEnv = {}, onChange = () => {}, limitMs = RUN_LIMIT_MS }) {
+export function startAgentRun({ engine, exe, idea, mcp, model = '', agentName = '', systemPrompt = agentPrompt(), extraEnv = {}, onChange = () => {}, limitMs = RUN_LIMIT_MS }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-studio-agent-'))
   const jobsFile = path.join(dir, 'jobs.txt')
   fs.writeFileSync(jobsFile, '')
@@ -303,7 +304,7 @@ export function startAgentRun({ engine, exe, idea, mcp, model = '', agentName = 
     const mcpConfigFile = path.join(dir, 'mcp.json')
     const promptFile = path.join(dir, 'prompt.txt')
     fs.writeFileSync(mcpConfigFile, JSON.stringify({ mcpServers: { [SERVER]: { type: 'stdio', ...server } } }))
-    fs.writeFileSync(promptFile, agentPrompt())
+    fs.writeFileSync(promptFile, systemPrompt)
     args = claudeArgs({ mcpConfigFile, promptFile, model })
   } else if (engine === 'codex') args = codexArgs({ mcp: server, dir, model })
   else throw new Error(`Unknown agent "${engine}".`)
@@ -315,12 +316,35 @@ export function startAgentRun({ engine, exe, idea, mcp, model = '', agentName = 
       state.jobs = [...new Set(fs.readFileSync(jobsFile, 'utf8').split('\n').map((s) => s.trim()).filter(Boolean))]
     } catch {}
   }
-  const child = spawnAgent(exe, args, { cwd: dir, env: { ...process.env, NO_COLOR: '1' } })
-  const input = engine === 'codex' ? `${agentPrompt()}\n\nThe person's idea: ${idea}` : `The person's idea: ${idea}`
-  child.stdin.end(input)
+  let child
+  let hermes = null
+  if (engine === 'hermes') {
+    hermes = hermesTurn({
+      exe,
+      cwd: dir,
+      server,
+      text: `${systemPrompt}${HERMES_NOTE}\n\nThe person's idea: ${idea}`,
+      model,
+      emit: (event) => {
+        const events = Array.isArray(event) ? event : [event]
+        for (const e of events) {
+          if (e.type === 'step' && !e.label) e.label = stepLabel(e.tool)
+          applyEvent(state, e)
+        }
+        readJobs()
+        changed()
+      }
+    })
+    child = hermes.child
+    hermes.done.then(({ ok, error }) => finish(ok ? 'done' : 'failed', error))
+  } else {
+    child = spawnAgent(exe, args, { cwd: dir, env: { ...process.env, NO_COLOR: '1' } })
+    const input = engine === 'codex' ? `${systemPrompt}\n\nThe person's idea: ${idea}` : `The person's idea: ${idea}`
+    child.stdin.end(input)
+  }
   let buf = ''
   let err = ''
-  child.stdout.on('data', (d) => {
+  if (!hermes) child.stdout.on('data', (d) => {
     buf += d
     let i
     while ((i = buf.indexOf('\n')) >= 0) {
@@ -365,6 +389,7 @@ export function startAgentRun({ engine, exe, idea, mcp, model = '', agentName = 
     jobs: () => (readJobs(), [...state.jobs]),
     stop() {
       if (state.endedAt) return
+      hermes?.cancel()
       killTree(child)
       finish('stopped', 'Stopped.')
     }

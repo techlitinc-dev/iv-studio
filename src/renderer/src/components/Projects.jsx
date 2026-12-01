@@ -1847,6 +1847,10 @@ function ShotDrawer({ v, sceneId, sh, act, characters, face, openShot, toCreate,
           <span className="mono small dim">How it ends (the next shot starts here)</span>
           <textarea rows={2} defaultValue={sh.ends || ''} placeholder="Tess holds the bowl in both hands, still screen-left, now looking at Theo." onBlur={(e) => e.target.value !== (sh.ends || '') && edit({ ends: e.target.value })} />
         </label>
+        <label className="wiz-field">
+          <span className="mono small dim">Instructions for the animator (included in Blender exports)</span>
+          <textarea rows={3} defaultValue={sh.animatorNotes || ''} placeholder="Performance, timing, eye line, contacts and continuity notes." onBlur={(e) => e.target.value !== (sh.animatorNotes || '') && edit({ animatorNotes: e.target.value })} />
+        </label>
         <div className="wiz-field-row">
           <label className="wiz-field">
             <span className="mono small dim">Who speaks</span>

@@ -25,6 +25,7 @@ import { makeDailies } from '../service/dailies'
 import { Reviewer } from '../service/review'
 import { Previs } from '../service/previs'
 import { Blender } from '../service/blender'
+import { BlenderMcp } from '../service/blenderMcp'
 import { Storyboards } from '../service/storyboard'
 import { setOllamaSource, unloadOllama } from '../service/prompter'
 import { parseHeaders, setLlmSource } from '../service/llm'
@@ -827,7 +828,21 @@ tool('grab_frame', 'A picture of one moment, to check an edit or a render by eye
 const films = new Productions({ dataDir: DATA, studio: () => studio, voices: () => voices, images: () => images, previs: () => previs, catalog: () => catalog, edits, localCopy: (f) => studio.localCopy(f, VIDEOS()), model: () => readSettings(BASE).ollamaModel || undefined, writer: () => writerOf(readSettings(BASE)) })
 // The Blender round trip (blender.js): the add-on's "Export to IV Studio" button calls attach_guidance;
 // export_blender_bundle writes the bundle from inside Blender (same folder the app's Blender page makes)
-const blenderSvc = new Blender({ dataDir: DATA, resourcesDir: resourcesDir(), films: () => films, characters: () => studio.characters(), getExe: () => readSettings(BASE).blenderPath || null, saveExe: (p) => writeSettings({ blenderPath: p }, BASE), version: JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version })
+const blenderSvc = new Blender({ dataDir: DATA, resourcesDir: resourcesDir(), films: () => films, characters: () => studio.characters(), getExe: () => readSettings(BASE).blenderPath || null, saveExe: (p) => writeSettings({ blenderPath: p }, BASE), version: JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version, exportsDir: path.join(DATA, 'blender', 'mcp-exports') })
+const blenderMcp = new BlenderMcp({ dataDir: DATA, blender: blenderSvc, films: () => films })
+tool('build_blender_scene', 'Build independent ready-to-open .blend files for a film’s scenes, optionally rendering and attaching every shot. Starts one background operation; returns it immediately. Scenes run serially and fail independently. Poll get_blender_build; use resume_blender_build only for failed or paused scenes. Exports stay in blender/mcp-exports.', {
+  filmId: z.string(),
+  sceneIds: z.array(z.string()).optional().describe('Only these scenes (default all). Shot selection is optional instead.'),
+  shotIds: z.array(z.string()).optional().describe('Only these shots; their parent scenes are built.'),
+  takes: z.boolean().default(false).describe('Include existing rendered takes as linked, muted reference strips.'),
+  render: z.boolean().default(false).describe('Render each shot and attach it as guidance after its .blend is saved.'),
+  includeStoryboard: z.boolean().default(true).describe('Include the approved IVS Storyboard Reference scene when available.')
+}, ({ filmId, ...opts }) => blenderMcp.start(filmId, opts))
+tool('get_blender_build', 'Read one Blender MCP operation: overall status plus each scene’s build state, .blend files, renders, attached clips, warnings and errors. Completed_with_errors means successful scenes are preserved.', { operationId: z.string() }, ({ operationId }) => blenderMcp.get(operationId))
+tool('list_blender_builds', 'List recent Blender MCP build operations, newest first, with per-scene progress. Use this instead of starting a second build while one is running.', { limit: z.number().int().min(1).max(200).default(50) }, (opts) => ({ items: blenderMcp.list(opts) }))
+tool('cancel_blender_build', 'Stop the active Blender MCP queue after its current Blender process exits. Completed scenes stay. Pending scenes can be resumed later.', { operationId: z.string() }, ({ operationId }) => ({ cancelled: blenderMcp.cancel(operationId) }))
+tool('resume_blender_build', 'Resume only failed, paused or pending scenes of an existing operation. sceneIds optionally narrows it further. Never rebuilds scenes already ready or attached.', { operationId: z.string(), sceneIds: z.array(z.string()).optional() }, ({ operationId, ...opts }) => blenderMcp.resume(operationId, opts))
+tool('import_blender_renders', 'Import renders already present in an operation’s scene folders and attach them to their shots, without rebuilding anything. Safe to call again: files already imported are not duplicated.', { operationId: z.string() }, ({ operationId }) => blenderMcp.importRenders(operationId))
 tool('export_blender_bundle', 'Export a film as a Blender bundle (the same folder the app\'s Blender page makes): film.json with every scene, shot, prompt, staging board and camera, the shot list, the media (sketches, faces, places, voice lines, takes on request) and the previz_build.py script that builds the working scene in Blender — shot cameras on the timeline, sketches as reference empties, prompts and the script as text blocks. Returns the folder.', { filmId: z.string(), takes: z.boolean().default(false).describe('Also copy the shots’ rendered takes (can be large)') }, ({ filmId, takes }) => blenderSvc.exportFilm(filmId, { takes }))
 tool('attach_guidance', 'Attach renders made in Blender to their film shots as guidance videos (the add-on’s "Export to IV Studio" button): every mp4 in the bundle’s out folder becomes its shot’s guidance video — Film it then sends it as <Video 1> and H3 follows its camera move and blocking. Clips match by the manifest’s shot id, else the shot_<scene>_<shot>.mp4 filename. Returns what attached and what matched no shot.', { filmId: z.string(), bundleDir: z.string().describe('The bundle folder (from export_blender_bundle or the app’s Blender page)') }, ({ filmId, bundleDir }) => blenderSvc.attachGuidance(filmId, bundleDir))
 const storyboards = new Storyboards({ films: () => films, images: () => images })

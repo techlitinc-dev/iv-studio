@@ -1,0 +1,91 @@
+{
+  "name": "animare-3d-animator",
+  "version": "1.2.3",
+  "type": "module",
+  "description": "Lightweight browser-based 3D scene and character animator (glTF)",
+  "author": "Callum-OP",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "package:itch": "npm run build && node scripts/inline-itch.mjs && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-itch.ps1",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "electron:dev": "node scripts/electron-dev.mjs",
+    "electron:start": "npm run build && electron .",
+    "electron:build": "npm run build && electron-builder --win nsis --x64 --arm64",
+    "electron:clean": "node -e \"require('fs').rmSync('release',{recursive:true,force:true})\"",
+    "electron:bundle": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/store/bundle.ps1",
+    "electron:build:appx": "npm run build && electron-builder --win appx --x64 --arm64",
+    "build-store": "npm run electron:clean && npm run electron:build:appx && npm run electron:bundle"
+  },
+  "dependencies": {
+    "fix-webm-duration": "^1.0.6",
+    "meshoptimizer": "^0.25.0",
+    "mp4-muxer": "^5.2.2",
+    "node-unrar-js": "^2.0.2",
+    "onnxruntime-node": "^1.31.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.171.0",
+    "tinyusdz": "^0.9.1",
+    "webm-muxer": "^5.1.4",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^44.4.5",
+    "electron-builder": "^26.15.3",
+    "fake-indexeddb": "^6.2.5",
+    "jsdom": "^30.0.1",
+    "vite": "^6.0.7",
+    "vitest": "^4.1.10"
+  },
+  "main": "electron/main.cjs",
+  "build": {
+    "appId": "io.github.callumop.characteranimator",
+    "productName": "Animare 3D Animator",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "build/icon.png",
+      "package.json",
+      "!node_modules/onnxruntime-node/bin/napi-v6/linux/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**"
+    ],
+    "asar": true,
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        "appx"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "appx": {
+      "identityName": "Callum-OP.Animare3DAnimator",
+      "publisher": "CN=08FEADE4-7024-438F-99AB-86942FD832C3",
+      "publisherDisplayName": "Callum-OP",
+      "applicationId": "Animare3DAnimator",
+      "displayName": "Animare 3D Animator",
+      "backgroundColor": "transparent",
+      "customExtensionsPath": "build/appx-extensions.xml",
+      "minVersion": "10.0.17763.0",
+      "maxVersionTested": "10.0.22621.0",
+      "languages": [
+        "en-US"
+      ]
+    },
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/**"
+    ]
+  }
+}

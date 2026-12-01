@@ -55,6 +55,8 @@ await ok('candidates finds Blender per platform, newest folder first, plus PATH'
   assert.deepEqual(mac, ['/Applications/Blender.app/Contents/MacOS/Blender'])
   const linux = candidates({ platform: 'linux', env: { PATH: '/usr/bin', HOME: '/home/x' }, exists: (p) => p === '/usr/bin/blender' })
   assert.deepEqual(linux, ['/usr/bin/blender'], 'missing files drop out, PATH deduped')
+  const download = candidates({ platform: 'linux', env: { PATH: '', HOME: '/home/x' }, readdir: (d) => (d === '/home/x/Downloads' ? ['blender-5.3.0-linux-x64'] : []), exists: (p) => p === '/home/x/Downloads/blender-5.3.0-linux-x64/blender' })
+  assert.deepEqual(download, ['/home/x/Downloads/blender-5.3.0-linux-x64/blender'], 'a Blender tarball extracted into Downloads is found')
 })
 
 await ok('versionOf reads the version line and forgives a failure', async () => {
@@ -202,6 +204,87 @@ await ok('export -> build (fake Blender) -> the clips and their camera data are 
   fs.rmSync(dataDir, { recursive: true, force: true })
 })
 
+await ok('direct .blend export saves scene files without rendering or an add-on', async () => {
+  const dataDir = tmp()
+  const resDir = tmp()
+  fs.mkdirSync(path.join(resDir, 'blender'), { recursive: true })
+  fs.writeFileSync(path.join(resDir, 'blender', 'previz_build.py'), '# script')
+  const exe = path.join(resDir, 'blender-exe')
+  fs.writeFileSync(exe, 'exe')
+  const films = { view: async () => film, shotList: () => '' }
+  let spawnArgs = null
+  const b = new Blender({
+    dataDir,
+    resourcesDir: resDir,
+    films: () => films,
+    characters: () => [],
+    getExe: () => exe,
+    spawnImpl: (e, args) => {
+      spawnArgs = args
+      const c = new EventEmitter()
+      c.stdout = new EventEmitter()
+      c.stderr = new EventEmitter()
+      setImmediate(() => {
+        const bundle = args[args.indexOf('--') + 1]
+        const scenes = path.join(bundle, 'scenes')
+        fs.mkdirSync(scenes, { recursive: true })
+        fs.writeFileSync(path.join(scenes, 'Scene_01_INT_BUS_STOP_DAY.blend'), 'blend')
+        c.emit('close', 0)
+      })
+      return c
+    }
+  })
+  const exp = await b.exportBlend('film1')
+  assert.equal(exp.split, true)
+  assert.equal(exp.blends.length, 1)
+  assert.ok(exp.blends[0].endsWith('.blend'))
+  assert.ok(spawnArgs.includes('--split') && spawnArgs.includes('--gui'), 'Blender saves without rendering or opening a GUI')
+  assert.ok(spawnArgs.includes('-b'))
+  assert.equal(b.exports()[0].sceneFiles, 1)
+  assert.equal(b.exports()[0].blendFiles[0], exp.blends[0])
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('direct .blend export explains that Blender is required before writing a bundle', async () => {
+  const dataDir = tmp()
+  const resDir = tmp()
+  fs.mkdirSync(path.join(resDir, 'blender'), { recursive: true })
+  fs.writeFileSync(path.join(resDir, 'blender', 'previz_build.py'), '# script')
+  const b = new Blender({ dataDir, resourcesDir: resDir, films: () => ({ view: async () => film }), getExe: () => null, candidatesFn: () => [] })
+  await assert.rejects(() => b.exportBlend('film1'), /Blender is required to write \.blend files/)
+  assert.deepEqual(b.exports(), [])
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('a missing scene file fails with Blender’s actual error, not a generic success', async () => {
+  const dataDir = tmp()
+  const resDir = tmp()
+  fs.mkdirSync(path.join(resDir, 'blender'), { recursive: true })
+  fs.writeFileSync(path.join(resDir, 'blender', 'previz_build.py'), '# script')
+  const exe = path.join(resDir, 'blender-exe')
+  fs.writeFileSync(exe, 'exe')
+  const b = new Blender({
+    dataDir,
+    resourcesDir: resDir,
+    films: () => ({ view: async () => film, shotList: () => '' }),
+    characters: () => [],
+    getExe: () => exe,
+    spawnImpl: () => {
+      const c = new EventEmitter()
+      c.stdout = new EventEmitter()
+      c.stderr = new EventEmitter()
+      setImmediate(() => {
+        c.stdout.emit('data', 'IVS ERROR scene file 1 could not be written: movie packing failed\n')
+        c.stderr.emit('data', 'RuntimeError: movie packing failed')
+        c.emit('close', 0)
+      })
+      return c
+    }
+  })
+  await assert.rejects(() => b.exportBlend('film1', { takes: true }), (err) => /0 of 1 scene files/.test(err.message) && /movie packing failed/.test(err.message))
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
 await ok('a build with no Blender found says so', async () => {
   const b = new Blender({ dataDir: tmp(), resourcesDir: tmp(), films: () => ({}), getExe: () => null, candidatesFn: () => [], spawnImpl: () => { throw new Error('never') } })
   await assert.rejects(() => b.build('/anywhere'), /Blender isn’t on this PC/)
@@ -257,6 +340,13 @@ await ok('a scene selection keeps the film’s numbering; split asks Blender for
   // no selection exports everything
   const all = await b.exportFilm('f2', {})
   assert.deepEqual(all.shotMap.map((s) => s.label), ['1.1', '2.1', '2.2'])
+  const pickedShots = await b.exportFilm('f2', { shots: ['b2'] })
+  assert.equal(pickedShots.scenes, 1)
+  assert.equal(pickedShots.shots, 1)
+  assert.deepEqual(pickedShots.shotMap.map((s) => s.label), ['2.2'], 'a shot-only selection keeps its original scene and shot number')
+  const pickedBundle = JSON.parse(fs.readFileSync(path.join(pickedShots.dir, 'film.json'), 'utf8'))
+  assert.equal(pickedBundle.scenes[0].shots[0].shotNumber, 2)
+  await assert.rejects(() => b.exportFilm('f2', { shots: [] }), /Nothing to export/)
   fs.rmSync(dataDir, { recursive: true, force: true })
 })
 
@@ -285,6 +375,40 @@ await ok('the exports watch attaches flagged clips by itself (the link add-on’
   assert.ok(!fs.existsSync(path.join(outDir, 'attach.json')), 'the flag is cleared')
   assert.equal(b.runs().length, 2, 'and the clips are runs too')
   fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('a manual render upload can attach directly to its film shot', () => {
+  const dataDir = tmp()
+  const sourceDir = tmp()
+  const source = path.join(sourceDir, 'final-render.mov')
+  fs.writeFileSync(source, 'render')
+  const attached = []
+  const films = {
+    get: () => film,
+    find: (f, shotId) => {
+      for (const sc of f.scenes) {
+        const sh = sc.shots.find((x) => x.id === shotId)
+        if (sh) return { sc, sh }
+      }
+      throw new Error(`No shot ${shotId}.`)
+    },
+    setShotGuidance: (...args) => attached.push(args)
+  }
+  const b = new Blender({ dataDir, resourcesDir: tmp(), films: () => films })
+  const r = b.importFile(source, '', { filmId: 'film1', shotId: 'sh1' })
+  assert.equal(r.title, 'Bus Stop 1.1')
+  assert.equal(r.label, '1.1')
+  assert.equal(r.scene, 'INT. BUS STOP - DAY')
+  assert.equal(r.action, 'Tess waits.')
+  assert.equal(r.cameraNote, '35mm, static')
+  assert.equal(r.camera.move, 'push')
+  assert.ok(fs.existsSync(r.file))
+  assert.notEqual(r.file, source, 'the upload is copied into the app data folder')
+  assert.deepEqual(attached, [['film1', 'sh1', r.file]])
+  assert.throws(() => b.importFile(source, '', { filmId: 'film1', shotId: 'missing' }), /No shot missing/)
+  assert.equal(b.runs().length, 1, 'a bad target does not leave an unlinked import')
+  fs.rmSync(dataDir, { recursive: true, force: true })
+  fs.rmSync(sourceDir, { recursive: true, force: true })
 })
 
 console.log(`\n${n} ok`)

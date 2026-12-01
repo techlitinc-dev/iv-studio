@@ -54,7 +54,7 @@ function BeatEditor({ film, shot, sceneId, beats, selectedBeatId, onSelect, onOp
   )
 }
 
-export default function StoryBuilder({ notify, filmShotToCreate, go }) {
+export default function StoryBuilder({ notify, filmShotToCreate, openAnimator, go }) {
   const [films, setFilms] = useState([])
   const [filmId, setFilmId] = useState('')
   const [film, setFilm] = useState(null)
@@ -141,6 +141,7 @@ export default function StoryBuilder({ notify, filmShotToCreate, go }) {
         <span className="small dim">{film ? `Revision ${film.revision || 1} · Saved` : ''}</span>
         <span className="sb-spacer" />
         <button className="btn btn-small" disabled={!shot || !!busy} onClick={directVideo}>Use image & generate video</button>
+        <button className="btn btn-small btn-primary" disabled={!shot || !!busy} onClick={() => openAnimator(filmId, shotId)}>Animate in 3D</button>
         <button className="btn btn-small" disabled={!film || !!busy} onClick={() => go('blender')}>Export to Blender</button>
       </header>
       {!film && <p className="dim">Create a project first, then open it here.</p>}

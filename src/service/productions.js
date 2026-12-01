@@ -448,6 +448,11 @@ export function withRoom(prompt, { place, description, people = [], sketch = tru
   ].join('\n')
 }
 
+export const SKETCH_STYLES = {
+  sketch: 'Monochrome hand-drawn cinematic storyboard sketch, pencil and ink linework, simple shading, clear silhouettes, rough composition guides, no colour, no photorealism, no detailed rendering.',
+  previz: 'Low-quality 3D previz render, simple untextured grey blockout geometry, mannequin characters, flat solid shading, basic set dressing, neutral grey background, readable camera composition and blocking, no photorealism, no detailed materials.'
+}
+
 // A storyboard still's prompt: a film still of the shot, in the film's look.
 export function sketchPrompt({ action, camera, place, time, description, look, faces = [], staging, outfits = [] }) {
   return [
@@ -1421,8 +1426,8 @@ export class Productions {
   }
 
   // ---------- shots ----------
-  // Change a shot (any of action, staging, camera, ends, characters, speaker, line, seconds, prompt, character), add one after
-  // another (add: { after }), remove one, or move one (move: -1 | 1).
+  // Change a shot (any of action, staging, camera, ends, characters, speaker, line, seconds, prompt, character,
+  // animatorNotes), add one after another (add: { after }), remove one, or move one (move: -1 | 1).
   editShot(id, sceneId, shotId, patch = {}) {
     return this.patch(id, (p) => {
       const sc = p.scenes.find((s) => s.id === sceneId)
@@ -1436,7 +1441,7 @@ export class Productions {
       if (patch.add) {
         const prev = i >= 0 ? sc.shots[i] : sc.shots.at(-1)
         // a hand-added shot starts where the scene is: it opens as the shot before it ended, with the same people
-        const sh = { id: id6(), action: patch.action || '', staging: patch.staging ?? (prev?.ends || prev?.staging || ''), camera: patch.camera || '', ends: patch.ends || '', characters: patch.characters ?? [...(prev?.characters || [])], speaker: patch.speaker || '', line: patch.line || '', seconds: patch.seconds || 5, prompt: patch.prompt || '', character: patch.character || 'none', projectId: null, voiceLine: null }
+        const sh = { id: id6(), action: patch.action || '', staging: patch.staging ?? (prev?.ends || prev?.staging || ''), camera: patch.camera || '', ends: patch.ends || '', characters: patch.characters ?? [...(prev?.characters || [])], speaker: patch.speaker || '', line: patch.line || '', animatorNotes: patch.animatorNotes || '', seconds: patch.seconds || 5, prompt: patch.prompt || '', character: patch.character || 'none', projectId: null, voiceLine: null }
         sc.shots.splice(i < 0 ? sc.shots.length : i + 1, 0, sh)
         return
       }
@@ -1452,7 +1457,7 @@ export class Productions {
       const looks = ['action', 'staging', 'camera', 'stage'].some((k) => patch[k] !== undefined && JSON.stringify(patch[k]) !== JSON.stringify(sh[k] ?? null))
       if (looks && (sh.sketch || sh.sketchSet)) sh.sketchStale = true
       if (patch.prompt !== undefined && patch.prompt !== sh.prompt) remember(sh, patch.why || 'edited')
-      for (const k of ['action', 'staging', 'camera', 'ends', 'characters', 'speaker', 'line', 'seconds', 'prompt', 'character', 'stage', 'continues', 'overrides', 'intent', 'locks', 'motion_style', 'beats', 'cut']) if (patch[k] !== undefined) sh[k] = patch[k]
+      for (const k of ['action', 'staging', 'camera', 'ends', 'characters', 'speaker', 'line', 'animatorNotes', 'seconds', 'prompt', 'character', 'stage', 'continues', 'overrides', 'intent', 'locks', 'motion_style', 'beats', 'cut']) if (patch[k] !== undefined) sh[k] = patch[k]
       // a seed of the shot's own: every Film it starts from it (null: a new one each time)
       if (patch.seed !== undefined) sh.seed = patch.seed === null || patch.seed === '' ? null : Math.max(0, Math.floor(Number(patch.seed)) || 0)
       // its place in the film's schedule (the Plan view): { start, end } as YYYY-MM-DD days, or null
@@ -1510,7 +1515,7 @@ export class Productions {
         return
       }
       const sc = p.scenes[i]
-      for (const k of ['heading', 'location', 'time']) if (patch[k] !== undefined) sc[k] = String(patch[k])
+      for (const k of ['heading', 'location', 'time', 'animatorNotes']) if (patch[k] !== undefined) sc[k] = String(patch[k])
       // assigning an act moves the scene to the end of that act's block, so the story's order and the
       // acts never disagree; an empty act's block starts after the nearest earlier act that has scenes
       if (patch.actId !== undefined && p.acts.some((a) => a.id === patch.actId) && patch.actId !== sc.actId) {
@@ -1625,12 +1630,18 @@ export class Productions {
   }
 
   // ---------- storyboard sketches ----------
-  // A still per shot (all shots without one, or shotIds, or every shot with redo), so the board shows the film
-  // before any video renders. With a face for the shot's character or a picture of the place, an editing model
-  // (Flux.2 Klein, else Flux 3 Klein) keeps them in the film's frame; otherwise a generating model draws it.
-  async sketch(id, { shotIds = null, redo = false } = {}) {
+  // A still per shot (all shots without one, or shotIds, or every shot with redo), in a hand-drawn sketch or
+  // low-quality 3D previz style. An exact model pick overrides the automatic editor/drawer selection.
+  async sketch(id, { shotIds = null, redo = false, model = null, style = 'sketch' } = {}) {
+    if (!SKETCH_STYLES[style]) throw new Error(`Unknown sketch style "${style}".`)
     let p = this.get(id)
-    const { images, editor, drawer } = await this.pictureModels('Sketches', p)
+    let { images, editor, drawer, st } = await this.pictureModels('Sketches', p)
+    if (model) {
+      const family = st.families.find((f) => f.models?.includes(model))
+      if (!family?.ready) throw new Error(`The image model "${model}" is not ready. Choose another or set it up in Settings → Setup.`)
+      editor = family.edit ? { ...family, models: [model] } : null
+      drawer = { ...family, models: [model] }
+    }
     const todo = (sc) => sc.shots.filter((sh) => (shotIds ? shotIds.includes(sh.id) : redo || !(sh.sketch || sh.sketchSet)))
     // a place with no photo gets one drawn first (it shows on Cast and places), or each sketch makes up its own room
     if (editor)
@@ -1657,10 +1668,10 @@ export class Productions {
         const place = placePicture(loc, sh)
         const refs = editor ? [...people.map((x) => x.face), place].filter(Boolean) : []
         const prompt =
-          sketchPrompt({ action: sh.action, camera: sh.camera, place: loc?.name || sc.location, time: sc.time, description: loc?.description, look: p.look?.notes, faces: people.map((x) => x.ch.name), staging: sh.staging, outfits: this.outfitsFor(p, [...people.map((x) => x.ch.name), sh.speaker, ...(sh.characters || [])]) }) +
+          `${SKETCH_STYLES[style]} ${sketchPrompt({ action: sh.action, camera: sh.camera, place: loc?.name || sc.location, time: sc.time, description: loc?.description, look: p.look?.notes, faces: people.map((x) => x.ch.name), staging: sh.staging, outfits: this.outfitsFor(p, [...people.map((x) => x.ch.name), sh.speaker, ...(sh.characters || [])]) })}` +
           (place && refs.length ? ` The place looks like picture ${refs.length}.` : '')
         const fam = refs.length ? editor : drawer
-        const rec = await images.create({ mode: refs.length ? 'edit' : 'generate', model: fam.models[0], prompt, aspect: p.aspect, megapixels: 0.5, count: 1, refs, keepAspect: true, name: `${p.name} · ${sc.location || 'scene'} · ${i + 1}`, tag: `film:${p.id}` })
+        const rec = await images.create({ mode: refs.length ? 'edit' : 'generate', model: fam.models[0], prompt, aspect: p.aspect, megapixels: style === 'previz' ? 0.4 : 0.5, count: 1, refs, keepAspect: true, name: `${p.name} · ${sc.location || 'scene'} · ${i + 1}`, tag: `film:${p.id}` })
         this.patch(id, (q) => Object.assign(this.find(q, sh.id).sh, { sketchSet: rec.id, sketch: null, sketchStale: false }))
         made.push({ shot: sh.id, set: rec.id })
       }

@@ -34,6 +34,7 @@ import { execFile } from 'node:child_process'
 import { Edits, FORMATS, LOUDNESS } from '../service/edits'
 import { EditGen } from '../service/editgen'
 import { Productions } from '../service/productions'
+import { Animator } from '../service/animator'
 import { CustomFlows } from '../service/customflows'
 import { Features, migrateFeatures } from '../service/feature'
 import { storyTree } from '../service/storymap'
@@ -46,6 +47,7 @@ import { Reframes } from '../service/reframe'
 import { offeredFx, CLIP_FX, FreefieldApps } from '../service/freefield'
 import { ClayPreviz } from '../service/claypreviz'
 import { Blender } from '../service/blender'
+import { BlenderMcp } from '../service/blenderMcp'
 import { Storyboards } from '../service/storyboard'
 import { doodActs, runBreakdown, stripboard } from '../service/breakdown'
 import { RenderQueue, estimate as queueEstimate } from '../service/renderqueue'
@@ -1389,6 +1391,13 @@ app.whenReady().then(() => {
   handle('editgen:cancel', (id, genId) => editgen.cancel(id, genId))
   // ---------- Projects (a short film from script to rough cut) ----------
   const productions = new Productions({ dataDir: DATA, studio: () => studio, voices: () => voices, images: () => images, previs: () => previs, catalog: () => catalog, edits, localCopy, onChange: (id) => send('productions:changed', { id }), model: () => readSettings(BASE).ollamaModel || undefined, writer: () => writerOf(readSettings(BASE)), sketchPicture: () => readSettings(BASE).sketchPicture || 'auto' })
+  const animator = new Animator({ dataDir: DATA, films: () => productions, ffmpeg: edits.ffmpeg })
+  handle('animator:load', (filmId, shotId) => animator.loadProject(filmId, shotId))
+  handle('animator:save', (filmId, shotId, text) => animator.saveProject(filmId, shotId, text))
+  handle('animator:startRender', (filmId, shotId, opts) => animator.startRender(filmId, shotId, opts))
+  handle('animator:frame', (id, index, bytes) => animator.writeFrame(id, index, bytes))
+  handle('animator:finishRender', (id) => animator.finishRender(id))
+  handle('animator:cancelRender', (id) => animator.cancelRender(id))
   // One-time: features become single projects with acts (feature.js migrateFeatures; the Features page is gone)
   try {
     const mig = migrateFeatures({ dataDir: DATA, productions, onLog: (line) => console.log(`[migrate] ${line}`) })
@@ -1414,8 +1423,8 @@ app.whenReady().then(() => {
   // the app closed mid-night: follow the jobs still on ComfyUI and run what's left; and failures only, again
   handle('renderqueue:resume', () => renderQueue.resume())
   handle('renderqueue:retry', () => renderQueue.retry())
-  // Blender (blender.js): a film out as a bundle (film.json, shot list, media), the greybox previz built
-  // and rendered by Blender itself, and the renders imported back as runs — the Blender page.
+  // Blender (blender.js): direct .blend scene export or a portable bundle, optional previz rendering,
+  // and renders imported back as runs — the Blender page.
   blender = new Blender({ dataDir: DATA, resourcesDir: resourcesDir(path.join(app.getAppPath(), 'resources')), films: () => productions, characters: () => studio.characters(), getExe: () => readSettings(BASE).blenderPath || null, saveExe: (p) => writeSettings({ blenderPath: p }, BASE), version: app.getVersion() })
   handle('blender:status', () => blender.status())
   handle('blender:chooseExe', async () => {
@@ -1424,14 +1433,15 @@ app.whenReady().then(() => {
     return blender.chooseExe(r.filePaths[0])
   })
   handle('blender:export', (filmId, opts) => blender.exportFilm(filmId, opts))
+  handle('blender:exportBlend', (filmId, opts) => blender.exportBlend(filmId, { ...opts, onProgress: (p) => send('blender:progress', p) }))
   handle('blender:build', (dir) => blender.build(dir, { onProgress: (p) => send('blender:progress', p) }))
   handle('blender:openGui', (dir) => blender.build(dir, { gui: true }))
   handle('blender:runs', () => blender.runs())
   handle('blender:sync', () => blender.sync())
-  handle('blender:import', async () => {
-    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Videos', extensions: ['mp4', 'mov', 'webm', 'mkv'] }] })
+  handle('blender:import', async (opts = {}) => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Rendered videos', extensions: ['mp4', 'mov', 'webm', 'mkv'] }] })
     if (r.canceled || !r.filePaths[0]) return null
-    return blender.importFile(r.filePaths[0])
+    return blender.importFile(r.filePaths[0], '', opts)
   })
   handle('blender:deleteRun', (id) => blender.deleteRun(id))
   handle('blender:attachGuidance', (filmId, dir, opts) => blender.attachGuidance(filmId, dir, opts))
@@ -1439,6 +1449,38 @@ app.whenReady().then(() => {
   // The simple Blender link add-on has no connection: it drops renders + an attach flag in the bundle's
   // out/, and this watch attaches them as guidance videos (and tells the Blender page)
   blender.watchExports((e) => send('blender:changed', e))
+  const blenderMcpProcess = new Blender({ dataDir: DATA, resourcesDir: resourcesDir(path.join(app.getAppPath(), 'resources')), films: () => productions, characters: () => studio.characters(), getExe: () => readSettings(BASE).blenderPath || null, saveExe: (p) => writeSettings({ blenderPath: p }, BASE), version: app.getVersion(), exportsDir: path.join(DATA, 'blender', 'mcp-exports') })
+  const blenderMcp = new BlenderMcp({ dataDir: DATA, blender: blenderMcpProcess, films: () => productions, onChange: (operation) => send('blender-mcp:changed', operation) })
+  handle('blender-mcp:start', (filmId, opts) => blenderMcp.start(filmId, opts))
+  handle('blender-mcp:get', (id) => blenderMcp.get(id))
+  handle('blender-mcp:list', (opts) => blenderMcp.list(opts))
+  handle('blender-mcp:cancel', (id) => blenderMcp.cancel(id))
+  handle('blender-mcp:resume', (id, opts) => blenderMcp.resume(id, opts))
+  handle('blender-mcp:import', (id) => blenderMcp.importRenders(id))
+  handle('blender-mcp:folders', () => ({ exports: blenderMcpProcess.exportsDir, operations: blenderMcp.dir, manualExports: blender.exportsDir }))
+  let blenderHermes = null
+  const BLENDER_HERMES_PROMPT = `You are Hermes working inside Techlit Studio's Blender MCP dashboard. Use only the iv-studio MCP tools. Inspect the film and its storyboard before building. Use build_blender_scene for the requested scenes, defaulting to render:false unless the user explicitly asks for shot renders. Poll get_blender_build until it finishes. If a scene fails, keep successful scenes and use resume_blender_build only for failed or paused scenes after identifying the problem. Never approve storyboards, start final AI video renders, delete files, or spend money unless the user explicitly asked for that exact step. Finish with the operation id, ready .blend files, and any scene errors in one short summary.`
+  handle('blender-mcp:hermes', (idea) => {
+    if (blenderHermes?.state().status === 'running') throw new Error('Hermes is already working on a Blender scene.')
+    const exe = findHermes()
+    if (!exe) throw new Error('Hermes is not installed. Install it from Settings → Agents first.')
+    blenderHermes = startAgentRun({
+      engine: 'hermes',
+      exe,
+      idea: String(idea || '').trim(),
+      mcp: mcpCommand(),
+      model: readSettings(BASE).hermesModel || '',
+      agentName: 'Hermes (Blender MCP)',
+      systemPrompt: BLENDER_HERMES_PROMPT,
+      onChange: (state) => send('blender-mcp:hermes-event', state)
+    })
+    return blenderHermes.state()
+  })
+  handle('blender-mcp:hermes-status', () => ({ installed: !!findHermes(), run: blenderHermes?.state() || null }))
+  handle('blender-mcp:hermes-stop', () => {
+    blenderHermes?.stop()
+    return blenderHermes?.state() || null
+  })
   handle('features:list', () => features.list())
   handle('features:get', (id) => features.get(id))
   handle('features:create', (opts) => features.create(opts))

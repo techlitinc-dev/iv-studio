@@ -442,9 +442,31 @@ contextBridge.exposeInMainWorld('ivstudio', {
   rank: { job: call('rank:job'), learn: call('rank:learn'), clean: call('rank:clean') },
   review: { take: call('review:take') },
   previs: { make: call('previs:make') },
-  // The Blender page (src/service/blender.js): export a film as a bundle, build the greybox previz in
-  // Blender (headless or its GUI), and import the renders back as runs
-  blender: { status: call('blender:status'), chooseExe: call('blender:chooseExe'), export: call('blender:export'), build: call('blender:build'), openGui: call('blender:openGui'), runs: call('blender:runs'), sync: call('blender:sync'), import: call('blender:import'), deleteRun: call('blender:deleteRun'), attachGuidance: call('blender:attachGuidance'), onProgress: on('blender:progress'), onChanged: on('blender:changed') },
+  animator: {
+    load: call('animator:load'),
+    save: call('animator:save'),
+    startRender: call('animator:startRender'),
+    frame: call('animator:frame'),
+    finishRender: call('animator:finishRender'),
+    cancelRender: call('animator:cancelRender')
+  },
+  // The Blender page (src/service/blender.js): export ready-to-open .blend scenes or a bundle, build/render
+  // the previz in Blender (headless or its GUI), and import the renders back as runs
+  blender: { status: call('blender:status'), chooseExe: call('blender:chooseExe'), export: call('blender:export'), exportBlend: call('blender:exportBlend'), build: call('blender:build'), openGui: call('blender:openGui'), runs: call('blender:runs'), sync: call('blender:sync'), import: call('blender:import'), deleteRun: call('blender:deleteRun'), attachGuidance: call('blender:attachGuidance'), onProgress: on('blender:progress'), onChanged: on('blender:changed') },
+  blenderMcp: {
+    start: call('blender-mcp:start'),
+    get: call('blender-mcp:get'),
+    list: call('blender-mcp:list'),
+    cancel: call('blender-mcp:cancel'),
+    resume: call('blender-mcp:resume'),
+    import: call('blender-mcp:import'),
+    folders: call('blender-mcp:folders'),
+    hermes: call('blender-mcp:hermes'),
+    hermesStatus: call('blender-mcp:hermes-status'),
+    stopHermes: call('blender-mcp:hermes-stop'),
+    onChanged: on('blender-mcp:changed'),
+    onHermes: on('blender-mcp:hermes-event')
+  },
   // Workflows → Previz (src/service/claypreviz.js): LTX clay takes, then one made real by H3
   claypreviz: { status: call('claypreviz:status'), runs: call('claypreviz:runs'), deleteRun: call('claypreviz:deleteRun'), take: call('claypreviz:take'), realism: call('claypreviz:realism'), write: call('claypreviz:write'), onProgress: on('claypreviz:progress') },
   // The overnight render queue (src/service/renderqueue.js)

@@ -14,6 +14,7 @@
     "start": "electron-vite preview",
     "test": "node test/graph-parity.mjs",
     "dist": "electron-vite build && electron-builder --win --x64 --publish never",
+    "dist:win": "electron-vite build && electron-builder --win --x64 --publish never",
     "dist:portable": "electron-vite build && electron-builder --win --x64 --publish never --config electron-builder.portable.cjs && node scripts/portable-feed.mjs",
     "release": "electron-vite build && electron-builder --win --x64 --publish always",
     "dist:linux": "electron-vite build && electron-builder --linux --x64 --publish never",
@@ -25,8 +26,16 @@
     "@modelcontextprotocol/sdk": "1.32.1",
     "electron-updater": "6.8.9",
     "ffmpeg-ffprobe-static": "6.1.2-rc.1",
+    "fix-webm-duration": "^1.0.6",
     "jsonata": "^2.2.2",
-    "zod": "3.25.76"
+    "meshoptimizer": "^0.25.0",
+    "mp4-muxer": "^5.2.2",
+    "node-unrar-js": "^2.0.2",
+    "three": "^0.171.0",
+    "tinyusdz": "^0.9.1",
+    "webm-muxer": "^5.1.4",
+    "zod": "3.25.76",
+    "zustand": "^5.0.2"
   },
   "devDependencies": {
     "@fontsource/barlow": "5.3.0",
@@ -100,6 +109,12 @@
           "arch": [
             "x64"
           ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "icon": "build/icon.png",
@@ -112,6 +127,10 @@
           "StartupWMClass": "IV Studio"
         }
       }
+    },
+    "deb": {
+      "artifactName": "techlit-studio-${version}-${arch}.deb",
+      "maintainer": "Infinite Variance"
     },
     "mac": {
       "target": [

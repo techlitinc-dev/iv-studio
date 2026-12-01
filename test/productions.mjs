@@ -132,8 +132,9 @@ ok('a sketch drawn before the shot changed is set aside until it is redrawn', ()
   const films = new Productions({ dataDir: dir, studio: () => null })
   const p = films.create({ name: 'Stale' })
   films.patch(p.id, (q) => (q.scenes = [{ id: 's1', heading: 'EXT. BUS STOP - NIGHT', shots: [{ id: 'a', action: 'They sit.', seconds: 5, sketch: 'C:/x.png' }, { id: 'b', action: 'Rain.', seconds: 5 }] }]))
-  films.editShot(p.id, 's1', 'a', { seconds: 6, line: '' })
-  assert.ok(!films.find(films.get(p.id), 'a').sh.sketchStale, 'length and words leave the sketch alone')
+  films.editShot(p.id, 's1', 'a', { seconds: 6, line: '', animatorNotes: 'Hold the cup with both hands.' })
+  assert.equal(films.find(films.get(p.id), 'a').sh.animatorNotes, 'Hold the cup with both hands.')
+  assert.ok(!films.find(films.get(p.id), 'a').sh.sketchStale, 'length, words and animator notes leave the sketch alone')
   films.editShot(p.id, 's1', 'a', { action: 'They sit.' })
   assert.ok(!films.find(films.get(p.id), 'a').sh.sketchStale, 'the same action again changes nothing')
   films.editShot(p.id, 's1', 'a', { stage: { people: [{ name: 'Tess', x: 0, y: 1, facing: 0 }], camera: { x: 0, y: -3, facing: 0, move: 'arc-left' } } })
@@ -397,6 +398,24 @@ await (async (name, fn) => (await fn(), n++, console.log(`ok  ${name}`)))('the f
   assert.equal(z.editor, null, 'Z-Image draws from words, so no face is kept')
   await assert.rejects(films.pictureModels('Sketches', { settings: { picture: 'qwen21' } }), /Qwen Image 2\.1 isn't set up/)
 })
+await (async (name, fn) => (await fn(), n++, console.log('ok  ' + name)))('Blender sketch styles honor the exact image model and low-quality previz settings', async () => {
+  const asked = []
+  const fams = [{ id: 'zimage', label: 'Z-Image Turbo', ready: true, edit: false, models: ['z'] }]
+  const images = () => ({ status: async () => ({ families: fams }), create: async (req) => (asked.push(req), { id: `set${asked.length}` }) })
+  const films = new Productions({ dataDir: tmp(), studio: () => null, images })
+  const p = films.create({ name: 'Styles', aspect: '16:9' })
+  films.patch(p.id, (q) => (q.scenes = [{ id: 's1', heading: 'INT. ROOM - DAY', shots: [{ id: 'a', action: 'Maya enters.', camera: 'Wide', seconds: 5, characters: [] }, { id: 'b', action: 'Maya sits.', camera: 'Close-up', seconds: 5, characters: [] }] }]))
+  await films.sketch(p.id, { shotIds: ['a'], model: 'z', style: 'previz' })
+  await films.sketch(p.id, { shotIds: ['b'], model: 'z', style: 'sketch' })
+  assert.equal(asked.length, 2)
+  assert.equal(asked[0].model, 'z')
+  assert.equal(asked[0].megapixels, 0.4)
+  assert.match(asked[0].prompt, /Low-quality 3D previz render.*mannequin characters/)
+  assert.equal(asked[1].megapixels, 0.5)
+  assert.match(asked[1].prompt, /Monochrome hand-drawn cinematic storyboard sketch.*pencil and ink/)
+  await assert.rejects(films.sketch(p.id, { shotIds: ['a'], model: 'missing', style: 'sketch' }), /"missing" is not ready/)
+})
+
 await (async (name, fn) => (await fn(), n++, console.log('ok  ' + name)))('Settings → Sketches picks the panel artist when the film leaves its own on auto', async () => {
   const fams = [
     { id: 'flux2', label: 'Flux.2 Klein 9B', ready: true, edit: true, models: ['f2'] },
@@ -589,8 +608,9 @@ ok('editScene: Story-refine adds, renames, moves and removes scenes', () => {
     { id: 'a', heading: 'INT. A - DAY', shots: [{ id: 'a1', action: '', seconds: 5 }] },
     { id: 'b', heading: 'EXT. B - NIGHT', shots: [] }
   ]))
-  films.editScene(p.id, 'b', { location: 'Roof', time: 'NIGHT' })
+  films.editScene(p.id, 'b', { location: 'Roof', time: 'NIGHT', animatorNotes: 'Match the city lights from scene one.' })
   assert.equal(films.get(p.id).scenes[1].location, 'Roof')
+  assert.equal(films.get(p.id).scenes[1].animatorNotes, 'Match the city lights from scene one.')
   films.editScene(p.id, 'a', { add: true, heading: 'INT. C - DAY' })
   assert.deepEqual(films.get(p.id).scenes.map((s) => s.heading), ['INT. A - DAY', 'INT. C - DAY', 'EXT. B - NIGHT'], 'added after the scene it was made from')
   films.editScene(p.id, films.get(p.id).scenes[1].id, { move: 1 })

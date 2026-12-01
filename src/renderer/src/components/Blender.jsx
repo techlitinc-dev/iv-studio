@@ -3,28 +3,56 @@ import { fileUrl } from './edit/model'
 import { ask } from './Confirm'
 import { Step, Choices, Summary, SummaryDock, SummaryFrame } from './FlowKit'
 import Stage from './Stage'
+import BlenderShotPicker from './BlenderShotPicker'
 
-// Blender (its own sidebar page, blender.js): a film leaves as a bundle — film.json with every scene, shot,
-// prompt, staging board and camera, the shot list and the media — Blender builds the greybox previz from it
-// (a camera per shot on the timeline markers, mannequins walking the blocking), renders it here or in its own
-// window, and the clips come back as runs: into the Library, an edit, or Create's reference mode.
+// Blender (its own sidebar page, blender.js): direct export writes one ready-to-open .blend per film scene,
+// with cameras, location blockouts and animated blocking. The portable bundle stays beside it for rendering
+// here or in Blender; clips come back as runs for the Library, an edit, or Create's reference mode.
 const INCLUDE_TAKES = [
   [false, 'No takes', 'Sketches, faces, places and voice lines only — a small, quick bundle'],
-  [true, 'Include takes', 'Also copies the shots’ rendered videos, so the .blend’s timeline can hold them (can be large)']
+  [true, 'Include takes', 'Copies rendered videos into the bundle as linked, muted reference strips. Can be large; they are not packed into each .blend.']
 ]
 const base = (p) => String(p || '').split(/[\\/]/).pop()
+const productionScenes = (v) =>
+  (v.scenes || []).map((sc, i) => ({
+    id: sc.id,
+    n: i + 1,
+    heading: sc.heading || `Scene ${i + 1}`,
+    actId: sc.actId || null,
+    animatorNotes: sc.animatorNotes || '',
+    shots: (sc.shots || []).map((sh, j) => ({
+      id: sh.id,
+      n: j + 1,
+      action: sh.action || '',
+      staging: sh.staging || '',
+      camera: sh.camera || '',
+      speaker: sh.speaker || '',
+      line: sh.line || '',
+      animatorNotes: sh.animatorNotes || '',
+      voiceLine: sh.voiceLine || null,
+      seconds: Number(sh.seconds) || 5,
+      sketch: sh.sketch || null
+    }))
+  }))
 
 export default function Blender({ notify, openEdit, videoToCreate, go }) {
   const [films, setFilms] = useState([])
   const [filmId, setFilmId] = useState('')
-  const [scenes, setScenes] = useState(null) // the picked film's scenes, for the export picker
-  const [sceneSel, setSceneSel] = useState(() => new Set())
-  const [split, setSplit] = useState(false)
+  const [scenes, setScenes] = useState(null) // the picked film's scenes and shots, for the export picker
+  const [acts, setActs] = useState([])
+  const [shotSel, setShotSel] = useState(() => new Set())
+  const [importShotId, setImportShotId] = useState('')
+  const [split, setSplit] = useState(true)
   const [takes, setTakes] = useState(false)
+  const [imageModels, setImageModels] = useState(null)
+  const [imageModel, setImageModel] = useState('')
+  const [sketchStyle, setSketchStyle] = useState('sketch')
+  const [sketchProgress, setSketchProgress] = useState(null)
   const [status, setStatus] = useState(null)
   const [runs, setRuns] = useState([])
   const [exportDir, setExportDir] = useState('')
   const [working, setWorking] = useState('')
+  const [exportError, setExportError] = useState('')
   const [progress, setProgress] = useState(null)
   const building = useRef(false)
 
@@ -38,6 +66,12 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
       setFilms(list)
       if (list[0]) setFilmId((id) => id || list[0].id)
     }, () => {})
+    window.ivstudio.storyboard.models().then((models) => {
+      setImageModels(models)
+      const families = (models.families || []).filter((f) => f.ready && f.models?.length)
+      const zimage = families.find((f) => f.id === 'zimage')
+      setImageModel((current) => current || zimage?.models[0] || families[0]?.models[0] || '')
+    }, () => {})
     const offProgress = window.ivstudio.blender.onProgress((p) => setProgress(p))
     // the simple link add-on dropped renders (and maybe an attach flag) in a bundle's out/
     // (optional: a preload from before onChanged existed just skips the live updates)
@@ -48,17 +82,23 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
       }) ?? (() => {})
     return () => (offProgress(), offChanged())
   }, [])
-  // the picked film's scenes, for the export picker (all selected by default)
+  // The picked film's scene and shot tree. Every shot starts selected; only an expanded scene renders
+  // its shot cards, so a thousand-scene film does not put thousands of media nodes in the page.
   useEffect(() => {
-    if (!filmId) return setScenes(null)
+    setScenes(null)
+    setActs([])
+    setShotSel(new Set())
+    setImportShotId('')
+    if (!filmId) return
     let off = false
     window.ivstudio.productions
       .get(filmId)
       .then((v) => {
         if (off) return
-        const list = (v.scenes || []).map((sc, i) => ({ id: sc.id, n: i + 1, heading: sc.heading || `Scene ${i + 1}`, shots: (sc.shots || []).length }))
+        const list = productionScenes(v)
         setScenes(list)
-        setSceneSel(new Set(list.filter((sc) => sc.shots).map((sc) => sc.id)))
+        setActs(v.acts || [])
+        setShotSel(new Set(list.flatMap((sc) => sc.shots.map((sh) => sh.id))))
       })
       .catch(() => setScenes(null))
     return () => {
@@ -69,28 +109,102 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
   const exports = status?.exports || []
   const current = exports.find((e) => e.dir === exportDir) || exports[0] || null
   const blenderReady = !!status?.exe
-  const toggleScene = (id) =>
-    setSceneSel((cur) => {
-      const next = new Set(cur)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+  const allShotIds = (scenes || []).flatMap((sc) => sc.shots.map((sh) => sh.id))
+  const pickedScenes = (scenes || []).filter((sc) => sc.shots.some((sh) => shotSel.has(sh.id)))
+  const pickedSeconds = pickedScenes.reduce((total, sc) => total + sc.shots.filter((sh) => shotSel.has(sh.id)).reduce((n, sh) => n + sh.seconds, 0), 0)
 
-  async function doExport() {
-    if (!filmId) return
-    if (scenes && !sceneSel.size) return notify('Pick at least one scene to export.', 'error')
-    setWorking('export')
+  async function saveScene(sceneId, patch) {
     try {
-      const picked = scenes && sceneSel.size < scenes.length ? [...sceneSel] : null
-      const r = await window.ivstudio.blender.export(filmId, { takes, split, ...(picked && { scenes: picked }) })
-      setExportDir(r.dir)
-      notify(`Exported “${r.name}”: ${r.scenes} scene${r.scenes === 1 ? '' : 's'}, ${r.shots} shots, ${r.media} files${r.split ? ' — one .blend per scene' : ''}.`, 'info')
-      reload()
+      const production = await window.ivstudio.productions.editScene(filmId, sceneId, patch)
+      setScenes(productionScenes(production))
+      setActs(production.acts || [])
+    } catch (err) {
+      notify(err.message)
+    }
+  }
+  async function saveShot(sceneId, shotId, patch) {
+    try {
+      setScenes(productionScenes(await window.ivstudio.productions.editShot(filmId, sceneId, shotId, patch)))
+    } catch (err) {
+      notify(err.message)
+    }
+  }
+  async function uploadAudio(sh) {
+    setWorking(`audio:${sh.id}`)
+    try {
+      const [file] = await window.ivstudio.files.pick('audio')
+      if (!file) return
+      const result = await window.ivstudio.productions.useRecording(filmId, sh.id, file)
+      setScenes(productionScenes(await window.ivstudio.productions.get(filmId)))
+      notify(`Audio uploaded for the dialogue${result.line ? `: “${result.line}”` : ''}. Export the shot again to refresh its Blender sound strip.`, 'info')
     } catch (err) {
       notify(err.message)
     } finally {
       setWorking('')
+    }
+  }
+
+  async function generateSketches() {
+    if (!filmId || !shotSel.size || !imageModel) return notify('Pick at least one shot and an image model.')
+    if (shotSel.size > 50) {
+      const ok = await ask({ title: `Generate ${shotSel.size.toLocaleString()} previz images?`, message: `This queues one ${sketchStyle === 'previz' ? '3D blockout' : 'sketch'} image per selected shot with ${imageModel.split(/[\\/]/).pop()}. Large batches can take a long time.`, confirm: 'Generate images' })
+      if (!ok) return
+    }
+    setWorking('sketches')
+    setSketchProgress({ done: 0, total: shotSel.size })
+    try {
+      const made = await window.ivstudio.productions.sketch(filmId, { shotIds: [...shotSel], redo: true, model: imageModel, style: sketchStyle })
+      const errors = []
+      for (const [index, item] of made.entries()) {
+        try {
+          const deadline = Date.now() + 600000
+          let result
+          while (Date.now() < deadline) {
+            result = await window.ivstudio.images.get(item.set)
+            if (result.files?.length) break
+            if (['error', 'cancelled'].includes(result.status)) throw new Error(result.error || 'Image generation was cancelled.')
+            await new Promise((resolve) => setTimeout(resolve, 1000))
+          }
+          if (!result?.files?.length) throw new Error('Image generation timed out.')
+        } catch (err) {
+          errors.push(`${item.shot}: ${err.message}`)
+        }
+        setSketchProgress({ done: index + 1, total: made.length })
+      }
+      setScenes(productionScenes(await window.ivstudio.productions.get(filmId)))
+      notify(errors.length ? `${made.length - errors.length} images generated; ${errors.length} failed. ${errors[0]}` : `${made.length} ${sketchStyle === 'previz' ? '3D previz' : 'sketch'} image${made.length === 1 ? '' : 's'} generated and ready for Blender export.`, errors.length ? 'error' : 'info')
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setWorking('')
+      setSketchProgress(null)
+    }
+  }
+
+  async function doExport() {
+    if (!filmId) return
+    if (scenes && !shotSel.size) return notify('Pick at least one shot to export.', 'error')
+    setWorking('export')
+    setProgress(null)
+    setExportError('')
+    try {
+      const picked = scenes && shotSel.size < allShotIds.length ? [...shotSel] : null
+      const opts = { takes, ...(picked && { shots: picked }) }
+      const r = split ? await window.ivstudio.blender.exportBlend(filmId, opts) : await window.ivstudio.blender.export(filmId, { ...opts, split: false })
+      setExportDir(r.dir)
+      notify(
+        split
+          ? `Exported “${r.name}”: ${r.blends.length} ready-to-open .blend file${r.blends.length === 1 ? '' : 's'} in scenes/, with ${r.shots} shots and ${r.media} media files.`
+          : `Exported “${r.name}”: ${r.scenes} scene${r.scenes === 1 ? '' : 's'}, ${r.shots} shots, ${r.media} files.`,
+        'info'
+      )
+      reload()
+    } catch (err) {
+      setExportError(err.message)
+      notify(err.message)
+    } finally {
+      setWorking('')
+      setProgress(null)
     }
   }
   async function build(gui) {
@@ -136,9 +250,10 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
   }
   async function importVideo() {
     try {
-      const r = await window.ivstudio.blender.import()
+      const target = (scenes || []).flatMap((sc) => sc.shots.map((sh) => ({ sc, sh }))).find(({ sh }) => sh.id === importShotId)
+      const r = await window.ivstudio.blender.import(target ? { filmId, shotId: importShotId } : {})
       if (r) {
-        notify(`Imported “${r.title}”.`, 'info')
+        notify(target ? `Uploaded “${r.title}” and attached it to shot ${target.sc.n}.${target.sh.n}.` : `Uploaded “${r.title}”.`, 'info')
         reload()
       }
     } catch (err) {
@@ -189,25 +304,29 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
   }
 
   const progressText = progress ? (progress.kind === 'shot' ? `Rendering shot ${progress.i}/${progress.total} (${progress.label})` : progress.kind === 'build' ? `Building scene ${progress.i}/${progress.total} ${progress.label}` : progress.label) : ''
+  const importTarget = (scenes || []).flatMap((sc) => sc.shots.map((sh) => ({ sc, sh }))).find(({ sh }) => sh.id === importShotId) || null
+  const progressPercent = progress?.i && progress?.total ? Math.round((progress.i / progress.total) * 100) : 0
   const facts = [
     ['Film', film ? film.name : 'none picked'],
-    ['Scenes', film ? String(film.scenes) : '—'],
-    ['Shots', film ? String(film.shots) : '—'],
+    ['Selected', scenes ? `${pickedScenes.length} scenes · ${shotSel.size} shots` : '—'],
+    ['Runtime', scenes ? `${pickedSeconds}s` : '—'],
+    ['Output', split ? `${pickedScenes.length} .blend files` : 'One bundle'],
     ['Takes in bundle', takes ? 'yes' : 'no'],
     ['Blender', status ? (status.exe ? `found${status.version ? ` · ${status.version}` : ''}` : 'not found') : 'checking…']
   ]
-  const action = { label: working === 'export' ? 'Exporting…' : 'Export to Blender', onClick: doExport, disabled: !film || !!working }
+  const action = { label: working === 'export' ? 'Exporting…' : split ? `Export ${shotSel.size || ''} shots to .blend` : 'Export selected shots', onClick: doExport, disabled: !film || !!working || !shotSel.size || (split && !blenderReady) }
   return (
-    <div className="previz-page create-v2 flow-page">
-      <Stage effect="burst" art="previz" title="Blender" kicker="A film out, a greybox previz back">
+    <div className="previz-page create-v2 flow-page blender-export-page">
+      <Stage effect="burst" art="previz" title="Blender" kicker="Select shots. Build scenes. Keep directing.">
         <p className="stage-note small">
-          Export a whole film — every scene, shot, prompt, staging board, camera and sketch — as a bundle Blender understands. Blender builds the greybox previz from it (one timeline, a camera per shot, mannequins walking the blocking) and renders it, here or in its own window. The clips come back below, with their camera data, ready for the Library, an edit, or Create’s reference mode.
+          Turn any part of your film into ready-to-open 3D scenes. Pick individual shots or whole scenes; Blender adds editable set dressing, animated blocking, cameras, references and prompts. Render there or send the previz back here.
         </p>
+        <div className="blender-hero-badges mono"><span>Direct .blend</span><span>No add-on</span><span>Shot-by-shot control</span></div>
       </Stage>
 
       <div className="create-layout">
         <div className="create-steps">
-          <Step n={1} title="The film" sub="Everything the film knows goes along: scenes, shots, prompts, staging boards, cameras, cast, places and sketches.">
+          <Step n={1} title="Choose your shots" sub="Export a single setup, a complete scene, or the whole film. Original scene and shot numbers always stay intact.">
             {films.length === 0 ? (
               <p className="small dim">
                 No films yet.{' '}
@@ -228,51 +347,66 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
                 </select>
               </label>
             )}
-            {scenes && scenes.length > 1 && (
-              <div className="blender-scenes">
-                <div className="blender-scenes-head">
-                  <span className="mono small dim">Scenes to export</span>
-                  <button className="link-btn mono small" onClick={() => setSceneSel(new Set(scenes.filter((sc) => sc.shots).map((sc) => sc.id)))}>
-                    All
-                  </button>
-                  <button className="link-btn mono small" onClick={() => setSceneSel(new Set())}>
-                    None
-                  </button>
+            {scenes && scenes.length > 0 && (
+              <>
+                <div className="blender-selection-summary">
+                  <span><strong>{shotSel.size.toLocaleString()}</strong> shots selected</span>
+                  <span>{pickedScenes.length.toLocaleString()} scenes · {pickedSeconds.toLocaleString()}s · {split ? `${pickedScenes.length.toLocaleString()} .blend files` : 'one bundle'}</span>
+                  <button className="link-btn mono small" onClick={() => setShotSel(new Set(allShotIds))}>Select entire film</button>
                 </div>
-                <div className="blender-scenes-list">
-                  {scenes.map((sc) => (
-                    <label key={sc.id} className={`blender-scene ${sc.shots ? '' : 'empty'}`}>
-                      <input type="checkbox" checked={sceneSel.has(sc.id)} disabled={!sc.shots} onChange={() => toggleScene(sc.id)} />
-                      <span className="mono small pink">S{sc.n}</span>
-                      <span className="small blender-scene-heading">{sc.heading}</span>
-                      <span className="dim small">{sc.shots ? `${sc.shots} shots` : 'no shots'}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
+                <BlenderShotPicker key={filmId} filmId={filmId} acts={acts} scenes={scenes} shotSel={shotSel} setShotSel={setShotSel} importShotId={importShotId} onImportShot={setImportShotId} onSaveScene={saveScene} onSaveShot={saveShot} onUploadAudio={uploadAudio} working={working} />
+              </>
             )}
             <Choices label="Media" options={INCLUDE_TAKES} value={takes} onChange={setTakes} />
+            <div className="blender-image-controls">
+              <div className="blender-image-controls-head"><div><span className="blender-eyebrow">Previz images</span><p className="small dim">Generate one PNG per selected shot. Sketch uses pencil/ink storyboard art; 3D previz uses low-resolution grey blockouts and mannequins.</p></div><button className="btn btn-small btn-primary" disabled={!!working || !shotSel.size || !imageModel} onClick={generateSketches}>{working === 'sketches' ? 'Generating images…' : 'Generate / refresh images'}</button></div>
+              <div className="blender-image-control-fields">
+                <label>Image style<select value={sketchStyle} onChange={(e) => setSketchStyle(e.target.value)} disabled={!!working}><option value="sketch">Sketch — pencil & ink</option><option value="previz">3D previz — grey blockout</option></select></label>
+                <label>Image model<select value={imageModel} onChange={(e) => setImageModel(e.target.value)} disabled={!!working}>{(imageModels?.families || []).filter((f) => f.ready && f.models?.length).map((family) => <optgroup key={family.id} label={`${family.label}${family.remote ? ' · cloud' : ''}`}>{family.models.map((model) => <option key={model} value={model}>{model.split(/[\\/]/).pop()}</option>)}</optgroup>)}</select></label>
+              </div>
+              {imageModels && !imageModel && <p className="small pink">No image model is ready. Set one up in <button className="link-btn small" onClick={() => go('settings')}>Settings → Setup</button>.</p>}
+              {sketchProgress && <div className="blender-progress"><div className="blender-progress-copy small"><span>Generating image {sketchProgress.done}/{sketchProgress.total} with {imageModel.split(/[\\/]/).pop()}</span><span className="mono">{Math.round((sketchProgress.done / sketchProgress.total) * 100)}%</span></div><div className="blender-progress-track"><span style={{ width: `${(sketchProgress.done / sketchProgress.total) * 100}%` }} /></div></div>}
+            </div>
             <Choices
               label="Layout"
               options={[
-                [false, 'One timeline', 'The whole film in one Blender scene, shots back to back'],
-                [true, 'One .blend per scene', 'scenes/Scene_01.blend, Scene_02.blend… — open and manage one scene at a time']
+                [false, 'Bundle only', 'Export data and media now; build or open the one-timeline previz later'],
+                [true, 'Ready-to-open .blend', 'Directly write scenes/Scene_01.blend, Scene_02.blend… — no add-on or second step']
               ]}
               value={split}
               onChange={setSplit}
             />
+            <p className="small dim">Blender sequencer handoff: dialogue audio on channel 1, exact dialogue on channel 3, and scene/shot/animator direction on channel 4. Mute the two text channels when you want a clean render.</p>
           </Step>
 
-          <Step n={2} title="Export" sub="A folder with film.json (everything, as data), the shot list, the media, and the Blender script that builds the previz.">
+          <Step n={2} title="Export" sub={split ? 'Blender writes the ready-to-open scene files now. Media stays linked beside them in the portable bundle instead of being packed into every .blend.' : 'A folder with film.json (everything, as data), the shot list, the media, and the Blender script that builds the previz.'}>
+            {exportError && <div className="blender-export-error"><strong>Export did not complete</strong><pre>{exportError}</pre><span className="small dim">The bundle is kept for recovery. Fix the reported scene or take, then export again.</span></div>}
             {current ? (
-              <p className="small">
-                Latest export: <span className="mono">{current.name}</span> — {current.scenes} scenes, {current.shots} shots{current.split ? `, ${current.sceneFiles || 'no'} scene files` : ''}, {current.rendered} rendered.{' '}
-                <button className="link-btn small" onClick={() => window.ivstudio.files.reveal({ path: current.dir })}>
-                  Show folder
-                </button>
-              </p>
+              <div className="blender-output">
+                <div className="blender-output-head">
+                  <div>
+                    <span className="blender-eyebrow">Latest export</span>
+                    <h3>{current.name}</h3>
+                    <p className="small dim">{current.scenes} scenes · {current.shots} shots · {current.sceneFiles || 0} .blend files · {current.rendered} rendered</p>
+                  </div>
+                  <button className="btn btn-small" onClick={() => window.ivstudio.files.reveal({ path: current.dir })}>Show folder</button>
+                </div>
+                {current.split && !current.blendFiles?.length && <p className="small pink blender-missing-blends">No .blend files are present in this export folder. Export again with “Ready-to-open .blend”; the detailed Blender error will appear above.</p>}
+                {current.blendFiles?.length > 0 && (
+                  <div className="blend-files">
+                    {current.blendFiles.slice(0, 6).map((file) => (
+                      <button className="blend-file" key={file} onClick={() => window.ivstudio.files.reveal({ path: file })}>
+                        <span className="blend-file-mark mono">.blend</span>
+                        <span className="blend-file-name"><strong>{base(file)}</strong><span className="small dim">Ready to open in Blender</span></span>
+                        <span className="blend-file-open">↗</span>
+                      </button>
+                    ))}
+                    {current.blendFiles.length > 6 && <p className="small dim">+ {current.blendFiles.length - 6} more scene files in the export folder</p>}
+                  </div>
+                )}
+              </div>
             ) : (
-              <p className="small dim">Nothing exported yet.</p>
+              <div className="blender-output-empty"><span className="mono">.BLEND</span><p className="small dim">Your ready-to-open scene files will appear here.</p></div>
             )}
             {exports.length > 1 && (
               <label className="previz-character small">
@@ -288,7 +422,7 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
             )}
           </Step>
 
-          <Step n={3} title="The previz, in Blender" sub="Blender builds the scene from the bundle and renders each shot grey-on-grey. No add-on needed; Blender stays untouched.">
+          <Step n={3} title="Render or keep directing" sub="Open the editable scenes in Blender, or render each selected shot here and bring the clips back. No add-on is needed for the build.">
             {status && !status.exe && (
               <p className="small pink">
                 Blender isn’t installed (or not where Techlit Studio looks). Get it from blender.org, or{' '}
@@ -315,7 +449,12 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
                 {working === 'gui' ? 'Opening…' : current?.split ? 'Build scene files only' : 'Open it in Blender'}
               </button>
             </div>
-            {working === 'build' && <p className="small dim">{progressText || 'Blender is starting…'}</p>}
+            {(working === 'build' || working === 'export') && (
+              <div className="blender-progress">
+                <div className="blender-progress-copy small"><span>{progressText || 'Blender is starting…'}</span>{progressPercent > 0 && <span className="mono">{progressPercent}%</span>}</div>
+                <div className="blender-progress-track"><span style={{ width: `${progressPercent || 4}%` }} /></div>
+              </div>
+            )}
             <p className="small dim">
               {current?.split
                 ? 'Split export: Blender writes scenes/Scene_01.blend, Scene_02.blend… — open one, work on it, then “Export to IV Studio” from the add-on’s sidebar (or Check for new renders here).'
@@ -323,13 +462,17 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
             </p>
           </Step>
 
-          <Step n={4} title="Back in Techlit Studio" sub="The rendered clips, with their camera data. Attach them as guidance videos and Film it follows your camera work shot by shot.">
+          <Step n={4} title="Back in Techlit Studio" sub="Upload a video rendered in Blender, or pick up renders from an export folder. Attach a clip to its shot so Film it follows your camera work and blocking.">
+            <div className="blender-upload-target">
+              <span className="small">Manual upload: <strong>{importTarget ? `Scene ${importTarget.sc.n}, shot ${importTarget.sc.n}.${importTarget.sh.n}` : 'Library only — no shot attached'}</strong></span>
+              {importShotId ? <button className="link-btn small" onClick={() => setImportShotId('')}>Clear target</button> : shotSel.size > 0 && <button className="link-btn small" onClick={() => setImportShotId(allShotIds.find((id) => shotSel.has(id)) || '')}>Use first selected shot</button>}
+            </div>
             <div className="media-actions">
               <button className="btn btn-small" onClick={sync} disabled={!!working}>
                 Check for new renders
               </button>
-              <button className="btn btn-small" onClick={importVideo} disabled={!!working}>
-                Import a video…
+              <button className="btn btn-small btn-primary" onClick={importVideo} disabled={!!working}>
+                Upload rendered video…
               </button>
               {current?.filmId && (
                 <button className="btn btn-small btn-primary" onClick={attachAll} disabled={!!working} title="Every clip in this bundle's out folder becomes its shot's guidance video: Film it sends it as <Video 1> and H3 follows its camera move and blocking">
@@ -340,7 +483,7 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
           </Step>
         </div>
 
-        <Summary label="Your Blender round trip" kind="Greybox previz" frame={<SummaryFrame aspect={film?.aspect || '16:9'} src={film?.cover ? fileUrl(film.cover) : null} tag="blender" />} facts={facts} action={action} note={status && !status.exe ? 'Blender itself is only needed for the previz step — exporting works without it.' : null} />
+        <Summary label="Your Blender round trip" kind="Editable .blend previz" frame={<SummaryFrame aspect={film?.aspect || '16:9'} src={film?.cover ? fileUrl(film.cover) : null} tag="blender" />} facts={facts} action={action} note={status && !status.exe ? (split ? 'Direct .blend export needs Blender. Install it or choose its executable; Bundle only works without it.' : 'Blender itself is only needed for the previz step — exporting works without it.') : null} />
       </div>
       <SummaryDock facts={facts} action={action} />
 
@@ -358,6 +501,7 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
                 <div className="effects-run-foot">
                   <span className="small">
                     {r.title}
+                    {r.cameraNote && <span className="dim"> · {r.cameraNote}</span>}
                     {r.camera && (
                       <span className="dim">
                         {' '}
