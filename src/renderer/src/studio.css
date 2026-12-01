@@ -22262,3 +22262,404 @@ h3.h-long {
 :root.rm .chat-send-round:hover:not(:disabled) {
   transform: none;
 }
+
+/* ---------- pre-production: the Breakdown view (FilmBreakdown.jsx) and Day out of days (FeatureDood.jsx) ---------- */
+.breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.breakdown-scenes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.breakdown-scene {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--ink-2);
+  padding: 10px 14px;
+}
+.breakdown-scene.stale {
+  border-left: 3px solid var(--pink);
+}
+.breakdown-scene-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.breakdown-scene-heading {
+  font-weight: 600;
+}
+.breakdown-setup {
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--paper-dim);
+}
+.breakdown-stale {
+  color: var(--pink);
+}
+.breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px 16px;
+  margin-top: 8px;
+}
+.breakdown-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.breakdown-notes {
+  grid-column: 1 / -1;
+}
+.breakdown-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.breakdown-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--ink-3);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+.breakdown-chip.vfx {
+  border-color: var(--pink);
+}
+.breakdown-strips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.breakdown-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ink-2);
+  padding: 8px 12px;
+  cursor: grab;
+}
+.breakdown-strip.dragging {
+  opacity: 0.5;
+  border-style: dashed;
+}
+.breakdown-strip-grip {
+  color: var(--paper-dim);
+  cursor: grab;
+}
+.breakdown-strip-label {
+  flex: 1;
+  min-width: 0;
+}
+.breakdown-strip-scenes {
+  white-space: nowrap;
+}
+.breakdown-strip-move {
+  display: flex;
+  gap: 2px;
+}
+.breakdown-plan {
+  margin-top: 4px;
+}
+.feat-dood {
+  margin: 18px 0;
+}
+.dood-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.dood-row {
+  cursor: pointer;
+}
+.dood-row:hover td {
+  background: var(--ink-3);
+}
+.dood-caret {
+  color: var(--paper-dim);
+}
+.dood-days-row td {
+  padding-top: 0;
+}
+
+/* ---------- the film's acts manager on its dashboard (FilmActs.jsx) ---------- */
+.filmacts {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 22px;
+}
+.filmacts-story textarea {
+  width: 100%;
+  resize: vertical;
+}
+.filmacts-acts {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.filmacts-act {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--ink-2);
+  padding: 10px 14px;
+}
+.filmacts-act-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.filmacts-act-title {
+  font-weight: 600;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: inherit;
+  padding: 2px 6px;
+  min-width: 140px;
+}
+.filmacts-act-title:hover,
+.filmacts-act-title:focus {
+  border-color: var(--line-strong);
+  background: var(--ink-3);
+}
+.filmacts-act-min {
+  width: 56px;
+}
+.filmacts-act-bar {
+  flex: 1;
+  min-width: 80px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ink-3);
+  overflow: hidden;
+  display: inline-block;
+}
+.filmacts-act-bar > span {
+  display: block;
+  height: 100%;
+}
+.filmacts-empty {
+  margin: 8px 0 4px;
+}
+.filmacts-scene {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  border-top: 1px solid var(--line);
+}
+.filmacts-scene:first-of-type {
+  margin-top: 8px;
+}
+.filmacts-scene-head {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: none;
+  border: none;
+  color: inherit;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.filmacts-scene-head:hover {
+  color: var(--pink);
+}
+.filmacts-scene-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.filmacts-add-scene {
+  margin-top: 6px;
+}
+
+/* ---------- the slate: every film as a row (Projects list, table view) ---------- */
+.slate-view {
+  margin-left: auto;
+}
+.slate-rollup {
+  margin: 4px 0 8px;
+}
+.slate-bulk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--ink-2);
+}
+.slate-table {
+  width: 100%;
+}
+.slate-sort {
+  cursor: pointer;
+  user-select: none;
+}
+.slate-sort:hover {
+  color: var(--paper);
+}
+.slate-row {
+  cursor: pointer;
+}
+.slate-row:hover td {
+  background: var(--ink-3);
+}
+.slate-row.on td {
+  background: var(--ink-3);
+}
+.slate-row td {
+  vertical-align: middle;
+}
+.slate-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.slate-name img {
+  width: 48px;
+  height: 27px;
+  object-fit: cover;
+  border-radius: 4px;
+  flex: none;
+}
+.slate-logline {
+  display: block;
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slate-prog {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 120px;
+}
+.slate-prog-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ink-3);
+  overflow: hidden;
+  display: flex;
+}
+.slate-prog-bar > span {
+  display: block;
+  height: 100%;
+}
+
+/* ---------- the Blender page's scene picker (Blender.jsx) ---------- */
+.blender-scenes {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ink-2);
+  padding: 8px 12px;
+  margin: 8px 0;
+}
+.blender-scenes-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.blender-scenes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.blender-scene {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  cursor: pointer;
+}
+.blender-scene.empty {
+  opacity: 0.5;
+  cursor: default;
+}
+.blender-scene-heading {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+
+/* Story Builder: shared story, shot, beat and storyboard workspace */
+.sb-page { height: 100%; min-height: 0; display: flex; flex-direction: column; background: var(--ink-0); color: var(--cream); }
+.sb-toolbar { min-height: 72px; display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+.sb-toolbar h2 { margin: 2px 0 0; font-size: 20px; }
+.sb-toolbar .btn { white-space: nowrap; }
+.sb-film-select { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+.sb-spacer { flex: 1; }
+.sb-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(190px, 250px) minmax(420px, 1fr) minmax(260px, 350px); }
+.sb-nav, .sb-inspector { min-height: 0; overflow: auto; padding: 14px; background: var(--ink-1); }
+.sb-nav { border-right: 1px solid var(--line); }
+.sb-inspector { border-left: 1px solid var(--line); }
+.sb-editor { min-height: 0; overflow: auto; padding: 18px; }
+.sb-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.sb-scene { margin-bottom: 10px; }
+.sb-scene-button, .sb-shot-link { width: 100%; display: block; text-align: left; border: 0; border-radius: 6px; background: transparent; color: var(--cream); cursor: pointer; }
+.sb-scene-button { padding: 8px 6px; font-weight: 600; }
+.sb-shot-link { padding: 6px 8px 6px 22px; font-size: 12px; }
+.sb-scene-button:hover, .sb-shot-link:hover, .sb-shot-link.on, .sb-scene-button.on { background: var(--ink-3); }
+.sb-shot-link.on { box-shadow: inset 2px 0 var(--accent); }
+.sb-add-shot { margin-left: 22px; }
+.sb-contract, .sb-shot-fields, .sb-selected-beat { padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--ink-1); }
+.sb-shot-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.sb-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sb-field.wide { grid-column: 1 / -1; }
+.sb-field textarea, .sb-field input, .sb-field select { width: 100%; }
+.sb-beats { margin-top: 18px; }
+.sb-track-labels, .sb-beat { display: grid; grid-template-columns: minmax(220px, 1.4fr) minmax(130px, .8fr) minmax(150px, 1fr) 92px; gap: 8px; align-items: start; }
+.sb-track-labels { padding: 0 8px 6px; }
+.sb-beat { padding: 10px 8px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; background: var(--ink-1); }
+.sb-beat.on { border-color: var(--accent); }
+.sb-beat-main { min-width: 0; }
+.sb-beat-time { display: flex; gap: 7px; margin-bottom: 5px; }
+.sb-beat-tools { display: flex; flex-wrap: wrap; gap: 3px; }
+.sb-beat-tools button { border: 1px solid var(--line); border-radius: 4px; background: var(--ink-2); color: var(--cream); font-size: 11px; cursor: pointer; }
+.sb-beat-tools button:disabled { opacity: .35; }
+.sb-generation-actions { display: flex; flex-wrap: wrap; gap: 7px; margin: 12px 0; }
+.sb-image { display: block; width: 100%; border-radius: 7px; margin-top: 10px; }
+.sb-image-empty { min-height: 160px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border: 1px dashed var(--line); border-radius: 7px; color: var(--pink); }
+.sb-prompt { max-height: 160px; overflow: auto; white-space: pre-wrap; }
+.sb-statusbar { display: flex; justify-content: space-between; gap: 20px; padding: 8px 20px; border-top: 1px solid var(--line); color: var(--dim); font-size: 11px; }
+@media (max-width: 1250px) {
+  .sb-grid { grid-template-columns: 210px minmax(400px, 1fr); }
+  .sb-inspector { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); }
+  .sb-track-labels, .sb-beat { grid-template-columns: minmax(200px, 1.3fr) minmax(120px, .8fr) minmax(140px, 1fr) 80px; }
+}
+@media (max-width: 850px) {
+  .sb-toolbar { flex-wrap: wrap; }
+  .sb-grid { display: block; overflow: auto; }
+  .sb-nav, .sb-editor, .sb-inspector { overflow: visible; }
+  .sb-nav { border-right: 0; border-bottom: 1px solid var(--line); }
+  .sb-shot-fields { grid-template-columns: 1fr; }
+  .sb-track-labels { display: none; }
+  .sb-beat { grid-template-columns: 1fr; }
+  .sb-statusbar { flex-direction: column; gap: 4px; }
+}
+
+.sb-ai-plan { margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--ink-1); }
+.sb-ai-input { display: flex; gap: 8px; }
+.sb-ai-input input { flex: 1; }
+.sb-proposal { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.sb-proposal ul { max-height: 220px; overflow: auto; padding-left: 18px; }
+.sb-proposal li { margin-bottom: 5px; }

@@ -30,8 +30,10 @@ import MusicVideo from './components/MusicVideo'
 import Keyframes from './components/Keyframes'
 import LipSync from './components/LipSync'
 import Previz from './components/Previz'
+import Blender from './components/Blender'
 import OvernightQueue from './components/OvernightQueue'
 import StoryExplorer from './components/StoryExplorer'
+import StoryBuilder from './components/StoryBuilder'
 import Flows from './components/Flows'
 import AnimalCam from './components/AnimalCam'
 import Effects from './components/Effects'
@@ -45,7 +47,6 @@ import Dashboard from './components/Dashboard'
 import TourHost from './components/Tour'
 import { unseenNews } from './news'
 import { ProjectPage, ProjectsList } from './components/Projects'
-import Features from './components/Features'
 import StoryMap from './components/StoryMap'
 import SetupWizard from './components/SetupWizard'
 import TopMenu from './components/TopMenu'
@@ -68,9 +69,10 @@ const SECTIONS = {
     ['home', 'Dashboard'],
     ['create', 'Create'],
     ['previz', 'Previz'],
+    ['blender', 'Blender'],
     ['queue', 'Render queue'],
     ['projects', 'Projects'],
-    ['features', 'Features'],
+    ['storybuilder', 'Story Builder'],
     ['story', 'Story explorer'],
     ['library', 'Shots'],
     ['edits', 'Edit'],
@@ -90,7 +92,7 @@ const SECTIONS = {
     ['settings', 'Settings']
   ]
 }
-const SUBPAGES = { settings: ['setup'], library: ['shot'], projects: ['project'], edits: ['edit'], features: ['storymap'], characters: ['character'], workflows: ['sequences', 'sequence', 'lipsync', 'flows', 'shinobi', 'shinobi-film', 'replace', 'reel', 'musicvideo', 'keyframes', 'animalcam', 'effects', 'sizzle', 'sizzle-project', 'rebuild', 'rebuild-project'] }
+const SUBPAGES = { settings: ['setup'], library: ['shot'], projects: ['project', 'storymap'], edits: ['edit'], characters: ['character'], workflows: ['sequences', 'sequence', 'lipsync', 'flows', 'shinobi', 'shinobi-film', 'replace', 'reel', 'musicvideo', 'keyframes', 'animalcam', 'effects', 'sizzle', 'sizzle-project', 'rebuild', 'rebuild-project'] }
 const savedSection = () => {
   try {
     return localStorage.getItem('iv.section') === 'audio' ? 'audio' : 'video'
@@ -449,7 +451,6 @@ export default function App() {
     if (id === 'line') return to('audio', 'lines')
     if (id === 'sequence') return to('video', 'sequences')
     if (id === 'film') return to('video', 'projects')
-    if (id === 'feature') return to('video', 'features')
     if (id === 'edit') return to('video', 'edits')
     if (id === 'sizzle') return to('video', 'sizzle')
     if (id === 'character') return to('video', 'characters')
@@ -533,6 +534,14 @@ export default function App() {
     switchSection('video')
     setPage('create')
   }
+  // A Blender previz back in Create as a video reference (the Blender page's "Use as reference"): References
+  // mode with the clip attached, so H3 follows its staging, camera and timing.
+  const videoToCreate = (file, prompt = '') => {
+    setRunForCreate({ request: { mode: 'reference', media: [{ kind: 'video', path: file }], prompt }, asked: null, projectId: null, projectName: '', from: 'blender' })
+    pickCreateKind('video')
+    switchSection('video')
+    setPage('create')
+  }
   // a picture (a version's last frame) to change in Create -> Image's Edit
   const pictureToEdit = (file) => {
     setPictureForImage(file)
@@ -597,7 +606,7 @@ export default function App() {
     window.addEventListener('iv:cloud-wizard', cloud)
     return () => (window.removeEventListener('iv:welcome', open), window.removeEventListener('iv:cloud-wizard', cloud), window.removeEventListener('iv:settings', words))
   }, [])
-  const ctx = { setup, caps: setup?.caps, remote: !!setup?.remote, ownCloud: !!setup?.remote && !setup?.hosted, recheck, checking, characters, setCharacters, notify, openShot, editRun, filmShotToCreate, filmShotToPreviz, openSequence, openProject, openStoryMap, openEdit, openCharacter, openShinobi, jobs, setJobs, info, go: setPage, sendToCreate, addLoraToCreate, pictureToShot, shotFromVersion, pictureToEdit, focus, setFocus, openSizzle, openRebuild, openSetupWizard: () => setSetupWizard(true), remakeClip, replaceSeed }
+  const ctx = { setup, caps: setup?.caps, remote: !!setup?.remote, ownCloud: !!setup?.remote && !setup?.hosted, recheck, checking, characters, setCharacters, notify, openShot, editRun, filmShotToCreate, filmShotToPreviz, openSequence, openProject, openStoryMap, openEdit, openCharacter, openShinobi, jobs, setJobs, info, go: setPage, sendToCreate, addLoraToCreate, pictureToShot, shotFromVersion, videoToCreate, pictureToEdit, focus, setFocus, openSizzle, openRebuild, openSetupWizard: () => setSetupWizard(true), remakeClip, replaceSeed }
   const missing = setup?.items?.filter((i) => i.status === 'missing').length || 0
   // ComfyUI on this PC isn't there: the title bar offers to start it (not when it's running but busy)
   const comfyDown = !setup?.remote && setup?.items?.some((i) => i.id === 'comfyui' && i.status !== 'ok' && !i.busy)
@@ -748,7 +757,7 @@ export default function App() {
         {page === 'library' && <Library {...ctx} />}
         {page === 'shot' && projectId && <Shot key={projectId} projectId={projectId} {...ctx} />}
         {page === 'projects' && <ProjectsList {...ctx} />}
-        {page === 'features' && <Features {...ctx} />}
+        {page === 'storybuilder' && <StoryBuilder {...ctx} />}
         {page === 'storymap' && storyMapOf && <StoryMap key={`${storyMapOf.kind}:${storyMapOf.id}`} kind={storyMapOf.kind} id={storyMapOf.id} {...ctx} />}
         {page === 'project' && productionId && <ProjectPage key={productionId} productionId={productionId} {...ctx} />}
         {page === 'sequences' && <SequenceList {...ctx} />}
@@ -765,6 +774,7 @@ export default function App() {
         {page === 'animalcam' && <AnimalCam {...ctx} />}
         {page === 'effects' && <Effects {...ctx} />}
         {page === 'previz' && <Previz {...ctx} incomingShot={shotForPreviz} clearIncomingShot={() => setShotForPreviz(null)} />}
+        {page === 'blender' && <Blender {...ctx} />}
         {page === 'queue' && <OvernightQueue {...ctx} />}
         {page === 'story' && <StoryExplorer {...ctx} />}
         {page === 'shinobi' && <ShinobiList {...ctx} />}

@@ -27,7 +27,9 @@ import { grammarAdvise, grammarCheck } from './grammar.js'
 import { cleanIntent } from './contract.js'
 import { planContract } from './planner.js'
 import { parseScript, sceneText } from './screenplay.js'
+import { stripOrderedScenes, breakdownStale } from './breakdown.js'
 import { applyOps } from './timeline.js'
+import { applyStoryOperation } from './storyOperations.js'
 
 const now = () => new Date().toISOString()
 const id6 = () => randomUUID().slice(0, 6)
@@ -403,7 +405,7 @@ export function asFirstFrame(prompt) {
 // furnished room (outside: EXT. scenes, see isOutside).
 export const isOutside = (sc) => sc?.inside === false || /^\s*EXT\b/i.test(sc?.heading || '')
 
-export function withRoom(prompt, { place, description, people = [], sketch = true, room = true, previs = null, outside = false, outfits = {} }) {
+export function withRoom(prompt, { place, description, people = [], sketch = true, room = true, previs = null, guide = false, outside = false, outfits = {} }) {
   const body = String(prompt || '').trim().replace(`${FIRST_FRAME}\n\n`, '')
   const field = (name) => (body.match(new RegExp(`${name}:\\s*([\\s\\S]*?)(?=\\n\\s*\\n\\s*(?:overall_soundscape|non_diegetic_music):|$)`)) || [])[1]?.trim()
   const shots = (field('integrated_multimodal_description') ?? body).replace(/\s+(\[Shot \d+\])/g, '\n$1')
@@ -422,7 +424,7 @@ export function withRoom(prompt, { place, description, people = [], sketch = tru
     ...people.map((name, i) => `<Subject ${subject(i)}> is ${name}, the person in <Picture ${face[i]}>.`),
     '',
     'summary:',
-    `[${sk ? 'keyframe completion + ' : ''}reference generation] The target video ${opens || 'is one shot'}.${people.length ? ` ${people.map((name, i) => `${name} is <Subject ${subject(i)}>`).join(' and ')}.` : ''}${previs ? ' Its camera move and blocking follow <Video 1>.' : ''}`,
+    `[${sk ? 'keyframe completion + ' : ''}reference generation] The target video ${opens || 'is one shot'}.${people.length ? ` ${people.map((name, i) => `${name} is <Subject ${subject(i)}>`).join(' and ')}.` : ''}${previs || guide ? ' Its camera move and blocking follow <Video 1>.' : ''}`,
     '',
     'retention_analysis:',
     ...(sk ? [`<Picture ${sk}> ([Shot 1] first frame): fully_preserved - the shot begins from it at 0.00 seconds.`] : []),
@@ -434,10 +436,10 @@ export function withRoom(prompt, { place, description, people = [], sketch = tru
       const kept = o ? `${name}'s face and hair, and ${name} wears ${o} throughout; pose, light and background follow the shot` : `${name}'s face and hair only; pose, clothes, light and background follow the shot`
       return `<Subject ${subject(i)}> (appears in ${inShots}): partially_preserved - ${kept}, and the picture itself never appears as a frame.`
     }),
-    ...(previs ? ['<Video 1> (camera movement and blocking): partially_preserved - its camera path, speed and framing, and where the people stand and walk; not its look.'] : []),
+    ...(previs || guide ? ['<Video 1> (camera movement and blocking): partially_preserved - its camera path, speed and framing, and where the people stand and walk; not its look.'] : []),
     '',
     'detailed_description:',
-    ...[where && `${where}.`, previs && previsWords(previs, 1)].filter(Boolean),
+    ...[where && `${where}.`, previs ? previsWords(previs, 1) : guide ? 'The camera move, framing and blocking of the whole shot follow <Video 1> exactly: the same path, speed and framing, and the people stand and walk where it shows them.' : null].filter(Boolean),
     shots,
     '',
     `overall_soundscape:\n${field('overall_soundscape') || (outside ? 'The quiet sounds of the place.' : 'Quiet room tone.')}`,
@@ -568,12 +570,60 @@ export class Productions {
       .readdirSync(this.dir)
       .filter((f) => f.endsWith('.json'))
       .map((f) => readJson(path.join(this.dir, f), null))
-      .filter(Boolean)
+      .filter((p) => p && !p.archivedInto) // a sequence archived into a merged feature lives on inside it
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .map((p) => {
-        const shots = p.scenes.flatMap((s) => s.shots)
-        return { id: p.id, name: p.name, logline: p.logline, aspect: p.aspect, step: p.step || (shots.length ? 'board' : p.scenes.length ? 'cast' : 'idea'), scenes: p.scenes.length, shots: shots.length, cover: shots.find((s) => s.sketch)?.sketch || null, updatedAt: p.updatedAt }
+        const shots = p.scenes.flatMap((s) => s.shots).filter((sh) => !sh.cut)
+        const days = shots.flatMap((sh) => [sh.plan?.start, sh.plan?.end]).filter(Boolean).sort()
+        return {
+          id: p.id,
+          name: p.name,
+          logline: p.logline,
+          aspect: p.aspect,
+          kind: p.kind || 'short',
+          step: p.step || (shots.length ? 'board' : p.scenes.length ? 'cast' : 'idea'),
+          scenes: p.scenes.length,
+          shots: shots.length,
+          acts: (p.acts || []).length,
+          seconds: shots.reduce((n, sh) => n + (Number(sh.seconds) || 0), 0),
+          sketched: shots.filter((sh) => sh.sketch && !sh.sketchStale).length,
+          prompted: shots.filter((sh) => String(sh.prompt || '').trim()).length,
+          planned: shots.filter((sh) => sh.plan?.start).length,
+          firstDay: days[0] || null,
+          lastDay: days[days.length - 1] || null,
+          cover: shots.find((s) => s.sketch)?.sketch || null,
+          updatedAt: p.updatedAt
+        }
       })
+  }
+  // Finished/pick/filming/error counts per film, for the slate's visible rows (the Projects page asks for a
+  // page of ids at a time). Read-only: job records as they are, no ComfyUI refresh — a film mid-render shows
+  // its last known state until its own page refreshes it.
+  slateProgress(ids = []) {
+    const out = {}
+    for (const id of ids.slice(0, 60)) {
+      let p
+      try {
+        p = this.get(id)
+      } catch {
+        continue
+      }
+      const c = { shots: 0, finished: 0, pick: 0, filming: 0, error: 0, ready: 0, draft: 0 }
+      for (const sc of p.scenes || [])
+        for (const sh of sc.shots || []) {
+          if (sh.cut) continue
+          c.shots++
+          const st = this.shotState(sh).status
+          if (st === 'finished') c.finished++
+          else if (st === 'pick') c.pick++
+          else if (['rendering', 'finishing', 'speaking', 'queued'].includes(st)) c.filming++
+          else if (st === 'error') c.error++
+          else if (st === 'ready') c.ready++
+          else c.draft++
+        }
+      out[id] = c
+    }
+    return out
   }
   // Which projects each character preset plays in (the cast entries' characterId links), for the Characters
   // page's grouping: { characterId: [{ id, name, updatedAt }] }, each list most-recent project first.
@@ -597,18 +647,29 @@ export class Productions {
   get(id) {
     const p = readJson(this.file(id), null)
     if (!p) throw new Error(`No project ${id}`)
+    // acts (production.md: a movie is acts → scenes → shots): older files get one act holding every scene,
+    // and any scene whose act is gone lands in the first. Written back once, without touching updatedAt.
+    if (!Array.isArray(p.acts) || !p.acts.length || (p.scenes || []).some((sc) => !sc.actId || !p.acts.some((a) => a.id === sc.actId))) {
+      if (!Array.isArray(p.acts) || !p.acts.length) p.acts = [{ id: id6(), title: 'Act 1', minutes: Math.max(1, Math.round((p.targetSeconds || 120) / 60)) }]
+      const first = p.acts[0].id
+      for (const sc of p.scenes || []) if (!sc.actId || !p.acts.some((a) => a.id === sc.actId)) sc.actId = first
+      this.write(p, { touch: false })
+    }
     return p
   }
-  write(p) {
-    p.updatedAt = now()
+  write(p, { touch = true } = {}) {
+    if (touch) {
+      p.updatedAt = now()
+      p.revision = (Number(p.revision) || 0) + 1
+    } else if (!p.revision) p.revision = 1
     fs.mkdirSync(this.dir, { recursive: true })
     fs.writeFileSync(`${this.file(p.id)}.tmp`, JSON.stringify(p, null, 2))
     fs.renameSync(`${this.file(p.id)}.tmp`, this.file(p.id))
     return p
   }
-  create({ name = 'Untitled film', logline = '', aspect = '16:9', targetSeconds = 120, script = '' } = {}) {
+  create({ name = 'Untitled film', logline = '', aspect = '16:9', targetSeconds = 120, script = '', story = '' } = {}) {
     if (!ASPECTS[aspect]) throw new Error(`aspect must be ${Object.keys(ASPECTS).join(', ')}.`)
-    const p = { id: randomUUID().slice(0, 8), kind: 'short', name, logline, aspect, targetSeconds, step: 'idea', createdAt: now(), cast: [], locations: [], props: [], look: { notes: '', loras: [] }, script: { text: script }, scenes: [], breakdown: null, editId: null }
+    const p = { id: randomUUID().slice(0, 8), kind: 'short', name, logline, aspect, targetSeconds, step: 'idea', story: String(story || ''), createdAt: now(), cast: [], locations: [], props: [], look: { notes: '', loras: [] }, script: { text: script }, acts: [{ id: id6(), title: 'Act 1', minutes: Math.max(1, Math.round(targetSeconds / 60)) }], scenes: [], breakdown: null, editId: null }
     if (script) Object.assign(p, this.parsed(p, script))
     return this.write(p)
   }
@@ -617,12 +678,28 @@ export class Productions {
     return true
   }
 
+  // Replaces the act structure (the dashboard's acts manager). Scenes whose act is gone land in the first
+  // act; scene order (the story's order) is untouched — acts are contiguous blocks the dashboard keeps.
+  setActs(id, acts) {
+    return this.patch(id, (p) => {
+      if (!Array.isArray(acts) || !acts.length) throw new Error('A film needs at least one act.')
+      p.acts = acts.map((a) => {
+        const minutes = Number(a.minutes)
+        if (!a.title || !String(a.title).trim()) throw new Error('Every act needs a title.')
+        if (!Number.isFinite(minutes) || minutes <= 0) throw new Error(`Act "${a.title}" needs a length in minutes.`)
+        return { id: a.id || id6(), title: String(a.title).trim(), minutes: +minutes.toFixed(1) }
+      })
+      const first = p.acts[0].id
+      for (const sc of p.scenes || []) if (!p.acts.some((a) => a.id === sc.actId)) sc.actId = first
+    })
+  }
+
   // The brief and the assets: any of name, logline, aspect, targetSeconds, look, cast, locations, props, step.
   update(id, patch) {
     const p = this.get(id)
     const oldOutfits = new Map((p.cast || []).map((c) => [first(c.as), String(c.outfit || '').trim()]))
     const oldAngles = new Map((p.locations || []).map((l) => [l.id, l.angles || []]))
-    for (const k of ['name', 'logline', 'aspect', 'targetSeconds', 'look', 'cast', 'locations', 'props', 'step']) if (patch[k] !== undefined) p[k] = patch[k]
+    for (const k of ['name', 'logline', 'aspect', 'targetSeconds', 'look', 'cast', 'locations', 'props', 'step', 'story']) if (patch[k] !== undefined) p[k] = patch[k]
     // the film's own models and speed (GitHub #34): picture: a picture family id or 'auto'; speed: a preset or null
     if (patch.settings !== undefined) {
       const s = { ...(p.settings || {}), ...(patch.settings || {}) }
@@ -807,7 +884,7 @@ export class Productions {
     const scenes = s.scenes.map((sc) => {
       const prev = old.get(sc.heading)
       const same = prev && JSON.stringify(prev.elements) === JSON.stringify(sc.elements)
-      return { id: prev?.id || id6(), heading: sc.heading, location: sc.location, time: sc.time, elements: sc.elements, shots: same ? prev.shots : [], stale: !!prev && !same && prev.shots.length > 0 }
+      return { id: prev?.id || id6(), heading: sc.heading, location: sc.location, time: sc.time, elements: sc.elements, shots: same ? prev.shots : [], stale: !!prev && !same && prev.shots.length > 0, actId: prev?.actId || p.acts?.[0]?.id }
     })
     // the cast: any speaker who matches a character preset joins it, and so does a preset named in the action
     const presets = this.studio().characters()
@@ -889,6 +966,14 @@ export class Productions {
   patch(id, fn) {
     const p = this.get(id)
     fn(p)
+    this.write(p)
+    this.onChange(id)
+    return p
+  }
+  operate(id, operation) {
+    const p = this.get(id)
+    if (operation?.expectedRevision !== undefined && Number(operation.expectedRevision) !== Number(p.revision || 1)) throw new Error(`This story changed from revision ${operation.expectedRevision} to ${p.revision || 1}. Review the latest version before applying your edit.`)
+    applyStoryOperation(p, operation)
     this.write(p)
     this.onChange(id)
     return p
@@ -1403,8 +1488,11 @@ export class Productions {
     return this.patch(id, (p) => {
       const i = p.scenes.findIndex((s) => s.id === sceneId)
       if (patch.add) {
-        const sc = { id: id6(), heading: String(patch.heading || 'INT. NEW SCENE - DAY'), location: String(patch.location || ''), time: String(patch.time || 'DAY'), elements: [], shots: [] }
-        p.scenes.splice(i < 0 ? p.scenes.length : i + 1, 0, sc)
+        // a new scene joins the act of the scene it follows (patch.actId picks another), so acts stay blocks;
+        // patch.before inserts ahead of the anchor instead (filling an empty act from the dashboard)
+        const actId = p.acts.some((a) => a.id === patch.actId) ? patch.actId : i >= 0 ? p.scenes[i].actId : p.acts[0]?.id
+        const sc = { id: id6(), heading: String(patch.heading || 'INT. NEW SCENE - DAY'), location: String(patch.location || ''), time: String(patch.time || 'DAY'), elements: [], shots: [], actId }
+        p.scenes.splice(i < 0 ? p.scenes.length : patch.before ? i : i + 1, 0, sc)
         return
       }
       if (i < 0) throw new Error('No such scene.')
@@ -1414,18 +1502,39 @@ export class Productions {
       }
       if (patch.move) {
         const j = i + Math.sign(patch.move)
-        if (j >= 0 && j < p.scenes.length) [p.scenes[i], p.scenes[j]] = [p.scenes[j], p.scenes[i]]
+        if (j >= 0 && j < p.scenes.length) {
+          ;[p.scenes[i], p.scenes[j]] = [p.scenes[j], p.scenes[i]]
+          // across an act boundary the scene joins the act it moved into, so acts stay blocks
+          p.scenes[j].actId = p.scenes[i].actId
+        }
         return
       }
       const sc = p.scenes[i]
       for (const k of ['heading', 'location', 'time']) if (patch[k] !== undefined) sc[k] = String(patch[k])
+      // assigning an act moves the scene to the end of that act's block, so the story's order and the
+      // acts never disagree; an empty act's block starts after the nearest earlier act that has scenes
+      if (patch.actId !== undefined && p.acts.some((a) => a.id === patch.actId) && patch.actId !== sc.actId) {
+        sc.actId = patch.actId
+        p.scenes.splice(i, 1)
+        const ai = p.acts.findIndex((a) => a.id === patch.actId)
+        let at = -1
+        for (let k = ai; k >= 0 && at < 0; k--) {
+          const id = p.acts[k].id
+          for (let j = p.scenes.length - 1; j >= 0; j--)
+            if (p.scenes[j].actId === id) {
+              at = j
+              break
+            }
+        }
+        p.scenes.splice(at + 1, 0, sc)
+      }
       // a scene's own scheduled span (the Plan view); without one its dates derive from its shots
       if (patch.plan !== undefined) sc.plan = planDays(patch.plan)
     })
   }
   // The whole film scheduled at once (the Plan view's Auto-plan): shots in script order, perDay of them on each
   // day from start (default today), each shot taking one day. clear: every planned date goes instead.
-  autoPlan(id, { start = null, perDay = 20, clear = false } = {}) {
+  autoPlan(id, { start = null, perDay = 20, clear = false, by = 'script' } = {}) {
     if (clear)
       return this.patch(id, (p) => {
         for (const sc of p.scenes) {
@@ -1437,13 +1546,27 @@ export class Productions {
     const per = Math.floor(Number(perDay))
     if (!(per >= 1 && per <= 500)) throw new Error('Shots a day: 1 to 500.')
     return this.patch(id, (p) => {
+      // by 'stripboard': setups back to back (the stripboard's order), so a company move happens once
+      // per setup, not once per scene; by 'script': plain script order
+      const scenes = by === 'stripboard' ? stripOrderedScenes(p) : p.scenes
       let n = 0
-      for (const sc of p.scenes)
+      for (const sc of scenes)
         for (const sh of sc.shots) {
           const d = new Date(new Date(`${day0}T00:00:00Z`).getTime() + Math.floor(n / per) * 86400000).toISOString().slice(0, 10)
           sh.plan = { start: d, end: d }
           n++
         }
+    })
+  }
+
+  // The shot's guidance video (a render from Blender, attached from the Blender page or the board): Film it
+  // sends it as <Video 1> and H3 follows its camera move and blocking. null clears it (back to sketch/prompt).
+  setShotGuidance(id, shotId, file = null) {
+    return this.patch(id, (q) => {
+      const { sh } = this.find(q, shotId)
+      if (file && !fs.existsSync(file)) throw new Error('That video isn’t there.')
+      if (file) sh.guidance = file
+      else delete sh.guidance
     })
   }
 
@@ -1793,21 +1916,25 @@ export class Productions {
     // with a picture of the place too, reference to video keeps the room the same however the camera moves
     const loc = p.locations.find((l) => l.name.toLowerCase() === (sc.location || '').toLowerCase())
     const room = sketch && useRoom ? placePicture(loc, sh) : null
+    // a guidance video (the shot rendered in Blender, attached from the Blender page) takes the previs slot:
+    // H3 follows its camera move and blocking instead of a grey previs built from the staging board
+    const guide = sh.guidance && fs.existsSync(sh.guidance) ? sh.guidance : null
     // a staged shot whose camera arcs films from its previs: H3 follows a previs's arc and barely arcs from words
     // (other moves and walks do as well from the staging words, and faster)
-    const moving = usePrevis && needsPrevis(sh.stage)
+    const moving = usePrevis && !guide && needsPrevis(sh.stage)
     const clip = moving && this.previs() ? await this.previs().make({ stage: sh.stage, seconds, aspect: p.aspect, name: `${p.name} ${sc.shots.indexOf(sh) + 1}` }).catch(() => null) : null
+    const video = guide || clip?.file || null
     // the shot's character comes from its LoRA; anyone else in the cast on screen comes from their face picture, and
     // a made-up person's drawn face always comes along (References mode), or H3 makes up a new face each shot
     const faces = this.onScreen(p, sh).filter((x) => x.ch.id !== sh.character)
-    const reference = room || clip || faces.some((x) => x.made)
+    const reference = room || video || faces.some((x) => x.made)
     const others = reference ? faces : []
     const input = {
       projectId,
       mode: reference ? 'reference' : sketch ? 'frames' : 'text',
-      prompt: reference ? withRoom(said, { place: loc?.name, description: loc?.description, people: others.map((x) => x.ch.name.split(/\s+/)[0]), outfits: Object.fromEntries(others.map((x) => [first(x.ch.name), this.outfitOf(p, x.ch.name)])), sketch: !!sketch, room: !!room, previs: clip ? sh.stage : null, outside: isOutside(sc) }) : sketch ? asFirstFrame(said) : said,
+      prompt: reference ? withRoom(said, { place: loc?.name, description: loc?.description, people: others.map((x) => x.ch.name.split(/\s+/)[0]), outfits: Object.fromEntries(others.map((x) => [first(x.ch.name), this.outfitOf(p, x.ch.name)])), sketch: !!sketch, room: !!room, previs: clip ? sh.stage : null, guide: !!guide, outside: isOutside(sc) }) : sketch ? asFirstFrame(said) : said,
       media: reference
-        ? [...(sketch ? [{ kind: 'picture', file: sketch }] : []), ...(room ? [{ kind: 'picture', file: room }] : []), ...others.map((x) => ({ kind: 'picture', file: x.face })), ...(clip ? [{ kind: 'video', file: clip.file, hasAudio: false }] : [])]
+        ? [...(sketch ? [{ kind: 'picture', file: sketch }] : []), ...(room ? [{ kind: 'picture', file: room }] : []), ...others.map((x) => ({ kind: 'picture', file: x.face })), ...(video ? [{ kind: 'video', file: video, hasAudio: false }] : [])]
         : sketch
           ? [{ kind: 'picture', file: sketch }]
           : [],
@@ -1822,7 +1949,7 @@ export class Productions {
       seed: seed ?? shotSeed(sh),
       ...this.contractFor(sh)
     }
-    return { input, filmed: { filmedFrom: sketch ? 'sketch' : 'prompt', previs: clip?.file || null } }
+    return { input, filmed: { filmedFrom: sketch ? 'sketch' : 'prompt', previs: clip?.file || null, guidance: guide } }
   }
   // A continuous shot carries straight on from the previous shot's take (its finished take, else the picked or first
   // preview) as one unbroken take: Continue mode from that take's last 4 seconds. Its takes open with a replay of
@@ -1970,7 +2097,7 @@ export class Productions {
         }
     const run = this.filming.get(id)
     const stateOf = (sh) => (run?.speaking === sh.id ? { status: 'speaking' } : run?.waiting.has(sh.id) && !sh.projectId ? { status: 'queued' } : this.shotState(sh))
-    const scenes = p.scenes.map((sc) => ({ ...sc, shots: sc.shots.map((sh) => ({ ...sh, state: stateOf(sh) })) }))
+    const scenes = p.scenes.map((sc) => ({ ...sc, breakdown: sc.breakdown ? { ...sc.breakdown, stale: breakdownStale(sc) } : sc.breakdown, shots: sc.shots.map((sh) => ({ ...sh, state: stateOf(sh) })) }))
     const all = scenes.flatMap((s) => s.shots)
     const count = (st) => all.filter((s) => s.state.status === st).length
     return {

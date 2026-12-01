@@ -329,9 +329,12 @@ These ideas come from keys and Sam Wasserman's Imagination Studio (Apache-2.0); 
 
 - **Dashboard.** IV Studio opens on one-click starts for everything it makes, your latest renders and
   your cast. Every page has its own banner art and its own **How it works** tour.
-- **Projects.** A short film as a six-step wizard for anyone: an idea, a script (written for you or your
-  own), the cast and places, a storyboard of drawn sketches you can play as an animatic, filming every
-  panel, and the finished film. Faces and rooms stay the same from shot to shot.
+- **Projects.** A film as a six-step wizard for anyone — a short, or a feature in acts: an idea, a script (written
+  for you or your own), the cast and places, a storyboard of drawn sketches you can play as an animatic,
+  filming every panel, and the finished film. The Dashboard divides the movie into **acts** and manages
+  every scene in one place, with the day-out-of-days report beside them. The list's **table view** is the
+  slate: a hundred films as rows — progress, schedule, selection and bulk actions. Faces and rooms stay the
+  same from shot to shot.
 - **Shots.** Write a shot (or type the idea in plain words and let **Write it for me** write the H3
   prompt; it looks at your reference pictures and videos first), hunt one to three quick previews, pick
   one and finish it at 1 to 2 MP with DLSS, an RTX 2× upscale and frame generation, or with SeedVR2. Four
@@ -379,6 +382,15 @@ These ideas come from keys and Sam Wasserman's Imagination Studio (Apache-2.0); 
 - **Incognito.** A private space whose work never shows in the normal app.
 - **Agents.** A local MCP server with 214 tools and a start menu gives Claude Code or any MCP client nearly
   everything a person can do in the window.
+- **Blender.** The Blender page round-trips a whole film: export every scene, shot, prompt, staging board,
+  camera and sketch as a bundle — picked scenes only if you like, as one timeline or **one .blend per
+  scene** — and Blender builds a working file from it: shot cameras on the timeline,
+  sketches as reference empties, every prompt a text block, the script beside them. Design your set around
+  them, render in Blender, and **attach the clips back as guidance videos**: Film it sends each as
+  `<Video 1>` and H3 follows your camera move and blocking shot by shot. A [Blender add-on](blender/README.md)
+  puts the studio inside Blender: hunt shots, finish takes,
+  export a film as scene-by-scene `.blend` files with their takes, cameras, cast and prompts, re-stage shots in
+  3D and send them back as hunts — same projects, same queue, same library as the app.
 - **Updates.** IV Studio updates itself: one click installs a new version and reopens.
 
 <table>
@@ -717,6 +729,12 @@ writer under **Settings → Prompt writer**:
   (downloaded from MiniMax on first use, not shipped) and the full directing method.
 - **MiniMax Context IR:** MiniMax's own prompt rewriter through ComfyUI, paid through your Comfy.org
   account (about $0.02 to $0.11 a prompt). Your API key is stored encrypted on your PC.
+
+## Story Builder and storyboard handoff
+
+**Story Builder** brings scene, shot and beat editing into one workspace. Edit the story and camera direction, split, duplicate, reorder and remove timed beats, review an AI shot plan before applying it, and keep revision checks on every edit. Once the story is ready, choose any ready image model and generate a low-cost reference image for each beat. Images keep their model, prompt, approval and stale state; changing one beat only marks that beat's image for regeneration.
+
+After approving images, **Use image & generate video** makes the selected beat image the shot's first frame and opens its normal Create request. **Export to Blender** writes the film bundle with `storyboard.json` and the approved images. Blender builds an **IVS Storyboard Reference** VSE scene with one image strip per beat at its exact frame range, markers, prompts and animator notes. The reference scene is separate from the 3D render, so storyboard cards cannot leak into the animator's output.
 
 ## Projects: a short film in six steps
 

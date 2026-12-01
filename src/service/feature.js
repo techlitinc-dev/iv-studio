@@ -75,7 +75,7 @@ export class Features {
       .readdirSync(this.dir)
       .filter((f) => f.endsWith('.json'))
       .map((f) => readJson(path.join(this.dir, f), null))
-      .filter(Boolean)
+      .filter((f) => f && !f.migratedTo) // a migrated feature lives on as a project with acts
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .map((f) => ({ id: f.id, name: f.name, logline: f.logline, aspect: f.aspect, targetMinutes: f.targetMinutes, acts: f.acts.length, sequences: f.sequences.length, updatedAt: f.updatedAt }))
   }
@@ -466,4 +466,67 @@ export class Features {
     this.write({ ...f, editId: e.id })
     return { editId: e.id, placed, missing, seconds: +at.toFixed(2) }
   }
+}
+
+// One-time move to the acts-in-a-project model (production.md: a movie is acts → scenes → shots, managed
+// from the project's dashboard). Every feature becomes ONE production: its acts kept, each sequence's
+// scenes appended under its act, cast/locations/props unioned by name, the treatment kept as the project's
+// story. The sequences stay on disk, marked archivedInto (hidden from the Projects list, everything they
+// rendered still linked); the feature file stays too, marked migratedTo. Idempotent: migrated files skip.
+export function migrateFeatures({ dataDir, productions, onLog = () => {} }) {
+  const dir = path.join(dataDir, 'features')
+  if (!fs.existsSync(dir)) return { migrated: 0 }
+  const nameKey = (n) => String(n || '').trim().toLowerCase()
+  let migrated = 0
+  for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) {
+    const f = readJson(path.join(dir, file), null)
+    if (!f || f.migratedTo) continue
+    const acts = (f.acts?.length ? f.acts : actPlan(f.targetMinutes || 120)).map((a) => ({ id: a.id || id6(), title: a.title || 'Act', minutes: a.minutes || 10 }))
+    const firstAct = acts[0].id
+    const actIndex = (actId) => {
+      const i = acts.findIndex((a) => a.id === actId)
+      return i === -1 ? 0 : i
+    }
+    const seqs = [...(f.sequences || [])].sort((a, b) => actIndex(a.actId) - actIndex(b.actId) || (a.order || 0) - (b.order || 0))
+    const scenes = []
+    const cast = new Map()
+    const locations = new Map()
+    const props = new Map()
+    const merged = []
+    for (const seq of seqs) {
+      let p = null
+      try {
+        p = productions.get(seq.id)
+      } catch {
+        continue
+      }
+      const actId = acts.some((a) => a.id === seq.actId) ? seq.actId : firstAct
+      for (const sc of p.scenes || []) scenes.push({ ...sc, actId })
+      for (const c of p.cast || []) if (!cast.has(nameKey(c.as))) cast.set(nameKey(c.as), c)
+      for (const l of p.locations || []) if (!locations.has(nameKey(l.name))) locations.set(nameKey(l.name), l)
+      for (const pr of p.props || []) if (!props.has(nameKey(pr.name))) props.set(nameKey(pr.name), pr)
+      merged.push(p)
+    }
+    const prod = productions.create({ name: f.name, logline: f.logline || '', aspect: f.aspect || '16:9', targetSeconds: Math.round((f.targetMinutes || 120) * 60), story: f.story || '' })
+    productions.patch(prod.id, (q) => {
+      q.acts = acts
+      q.scenes = scenes
+      q.cast = [...cast.values()]
+      q.locations = [...locations.values()]
+      q.props = [...props.values()]
+      q.kind = 'feature'
+      q.step = scenes.length ? 'board' : 'idea'
+      if (f.startDate) q.startDate = f.startDate
+      if (f.deadline) q.deadline = f.deadline
+    })
+    for (const p of merged) {
+      p.archivedInto = prod.id
+      productions.write(p, { touch: false })
+    }
+    f.migratedTo = prod.id
+    fs.writeFileSync(path.join(dir, file), JSON.stringify(f, null, 2))
+    migrated++
+    onLog(`Feature "${f.name}" is now the project "${prod.name}": ${acts.length} acts, ${scenes.length} scenes.`)
+  }
+  return { migrated }
 }

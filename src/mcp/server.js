@@ -24,6 +24,8 @@ import { SoftMouth } from '../service/softmouth'
 import { makeDailies } from '../service/dailies'
 import { Reviewer } from '../service/review'
 import { Previs } from '../service/previs'
+import { Blender } from '../service/blender'
+import { Storyboards } from '../service/storyboard'
 import { setOllamaSource, unloadOllama } from '../service/prompter'
 import { parseHeaders, setLlmSource } from '../service/llm'
 import { LOOK_FIELDS, PROMPT_TOOLS, askWriter, loadSlate, lookbook, promptVariants, rewritePrompt, setupSnippets, withSetups } from '../service/filmcraft'
@@ -34,7 +36,7 @@ import { menuMessage, START_MENU } from '../service/startmenu'
 import { Edits, editLength, FORMATS, LOUDNESS } from '../service/edits'
 import { EditGen, GEN_KINDS } from '../service/editgen'
 import { Productions } from '../service/productions'
-import { Features } from '../service/feature'
+import { actPlan } from '../service/feature'
 import { Reels } from '../service/reel'
 import { MusicVideos, MV_ASPECTS, MV_CAST, MV_REF_KINDS, MV_REFS, MV_SCENE_REFS } from '../service/musicvideo'
 import { Keyframes, KF_ASPECTS, KF_JOINS, KF_SOUNDS } from '../service/keyframes'
@@ -374,61 +376,80 @@ tool('list_characters', 'Characters (bibles): name, who they are, their H3 LoRA 
 })
 tool('list_projects', 'Projects in the Techlit Studio library, newest first.', {}, () => studio.listProjects())
 
-// ---------- Feature films: a long film in acts, made from Projects as sequences (the app's Features page) ----------
-tool('list_features', 'Feature films: long films built from acts and sequences, newest first.', {}, () => featureFilms.list())
+// ---------- Feature films: a film is ONE project with acts → scenes → shots (production.md). The feature
+// tool names stay for agents; they drive the project's own acts now. ----------
+tool('list_features', 'Feature films: projects with acts (a long film is one project: acts → scenes → shots), newest first.', {}, () => films.list())
 tool(
   'create_feature',
-  'Start a feature film: a long film (up to 8 hours) in three acts, told by sequences (ordinary Projects) that share its story. Then add sequences with attach_sequence and generate everything with generate_feature. The trailer is a Sizzle promo (the sizzle tools) and songs are Music songs (the music tools), linked on the feature.',
+  'Start a feature film: ONE project whose scenes are grouped into acts (up to 8 hours). The classic three acts are seeded from targetMinutes; re-shape them on the project’s dashboard. Then write the story on the project and break every scene into shots with break_down_film. The trailer is a Sizzle promo (the sizzle tools) and songs are Music songs (the music tools).',
   {
     name: z.string().optional().describe('The film’s title'),
     logline: z.string().optional().describe('One line: who wants what, and what stands in the way'),
     targetMinutes: z.number().min(2).max(480).optional().describe('How long the finished film runs (default 120; more than 3 hours is fine)'),
     aspect: z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '3:2']).optional(),
-    story: z.string().optional().describe('The treatment: what happens in the film, act by act. Every sequence’s script is written from its own logline plus this story.')
+    story: z.string().optional().describe('The treatment: what happens in the film, act by act. Every scene’s shots are written from it.')
   },
-  (opts) => ok(featureFilms.create(opts))
+  (opts) => {
+    const minutes = opts.targetMinutes ?? 120
+    const p = films.create({ name: opts.name, logline: opts.logline, aspect: opts.aspect, targetSeconds: Math.round(minutes * 60), story: opts.story })
+    films.setActs(p.id, actPlan(minutes))
+    return ok(films.get(p.id))
+  }
 )
 tool(
   'get_feature',
-  'A feature film with its acts, sequences, trailer and songs, plus progress: shots planned, filmed and finished, and finished footage per act.',
+  'A feature film (a project with acts): its acts, scenes and every shot with where each stands, plus totals.',
   { featureId: z.string().describe('From list_features') },
-  ({ featureId }) => ok({ ...featureFilms.get(featureId), stats: featureFilms.stats(featureId) })
+  ({ featureId }) => films.view(featureId)
 )
 tool(
   'attach_sequence',
-  'Add a Project as a sequence of a feature film’s act, in order. The sequence is an ordinary Project: it keeps the script, storyboard, shots and rough-cut pipeline, and its cut joins the master assembly. Make the Project first with the projects tools (or pass an existing one).',
-  {
-    featureId: z.string(),
-    productionId: z.string().describe('The Project (list_projects)'),
-    actId: z.string().describe('One of the feature’s act ids (get_feature)'),
-    title: z.string().optional().describe('Its name in the feature (default: the Project’s name)'),
-    logline: z.string().optional().describe('What happens in this sequence; its script is written from this plus the feature’s story')
-  },
-  ({ featureId, productionId, actId, title, logline }) => ok(featureFilms.attach(featureId, productionId, { actId, title, logline }))
+  'Retired: a feature is now one project with acts, so there are no separate sequence files to attach. Add scenes to the project (edit_film_scene) and assign them to acts on the project’s dashboard.',
+  {},
+  () => {
+    throw new Error('attach_sequence is retired: a feature is one project with acts now. Add scenes to the project (edit_film_scene) and group them into acts on the project’s dashboard.')
+  }
 )
 tool(
   'generate_feature',
-  'Write everything for a feature film automatically, in running order: every sequence without a script gets one written from its logline and the feature’s story, then every scene is broken into shots and each shot gets its H3 prompt. Resumable: sequences that already have a script and shots are skipped (pass redo to force). Rendering is separate: film each sequence’s shots like any Project’s, on RunPod or locally.',
-  { featureId: z.string(), redo: z.boolean().optional(), sequence: z.string().optional().describe('One sequence id (get_feature): write only this sequence, for reviewing one at a time') },
-  ({ featureId, redo, sequence }) => ok(featureFilms.auto(featureId, { redo, sequence }))
+  'Write every scene’s shots for a feature, in running order: each scene becomes 3-10 s shots, each with its H3 prompt (break_down_film on the whole project), then sketches. Rendering is separate: film the shots like any project’s, on RunPod or locally.',
+  { featureId: z.string(), redo: z.boolean().optional(), sceneIds: z.array(z.string()).optional().describe('Only these scenes') },
+  ({ featureId, redo, sceneIds }) => ok(films.breakDown(featureId, { redo: !!redo, sceneIds: sceneIds || null, sketch: true }))
 )
 tool(
   'plan_feature',
-  'The AI plans a whole feature film from its story: the act structure, the sequences each act needs (created as Projects, in order), and the cast (names, roles, looks — written into every sequence so all scripts use the same people). Nothing is filmed; use generate_feature next to write every script and shot. Only for a feature with no sequences yet (pass redo to re-plan).',
-  { featureId: z.string(), redo: z.boolean().optional() },
-  ({ featureId, redo }) => ok(featureFilms.planAll(featureId, { redo }))
+  'Retired: the AI no longer plans separate sequence files. Write the story on the project (update_film story), shape its acts on the dashboard, then generate_feature writes every scene’s shots.',
+  {},
+  () => {
+    throw new Error('plan_feature is retired: a feature is one project with acts now. Write the story on the project (update_film), shape its acts, then generate_feature writes every scene’s shots.')
+  }
 )
 tool(
   'explore_feature',
-  'The whole story of a feature film as one tree (the story explorer): feature → acts → sequences → scenes → shots, each shot with its status (written, filmed, finished) and the project id its renders live under. Use it to see the entire film at a glance, find what is written or filmed, and plan what to render next.',
+  'The whole film as one tree: acts → scenes → shots, each shot with its status (draft, ready, rendering, pick, finished…) and the project id its renders live under. Use it to see the entire film at a glance and plan what to render next.',
   { featureId: z.string() },
-  ({ featureId }) => ok(featureFilms.explore(featureId))
+  async ({ featureId }) => {
+    const v = await films.view(featureId)
+    return ok({
+      id: v.id,
+      name: v.name,
+      logline: v.logline,
+      targetMinutes: Math.round((v.targetSeconds || 0) / 60),
+      totals: v.totals,
+      acts: (v.acts || []).map((a) => ({
+        ...a,
+        scenes: v.scenes
+          .filter((sc) => sc.actId === a.id)
+          .map((sc) => ({ id: sc.id, heading: sc.heading, location: sc.location, time: sc.time, shots: sc.shots.map((sh) => ({ id: sh.id, action: sh.action, seconds: sh.seconds, status: sh.state?.status, projectId: sh.projectId || null })) }))
+      }))
+    })
+  }
 )
 tool(
   'feature_master_cut',
-  'Assemble a feature film: one master edit with every sequence’s cut on the first video track, in running order. Rebuilds the assembly each call; sequences without a cut are skipped and reported.',
+  'Assemble the film: one edit with every shot’s finished take (or picked preview) on the first video track, in story order across the acts. Rebuilds the assembly each call; unfilmed shots are reported missing.',
   { featureId: z.string() },
-  ({ featureId }) => ok(featureFilms.masterCut(featureId))
+  ({ featureId }) => films.roughCut(featureId)
 )
 tool('plan_render', 'Validate a request and resolve size, frames, duration, seeds and the finished size, without rendering.', { ...request, finish: z.object(finish).partial().optional() }, ({ finish: f, ...r }) => {
   const req = applySaved(r, readSettings(BASE))
@@ -804,8 +825,15 @@ tool('grab_frame', 'A picture of one moment, to check an edit or a render by eye
 // ---------- Projects: a short film from script to rough cut (the app's Projects page; "films" here, because
 // list_projects already means shots) ----------
 const films = new Productions({ dataDir: DATA, studio: () => studio, voices: () => voices, images: () => images, previs: () => previs, catalog: () => catalog, edits, localCopy: (f) => studio.localCopy(f, VIDEOS()), model: () => readSettings(BASE).ollamaModel || undefined, writer: () => writerOf(readSettings(BASE)) })
-// Feature films (feature.js): acts and sequences over the productions above, with a trailer (a Sizzle) and songs (Music)
-const featureFilms = new Features({ dataDir: DATA, productions: () => films, edits: () => edits, writer: () => writerOf(readSettings(BASE)) })
+// The Blender round trip (blender.js): the add-on's "Export to IV Studio" button calls attach_guidance;
+// export_blender_bundle writes the bundle from inside Blender (same folder the app's Blender page makes)
+const blenderSvc = new Blender({ dataDir: DATA, resourcesDir: resourcesDir(), films: () => films, characters: () => studio.characters(), getExe: () => readSettings(BASE).blenderPath || null, saveExe: (p) => writeSettings({ blenderPath: p }, BASE), version: JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version })
+tool('export_blender_bundle', 'Export a film as a Blender bundle (the same folder the app\'s Blender page makes): film.json with every scene, shot, prompt, staging board and camera, the shot list, the media (sketches, faces, places, voice lines, takes on request) and the previz_build.py script that builds the working scene in Blender — shot cameras on the timeline, sketches as reference empties, prompts and the script as text blocks. Returns the folder.', { filmId: z.string(), takes: z.boolean().default(false).describe('Also copy the shots’ rendered takes (can be large)') }, ({ filmId, takes }) => blenderSvc.exportFilm(filmId, { takes }))
+tool('attach_guidance', 'Attach renders made in Blender to their film shots as guidance videos (the add-on’s "Export to IV Studio" button): every mp4 in the bundle’s out folder becomes its shot’s guidance video — Film it then sends it as <Video 1> and H3 follows its camera move and blocking. Clips match by the manifest’s shot id, else the shot_<scene>_<shot>.mp4 filename. Returns what attached and what matched no shot.', { filmId: z.string(), bundleDir: z.string().describe('The bundle folder (from export_blender_bundle or the app’s Blender page)') }, ({ filmId, bundleDir }) => blenderSvc.attachGuidance(filmId, bundleDir))
+const storyboards = new Storyboards({ films: () => films, images: () => images })
+tool('get_storyboard', 'Read a film’s per-beat storyboard: every image’s timing, status, model, prompt, approval and stale state.', { filmId: z.string() }, ({ filmId }) => storyboards.get(filmId))
+tool('generate_storyboard', 'Generate missing or stale per-beat storyboard reference images with a chosen image model from list_image_models. Starts a background batch and returns the storyboard; follow with get_storyboard. Existing approved images are not regenerated unless beatIds explicitly selects them. Paid models need the person’s approval first.', { filmId: z.string(), model: z.string().describe('An image model/checkpoint from list_image_models'), beatIds: z.array(z.string()).optional(), megapixels: z.number().min(0.25).max(4).default(1) }, ({ filmId, ...opts }) => storyboards.generate(filmId, opts))
+tool('approve_storyboard', 'Approve a generated per-beat image, or approve the current storyboard revision for direct video or Blender export. Stale images must be regenerated first.', { filmId: z.string(), beatId: z.string().optional(), final: z.boolean().default(false) }, ({ filmId, ...opts }) => storyboards.approve(filmId, opts))
 const stageSchema = z
   .object({
     people: z.array(z.object({ name: z.string(), x: z.number(), y: z.number(), facing: z.number().describe('degrees on the floor: 0 into the room (away from a camera at the front), 90 to the room\'s right, 180 toward the front'), to: z.object({ x: z.number(), y: z.number() }).nullable().optional().describe('where they walk to'), lookAt: z.string().nullable().optional() })).max(4),

@@ -17,8 +17,10 @@ import { FirstRenders, useFirstRenders } from './Speed'
 import { BoardTools, BulkBar, LinesTable, SceneProg, ShotTable, useFilmBoard } from './FilmBoard'
 import FilmDash from './FilmDash'
 import FilmPlan from './FilmPlan'
+import FilmBreakdown from './FilmBreakdown'
+import FilmActs from './FilmActs'
 import { downloadScriptInstructions } from '../scriptInstructions'
-import { FILM_STATE, clock, estimate, first, nice, plural, ratio, src } from './filmkit'
+import { FILM_STATE, STATUS_COLOR, clock, estimate, first, nice, plural, ratio, src } from './filmkit'
 
 // Projects: a short film made step by step (src/service/productions.js). The list of films, and one film as a
 // six-step wizard: Idea, Story, Cast and places, Storyboard, Film it, Watch. The storyboard is the heart of it:
@@ -111,6 +113,23 @@ export function ProjectsList({ notify, openProject, openStoryMap }) {
   const [period, setPeriod] = useState('any')
   const [shape, setShape] = useState('all')
   const [sort, setSort] = useState('new')
+  // the slate: a table of every film for running many at once, with selection and bulk actions
+  const [view, setView] = useState(() => {
+    try {
+      return localStorage.getItem('iv.filmsView') === 'table' ? 'table' : 'cards'
+    } catch {
+      return 'cards'
+    }
+  })
+  const pickView = (v) => {
+    setView(v)
+    try {
+      localStorage.setItem('iv.filmsView', v)
+    } catch {}
+  }
+  const [sel, setSel] = useState(() => new Set())
+  const [progress, setProgress] = useState({})
+  const [colSort, setColSort] = useState({ key: 'updated', dir: -1 })
   const load = () => P().list().then(setItems, (err) => (notify(err.message), setItems([])))
   useEffect(() => {
     load()
@@ -147,17 +166,78 @@ export function ProjectsList({ notify, openProject, openStoryMap }) {
   if (sort === 'name') shown = [...shown].sort((x, y) => x.name.localeCompare(y.name))
   if (sort === 'shots') shown = [...shown].sort((x, y) => (y.shots || 0) - (x.shots || 0))
   const groups = sort === 'new' || sort === 'old' ? groupBy(shown, (p) => dayGroup(p.updatedAt, now)) : [[sort === 'name' ? 'A to Z' : 'Most shots first', shown]]
-  const [limit, more] = useMore(shown.length, 24, `${q}|${stage}|${period}|${shape}|${sort}`)
+  const [limit, more] = useMore(shown.length, 24, `${q}|${stage}|${period}|${shape}|${sort}|${view}`)
   const shapes = [...new Set(all.map((p) => p.aspect).filter(Boolean))]
+
+  // the table: header sorts, progress for the visible rows, the rollup and the bulk actions
+  const visible = shown.slice(0, limit)
+  const visKey = visible.map((p) => p.id).join(',')
+  useEffect(() => {
+    if (view !== 'table' || !visKey) return
+    let off = false
+    P().slateProgress(visKey.split(','))
+      .then((r) => !off && setProgress((cur) => ({ ...cur, ...r })))
+      .catch(() => {})
+    return () => {
+      off = true
+    }
+  }, [view, visKey])
+  const pctOf = (p) => {
+    const c = progress[p.id]
+    return c?.shots ? c.finished / c.shots : null
+  }
+  const tableRows = [...visible].sort((a, b) => {
+    const { key, dir } = colSort
+    const val = (p) => (key === 'name' ? p.name.toLowerCase() : key === 'shots' ? p.shots || 0 : key === 'acts' ? p.acts || 0 : key === 'progress' ? (pctOf(p) ?? -1) : String(p.updatedAt || ''))
+    const x = val(a)
+    const y = val(b)
+    return (x < y ? -1 : x > y ? 1 : 0) * dir
+  })
+  const sortBy = (key) => setColSort((cur) => ({ key, dir: cur.key === key ? -cur.dir : key === 'name' ? 1 : -1 }))
+  const toggleSel = (id) =>
+    setSel((cur) => {
+      const next = new Set(cur)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  const toggleAll = () => setSel((cur) => (cur.size === tableRows.length ? new Set() : new Set(tableRows.map((p) => p.id))))
+  const rollup = shown.reduce(
+    (t, p) => {
+      t.shots += p.shots || 0
+      t.seconds += p.seconds || 0
+      t.prompted += p.prompted || 0
+      t.planned += p.planned || 0
+      if (p.firstDay && (!t.firstDay || p.firstDay < t.firstDay)) t.firstDay = p.firstDay
+      if (p.lastDay && (!t.lastDay || p.lastDay > t.lastDay)) t.lastDay = p.lastDay
+      return t
+    },
+    { shots: 0, seconds: 0, prompted: 0, planned: 0, firstDay: null, lastDay: null }
+  )
+  async function exportSelected() {
+    try {
+      const r = await P().exportShotLists([...sel])
+      notify(`${r.written} shot list${r.written === 1 ? '' : 's'} written to ${r.dir}.`, 'info')
+      window.ivstudio.files.reveal({ path: r.dir }).catch(() => {})
+    } catch (err) {
+      notify(err.message)
+    }
+  }
+  async function deleteSelected() {
+    if (!(await ask({ title: `Delete ${sel.size} film${sel.size === 1 ? '' : 's'}?`, message: 'The projects go. Their shots stay in Shots and the Library, and their edits stay in Edit.', confirm: `Delete ${sel.size}`, danger: true }))) return
+    for (const id of sel) await P().delete(id).catch((err) => notify(err.message))
+    setSel(new Set())
+    load()
+  }
 
   return (
     <div className="projects shelf-page">
-      <Stage effect="spotlight" art="projects" title="Projects" kicker="A short film, step by step">
+      <Stage effect="spotlight" art="projects" title="Projects" kicker="Every film, one slate">
         <QuickBar search label="Search films" placeholder="Search your films" value={q} onChange={setQ} results=".shelf-tools" found={shown.length} noun="film" alt={{ label: '+ New film', onClick: create, disabled: busy }} />
       </Stage>
       <p className="lede">
-        Turn an idea into a short film.
-        <span className="lede-small dim">Say what it's about, get a script, cast your characters, see it as a storyboard, then film it shot by shot and watch it come together.</span>
+        Turn an idea into a film — a short, or a feature in acts.
+        <span className="lede-small dim">Say what it's about, get a script, cast your characters, see it as a storyboard, then film it shot by shot and watch it come together. The table runs a whole slate at once.</span>
         {agent && (
           <button className="btn btn-small proj-ask" onClick={() => askAgent({ text: 'Let’s make a short film together, one step at a time. It’s about ' })} title={`${agent} walks it through script, cast, storyboard, shots and rough cut, and stops for your OK at each step`}>
             Make one with {agent}
@@ -173,16 +253,26 @@ export function ProjectsList({ notify, openProject, openStoryMap }) {
               </button>
             ))}
           </div>
-          <label className="shelf-sort mono">
-            Sort
-            <select value={sort} onChange={(e) => setSort(e.target.value)}>
-              {SORT_FILMS.map(([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {view === 'cards' && (
+            <label className="shelf-sort mono">
+              Sort
+              <select value={sort} onChange={(e) => setSort(e.target.value)}>
+                {SORT_FILMS.map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="segmented slate-view" role="tablist" aria-label="View">
+            <button role="tab" aria-selected={view === 'cards'} className={view === 'cards' ? 'on' : ''} onClick={() => pickView('cards')}>
+              Cards
+            </button>
+            <button role="tab" aria-selected={view === 'table'} className={view === 'table' ? 'on' : ''} onClick={() => pickView('table')} title="Every film as a row: progress, schedule, selection and bulk actions">
+              Table
+            </button>
+          </div>
         </div>
         {all.length > 0 && (
           <FilterPanel id="projects" total={all.length} shown={shown.length} onClear={() => (setPeriod('any'), setShape('all'))} active={[period !== 'any' && WHEN.find(([w]) => w === period)[1], shape !== 'all' && shape].filter(Boolean)}>
@@ -201,43 +291,140 @@ export function ProjectsList({ notify, openProject, openStoryMap }) {
         </div>
       )}
       {items?.length > 0 && shown.length === 0 && <p className="dim">No films match.</p>}
-      <Groups
-        groups={groups}
-        limit={limit}
-        render={(p) => (
-          <div key={p.id} className="proj-card" role="button" tabIndex={0} onClick={() => openProject(p.id)} onKeyDown={(e) => e.key === 'Enter' && openProject(p.id)}>
-            <div className="proj-card-cover">{p.cover ? <img src={fileUrl(p.cover)} alt="" loading="lazy" /> : <span className="mono small dim">{p.aspect}</span>}</div>
-            <span className="proj-card-name">{p.name}</span>
-            {p.logline && <span className="small dim proj-card-logline">{p.logline}</span>}
-            <span className="proj-card-foot mono small">
-              <span className="proj-step-pill">
-                {STEPS.findIndex(([id]) => id === p.step) + 1} · {label[p.step] || 'Idea'}
+
+      {view === 'table' && shown.length > 0 && (
+        <>
+          <p className="mono small dim slate-rollup">
+            {plural(shown.length, 'film')} · {plural(rollup.shots, 'shot')} · {clock(rollup.seconds)} planned · {rollup.prompted} prompted · {rollup.planned} scheduled
+            {rollup.firstDay ? ` · ${rollup.firstDay} → ${rollup.lastDay}` : ''}
+          </p>
+          {sel.size > 0 && (
+            <div className="slate-bulk">
+              <span className="mono small">{sel.size} selected</span>
+              <button className="btn btn-small" onClick={exportSelected} title="Every selected film's shot list (Markdown, with prompts) into one folder">
+                Export shot lists
+              </button>
+              <button className="btn btn-small" onClick={deleteSelected}>
+                Delete
+              </button>
+              <button className="link-btn mono small" onClick={() => setSel(new Set())}>
+                Clear
+              </button>
+            </div>
+          )}
+          <table className="mdash-table slate-table">
+            <thead>
+              <tr className="mono small dim">
+                <th>
+                  <input type="checkbox" checked={tableRows.length > 0 && sel.size === tableRows.length} onChange={toggleAll} aria-label="Select every film shown" />
+                </th>
+                <th className="slate-sort" onClick={() => sortBy('name')}>
+                  Film {colSort.key === 'name' && (colSort.dir > 0 ? '▲' : '▼')}
+                </th>
+                <th className="slate-sort" onClick={() => sortBy('acts')}>
+                  Acts {colSort.key === 'acts' && (colSort.dir > 0 ? '▲' : '▼')}
+                </th>
+                <th className="slate-sort" onClick={() => sortBy('shots')}>
+                  Shots {colSort.key === 'shots' && (colSort.dir > 0 ? '▲' : '▼')}
+                </th>
+                <th className="slate-sort" onClick={() => sortBy('progress')} title="Finished shots, then takes to pick, filming, failed">
+                  Progress {colSort.key === 'progress' && (colSort.dir > 0 ? '▲' : '▼')}
+                </th>
+                <th>Step</th>
+                <th>Scheduled</th>
+                <th className="slate-sort" onClick={() => sortBy('updated')}>
+                  Updated {colSort.key === 'updated' && (colSort.dir > 0 ? '▲' : '▼')}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {tableRows.map((p) => {
+                const c = progress[p.id]
+                const pct = pctOf(p)
+                return (
+                  <tr key={p.id} className={`slate-row ${sel.has(p.id) ? 'on' : ''}`} onClick={() => openProject(p.id)}>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" checked={sel.has(p.id)} onChange={() => toggleSel(p.id)} aria-label={`Select ${p.name}`} />
+                    </td>
+                    <td>
+                      <span className="slate-name">
+                        {p.cover && <img src={fileUrl(p.cover)} alt="" loading="lazy" />}
+                        <span>
+                          {p.name}
+                          {p.logline && <span className="dim small slate-logline"> {p.logline}</span>}
+                        </span>
+                      </span>
+                    </td>
+                    <td>{p.acts || 1}</td>
+                    <td>{p.scenes}</td>
+                    <td>{p.shots}</td>
+                    <td>
+                      {c ? (
+                        <span className="slate-prog" title={`${c.finished} finished · ${c.pick} to pick · ${c.filming} filming · ${c.error} failed · ${c.ready + c.draft} to film`}>
+                          <span className="slate-prog-bar">
+                            <span style={{ width: `${c.shots ? (c.finished / c.shots) * 100 : 0}%`, background: STATUS_COLOR.finished }} />
+                            <span style={{ width: `${c.shots ? (c.pick / c.shots) * 100 : 0}%`, background: STATUS_COLOR.pick }} />
+                            <span style={{ width: `${c.shots ? (c.filming / c.shots) * 100 : 0}%`, background: STATUS_COLOR.rendering }} />
+                            <span style={{ width: `${c.shots ? (c.error / c.shots) * 100 : 0}%`, background: STATUS_COLOR.error }} />
+                          </span>
+                          <span className="mono small dim">{Math.round((pct || 0) * 100)}%</span>
+                        </span>
+                      ) : (
+                        <span className="mono small dim">…</span>
+                      )}
+                    </td>
+                    <td>
+                      <span className="proj-step-pill">{label[p.step] || 'Idea'}</span>
+                    </td>
+                    <td className="dim small">{p.firstDay ? `${p.firstDay.slice(5)} → ${p.lastDay.slice(5)}` : '—'}</td>
+                    <td className="dim small">{dayGroup(p.updatedAt, now)}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </>
+      )}
+
+      {view === 'cards' && (
+        <Groups
+          groups={groups}
+          limit={limit}
+          render={(p) => (
+            <div key={p.id} className="proj-card" role="button" tabIndex={0} onClick={() => openProject(p.id)} onKeyDown={(e) => e.key === 'Enter' && openProject(p.id)}>
+              <div className="proj-card-cover">{p.cover ? <img src={fileUrl(p.cover)} alt="" loading="lazy" /> : <span className="mono small dim">{p.aspect}</span>}</div>
+              <span className="proj-card-name">{p.name}</span>
+              {p.logline && <span className="small dim proj-card-logline">{p.logline}</span>}
+              <span className="proj-card-foot mono small">
+                <span className="proj-step-pill">
+                  {STEPS.findIndex(([id]) => id === p.step) + 1} · {label[p.step] || 'Idea'}
+                </span>
+                <span className="dim">{p.shots ? plural(p.shots, 'shot') : p.scenes ? plural(p.scenes, 'scene') : 'just started'}</span>
+                <button
+                  className="link-btn mono small proj-card-map"
+                  title="The whole film as a mindmap"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    openStoryMap('production', p.id)
+                  }}
+                >
+                  map
+                </button>
+                <button
+                  className="link-btn mono small proj-card-x"
+                  title="Delete"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    remove(p)
+                  }}
+                >
+                  ×
+                </button>
               </span>
-              <span className="dim">{p.shots ? plural(p.shots, 'shot') : p.scenes ? plural(p.scenes, 'scene') : 'just started'}</span>
-              <button
-                className="link-btn mono small proj-card-map"
-                title="The whole film as a mindmap"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  openStoryMap('production', p.id)
-                }}
-              >
-                map
-              </button>
-              <button
-                className="link-btn mono small proj-card-x"
-                title="Delete"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  remove(p)
-                }}
-              >
-                ×
-              </button>
-            </span>
-          </div>
-        )}
-      />
+            </div>
+          )}
+        />
+      )}
       {more}
     </div>
   )
@@ -310,6 +497,9 @@ export function ProjectPage({ productionId, notify, go, openShot, openEdit, char
         <button className={`btn btn-small ${pview === 'plan' ? 'btn-primary' : ''}`} onClick={() => setPview(pview === 'plan' ? 'wizard' : 'plan')} title="Schedule the film: dates on scenes and shots, a Gantt of the whole movie">
           Plan
         </button>
+        <button className={`btn btn-small ${pview === 'breakdown' ? 'btn-primary' : ''}`} onClick={() => setPview(pview === 'breakdown' ? 'wizard' : 'breakdown')} title="Pre-production: every scene's elements (setup, cast, props, wardrobe, VFX), the stripboard, and the schedule by setup">
+          Breakdown
+        </button>
         <button className="btn btn-small" onClick={() => openStoryMap('production', v.id)} title="The whole film as a mindmap: scenes and shots, coloured by what is written, filmed and finished">
           Storyboard map
         </button>
@@ -317,8 +507,14 @@ export function ProjectPage({ productionId, notify, go, openShot, openEdit, char
           Refine story ↗
         </button>
       </div>
-      {pview === 'dash' && <FilmDash v={v} goScene={(sceneId) => focusBoard(sceneId)} goShot={(sceneId, shotId, st) => focusBoard(sceneId, shotId, st)} />}
+      {pview === 'dash' && (
+        <>
+          <FilmActs v={v} act={act} notify={notify} goScene={(sceneId) => focusBoard(sceneId)} />
+          <FilmDash v={v} goScene={(sceneId) => focusBoard(sceneId)} goShot={(sceneId, shotId, st) => focusBoard(sceneId, shotId, st)} />
+        </>
+      )}
       {pview === 'plan' && <FilmPlan v={v} act={act} goShot={(sceneId, shotId, st) => focusBoard(sceneId, shotId, st)} />}
+      {pview === 'breakdown' && <FilmBreakdown v={v} act={act} notify={notify} goPlan={() => setPview('plan')} />}
       {pview === 'wizard' && (
         <>
           <nav className="wiz-steps" aria-label="Steps">
@@ -1468,6 +1664,11 @@ function Panel({ v, sh, n, film, ch, face, onClick, picking = false, picked = fa
             ↳ one take
           </span>
         )}
+        {sh.guidance && (
+          <span className="wiz-panel-cont mono" title="Has a guidance video (rendered in Blender): Film it sends it as <Video 1> and follows its camera move and blocking">
+            ◈ guidance
+          </span>
+        )}
         {ch && face(ch) && <img className="wiz-panel-face" src={fileUrl(face(ch))} alt={ch.name} title={ch.name} />}
         {film && <span className={`wiz-panel-state ${tone}`}>{st.status === 'pick' ? `${label} · ${st.candidates.length}` : label}</span>}
       </span>
@@ -1548,6 +1749,19 @@ function ShotDrawer({ v, sceneId, sh, act, characters, face, openShot, toCreate,
             <button className="link-btn mono small" onClick={() => edit({ cut: false }, false)}>
               Restore it
             </button>
+          </div>
+        )}
+        {sh.guidance && (
+          <div className="wiz-field">
+            <span className="wiz-field-head">
+              <span className="mono small dim">Guidance video</span>
+              <button className="link-btn mono small" title="Back to filming from the sketch and prompt" onClick={() => act(() => P().setGuidance(v.id, sh.id, null))}>
+                Remove
+              </button>
+            </span>
+            <span className="small dim" title={sh.guidance}>
+              {String(sh.guidance).split(/[\\/]/).pop()} — Film it sends this as &lt;Video 1&gt; and follows its camera move and blocking.
+            </span>
           </div>
         )}
         <div className="wiz-field">

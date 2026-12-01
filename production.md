@@ -8,27 +8,32 @@ This document is the design contract for the feature-film workflow. It describes
 today (grounded in `src/service/`), what each production phase adds, the instructions for running
 a film through it, and the userflow end to end.
 
+> **Model (updated):** a film is **one Project with acts** — `Movie → Acts → Scenes → Shots`, all
+> managed from the project's single Dashboard. The old Features layer (acts → separate sequence
+> files) is retired: `migrateFeatures()` (`feature.js`) merged every feature and its sequences into
+> one production at startup, the Features page is gone from the menu, and the MCP `*_feature` tools
+> drive the project's own acts. Where this document says "sequence", read "a scene block in an act".
+
 ---
 
 ## 1. The scenario
 
 A client commissions a 3-hour film. In IV Studio that is:
 
-- **1 Feature** (`src/service/feature.js`) — the long-form layer: treatment, acts, running order,
-  budget, assembly.
-- **~25–40 Sequences** — each sequence is an ordinary **Production** (`src/service/productions.js`,
-  the short-film engine: idea → script → cast → storyboard → film → watch). A sequence is one
-  reel; keeping films as many small productions is what keeps every existing tool fast and usable.
-- **~1,550 shots** — `feature.js` plans at ~7 finished seconds per shot
-  (`SHOT_SECONDS`): 180 min × 60 ÷ 7 ≈ 1,543.
-- **1 master Edit** — the assembly cut that joins every sequence's rough cut in order (`feature.js`,
-  `cut: editId`).
+- **1 Project** (`src/service/productions.js`) — the whole movie in one file: treatment (`story`),
+  acts (`acts`), scenes, shots, rough cut. Acts are created and managed on the project's Dashboard.
+- **~3 acts, ~25–40 scenes** — scenes carry an `actId`; the Dashboard groups, assigns and reorders
+  them (acts stay contiguous blocks in story order).
+- **~1,550 shots** — planned at ~7 finished seconds per shot: 180 min × 60 ÷ 7 ≈ 1,543.
+- **1 rough-cut Edit** — the assembly that joins every shot's finished take in story order
+  (`productions.js` `roughCut`).
 - **Cloud-first rendering** — at this scale the queue (`src/service/renderqueue.js`) runs on
   RunPod/Modal (`src/service/cloud.js`); `featureEstimate()` in `feature.js` turns the target
   minutes and a speed preset into shot count and cloud GPU minutes before anything is spent.
 
-Rule of thumb carried through the whole document: **a sequence is never longer than a working
-session.** If a reel can't be planned, shot and reviewed in a day or two of work, split it.
+Rule of thumb carried through the whole document: **an act is never longer than a working
+session's focus.** The Dashboard, Board filters and Plan views all slice by act; if an act can't
+be planned, shot and reviewed in a day or two of work, split it into two acts.
 
 ---
 
@@ -36,21 +41,21 @@ session.** If a reel can't be planned, shot and reviewed in a day or two of work
 
 | Phase | Real-world step | IV Studio surface | Status |
 |---|---|---|---|
-| Development | Treatment, acts | Feature brief + `actPlan()` (feature.js) | Exists |
+| Development | Treatment, acts | Project `story` + acts on the Dashboard (`productions.js` `setActs`) | Exists |
 | Development | Screenplay, revisions, lock | Productions script (screenplay.js) | **Add: revisions + locked flag** |
-| Pre-production | Script breakdown (elements per scene) | New: Breakdown view | **Add** |
-| Pre-production | Stripboard / one-line schedule | New: Stripboard (builds on FilmPlan) | **Add** |
-| Pre-production | Schedule (day per shot) | `FilmPlan.jsx` Gantt + auto-plan | Exists — **extend: group by setup** |
-| Pre-production | Day-out-of-days (cast/location usage) | New: DOOD report | **Add** |
+| Pre-production | Script breakdown (elements per scene) | Breakdown view (`breakdown.js`, on the production) | Exists |
+| Pre-production | Stripboard / one-line schedule | Stripboard in the Breakdown view (builds on FilmPlan) | Exists |
+| Pre-production | Schedule (day per shot) | `FilmPlan.jsx` Gantt + auto-plan (by script or by setup) | Exists |
+| Pre-production | Day-out-of-days (cast/location usage) | DOOD report (`breakdown.js`, on the project Dashboard) | Exists |
 | Pre-production | Budget (estimate vs actual) | MovieDashboard numbers | **Add: Budget page** |
-| Pre-production | Casting, lookbook, storyboard, animatic, previz | Productions steps 3–4, Characters, LoRAs, `staging.js`/`previs.js` | Exists |
+| Pre-production | Casting, lookbook, storyboard, animatic, previz | Productions steps 3–4, Characters, LoRAs, `staging.js`/`previs.js`, Blender guidance videos (`blender.js`) | Exists |
 | Production | Shoot days, call sheets | Plan days → New: Shoot-day view + call sheet | **Add** |
 | Production | Batch rendering | `renderqueue.js` (parallel, chain, previz/retake modes) | Exists — **extend: multi-pod** |
 | Production | Dailies + circle takes | `dailies.js` (batch reels) | **Extend: per-day dailies + selects** |
 | Production | Daily production report | New: report from ledger + queue | **Add** |
-| Post | Assembly → rough → fine → picture lock | Feature `cut` + `edits.js` | **Add: cut stages + lock** |
-| Post | Grade / consistency | Sequence join smoothing (renderqueue.js), `review.js` | **Extend: cross-sequence check** |
-| Post | Sound: dialogue, ADR, foley, music, mix | Voices/Lines/Dub, `sounds.js`, `music.js`, loudness | **Add: per-sequence sound checklist** |
+| Post | Assembly → rough → fine → picture lock | Project `roughCut` + `edits.js` | **Add: cut stages + lock** |
+| Post | Grade / consistency | Sequence join smoothing (renderqueue.js), `review.js` | **Extend: cross-act check** |
+| Post | Sound: dialogue, ADR, foley, music, mix | Voices/Lines/Dub, `sounds.js`, `music.js`, loudness | **Add: per-act sound checklist** |
 | Post | Titles & credits | Editor titles, end card | **Add: credits builder** |
 | Delivery | Master, versions, archive | MP4 export, loudness presets | **Add: delivery presets + archive** |
 
@@ -60,15 +65,15 @@ session.** If a reel can't be planned, shot and reviewed in a day or two of work
 
 ### 3.1 Development — write and lock
 
-1. **Create the Feature.** Features → New film. Name, logline, aspect, target minutes (180),
-   video model and speed preset every sequence inherits. Paste or write the **treatment** — the
-   story every sequence's script is written from.
-2. **Acts.** `actPlan()` seeds the classic three acts sized to the target (25% / 50% / 25%).
-   Rename, re-minute, or add acts freely (a 3-hour film may want 8 sequences per act).
-3. **Sequences.** Add a sequence per reel under its act, each with a one-line logline. Each
-   sequence opens the existing Projects wizard. Write or generate each sequence's script from the
-   treatment (the planAll writer pass, one scene at a time).
-4. **Lock the script (new).** When a sequence's script is approved, **Lock script** on the
+1. **Create the project.** Projects → New film. Name, logline, aspect, target minutes (180). Write
+   or paste the **treatment** on the Dashboard — the story every scene's shots are written from.
+2. **Acts.** One act is seeded; the Dashboard's acts manager adds, renames, re-minutes and removes
+   them (the classic three acts sized to the target: 25% / 50% / 25%). Removing an act moves its
+   scenes into the previous one.
+3. **Scenes.** Add scenes under their act on the Dashboard (or write the screenplay — scenes are
+   read from its headings and land in Act 1; drag them to their acts). A scene's shots are written
+   from the treatment plus its own action, by the writer or by hand.
+4. **Lock the script (new).** When a scene's script is approved, **Lock script** on the
    production. Locking:
    - snapshots the screenplay text as `lockedRevision`,
    - flags the sequence as ready for breakdown and scheduling,
@@ -164,16 +169,15 @@ session.** If a reel can't be planned, shot and reviewed in a day or two of work
 
 ```
 Dashboard
-  └─ Features → New film ──► Feature page (brief, acts)
+  └─ Projects → New film ──► Project page (Dashboard: story, acts, scenes)
        │
-       ├─ per act ──► + Sequence ──► Projects wizard
-       │     Idea → Story (from treatment) → [Lock script]
-       │     → Cast & places → Storyboard (animatic, coverage)
+       ├─ per act ──► + Scene (or write the screenplay) ──► shots from the treatment
+       │     Idea → Story → Cast & places → Storyboard (animatic, coverage)
        │
        ├─ Breakdown ──► per-scene elements (cast/props/wardrobe/VFX)
        ├─ Stripboard ──► setups ordered
-       ├─ Plan (Gantt) ──► auto-plan N/day, drag to override
-       ├─ DOOD ──► cast/location day usage ──► reorder sequences
+       ├─ Plan (Gantt) ──► auto-plan N/day by setup, drag to override
+       ├─ DOOD ──► cast/location day usage ──► reorder acts/scenes
        └─ Budget ──► estimate vs actual, contingency, daily cap
 
 Shoot loop (per shoot day)
@@ -184,10 +188,10 @@ Shoot loop (per shoot day)
        ├─ Review failures ──► retake with reason code
        └─ Daily production report ──► carry-over list
 
-Post loop (per sequence, then master)
+Post loop (per act, then the film)
   Watch ──► editor ──► Assembly → Rough → Fine → Picture lock
        │
-       ├─ Master cut assembles locked sequences
+       ├─ Rough cut assembles every shot in story order
        ├─ Consistency check (grade/character across joins)
        ├─ Sound checklist (dialogue/ADR/foley/music/mix)
        └─ Credits builder
@@ -196,18 +200,21 @@ Delivery
   Delivery presets ──► master + versions ──► Archive film ──► client
 ```
 
-The standing rule: **the Feature page is the only place the whole film is visible at once**
-(`MovieDashboard.jsx`); everywhere else you work one sequence — one reel — at a time.
+The standing rule: **the project Dashboard is the only place the whole film is visible at once**
+(acts, scenes, DOOD, the numbers); everywhere else you work one act — one scene block — at a time.
 
 ---
 
-## 5. Data and scale notes
+## 5. Data and scale notes..
 
-- A feature is one JSON in `features/<id>.json` (`feature.js`); a sequence is one production
-  JSON. 40 sequences ≈ 40 small files plus one feature file — the per-file JSON store
-  (`datafolder.js`) is fine at this scale; no new storage layer.
+- A film is one production JSON in `productions/<id>.json` (`productions.js`): treatment, acts,
+  scenes (each with its `actId`), shots. One file per movie — acts and Board/Plan filters are how a
+  3-hour film stays navigable; the per-file JSON store (`datafolder.js`) is fine at this scale.
+- A slate of ~100 films is the Projects list's table view: `list()` reads only the JSONs (acts, scenes,
+  shots, seconds, prompted/planned counts, scheduled span — no job lookups), and `slateProgress(ids)`
+  adds finished/pick/filming counts for the visible rows only, so the page stays fast at any slate size.
 - The board (`FilmBoard.jsx`) is already built for a 1,000-shot film (fold scenes, filter,
-  bulk film); 1,550 shots across 40 sequences stays under that per-sequence.
+  bulk film); ~1,550 shots in one project stays usable the same way, sliced by act.
 - Every shot remains an ordinary Studio shot (`shot.projectId`), so Shots, Library, Compare,
   Review and the chat's tools keep working untouched.
 - Cost control already exists in layers: per-step confirmation, chat daily limit
@@ -268,12 +275,67 @@ belongs to the RunPod **account**, not to any PC.
   list the volume's real files, so a cloned machine doesn't re-upload or re-download what is
   already there.
 
-## 8. Build order
+## 8. Total control: Director mode
+
+A 3-hour film directed by hand, not by the writer. Most of this already exists; the section
+ends with the features that close the gaps.
+
+**The manual path today.**
+
+- **Story.** Your own screenplay, imported as `.fountain`/`.txt` — parsing never invents
+  content (`src/service/screenplay.js`). Scenes: `editScene` (`productions.js:1402`) — add,
+  remove, reorder, rename, set place and time by hand. Shots: `editShot`
+  (`productions.js:1341`) — add/remove/move shots, edit every field (action, staging, camera,
+  ends, seconds, speaker, line, prompt, characters). The StoryRefine page is a complete manual
+  scene/shot editor; the board's Table view edits inline (`FilmBoard.jsx:246`).
+- **Direction.** Every shot carries a Shot Contract — intent, timed beats, motion style, locks
+  (`contract.js:20`) — and the fields are whitelisted in `editShot`. The planner is subordinate
+  by design (`planner.js`): it fills gaps and never changes what you fixed — locked paths are
+  restored over its answer (`withFrozen`) and it returns a diff you approve, never a silent
+  rewrite. The staging board turns your blocking into exact screen directions or a grey previs
+  (`staging.js`).
+- **Determinism.** Pin a seed per shot — re-filming gives the same takes (MCP schema,
+  `src/mcp/server.js:946`). Set the prompt verbatim via the `prompt` patch; turn **Enhance
+  off** in Create (it rewrites prompts); sampler/steps per shot under Advanced.
+- **Human gates.** Nothing films without a hunt → pick → finish; sweeps render only picked
+  shots; agents hit Allow cards for anything destructive, respect locked editor tracks, and
+  every change has Undo in the Activity log.
+
+**Where control still leaks → the features to add.**
+
+1. **Director mode (per production).** A settings flag making the manual path the only path:
+   "Start from an empty board" instead of a writer breakdown, writer buttons hidden, and no
+   silent invalidation — today an outfit change marks prompts stale and rewrites them
+   (`markOutfitShots`, `productions.js:640`); in Director mode that becomes a flag on the shot
+   for you to fix.
+2. **Script lock + revisions.** As §3.1: locking snapshots the screenplay; later edits diff
+   against affected shots instead of rewriting them.
+3. **Shot Contract UI on the storyboard.** Beats editor + locks toggles per panel in
+   StoryRefine — the data model and patch API exist; the UI is reachable today only via the
+   Create Prev step and MCP calls.
+4. **Verbatim-prompt switch.** Per shot/production: the compiler (`beats.js`) runs in
+   pass-through — the model reads exactly your text, no enrichment or section rewriting.
+5. **Your continuity ledger.** User-authored rules ("Mara's coat is red through Act II") stored
+   as scene/act data; the continuity check enforces them rather than suggesting, and flags
+   violations at storyboard time — before a render.
+6. **Per-shot approval gate.** A storyboard sign-off state; bulk renders, sweeps and agents
+   only touch approved shots.
+
+**Standing rules in Director mode.** The prompt checker stays on — it lints H3's rules without
+changing words (`lint.js`); treat its findings as a script supervisor's notes. The writer never
+runs uninvited, but every writer tool stays available as an opt-in assistant on a picked shot.
+
+## 9. Build order
 
 1. **Breakdown + stripboard + DOOD** — pure additions over `screenplay.js` scene data and the
    existing `plan` fields; no core flow changes.
 2. **Budget page + call sheets + daily production report** — aggregation over `cloudspend.js`,
    `images.gptSpend`, the queue ledger and the plan.
-3. **Script locking + shoot-day view + per-day dailies with circle takes.**
-4. **Editorial stages + sound checklist + credits builder + consistency check.**
-5. **Delivery presets + archive + multi-pod scaling.**
+3. **Director mode + script locking + Shot Contract UI + verbatim-prompt switch** — mostly UI
+   and a settings flag over `editShot`/`editScene`, which already do the heavy lifting; makes
+   the manual path (§8) the first-class path.
+4. **Shoot-day view + per-day dailies with circle takes.**
+5. **Per-shot approval gate + the continuity ledger** — the enforcement half of Director mode;
+   most valuable at the 3-hour scale.
+6. **Editorial stages + sound checklist + credits builder + consistency check.**
+7. **Delivery presets + archive + multi-pod scaling.**

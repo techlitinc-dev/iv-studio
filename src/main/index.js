@@ -35,7 +35,7 @@ import { Edits, FORMATS, LOUDNESS } from '../service/edits'
 import { EditGen } from '../service/editgen'
 import { Productions } from '../service/productions'
 import { CustomFlows } from '../service/customflows'
-import { Features } from '../service/feature'
+import { Features, migrateFeatures } from '../service/feature'
 import { storyTree } from '../service/storymap'
 import { Reels } from '../service/reel'
 import { MusicVideos } from '../service/musicvideo'
@@ -45,6 +45,9 @@ import { Cutouts } from '../service/cutout'
 import { Reframes } from '../service/reframe'
 import { offeredFx, CLIP_FX, FreefieldApps } from '../service/freefield'
 import { ClayPreviz } from '../service/claypreviz'
+import { Blender } from '../service/blender'
+import { Storyboards } from '../service/storyboard'
+import { doodActs, runBreakdown, stripboard } from '../service/breakdown'
 import { RenderQueue, estimate as queueEstimate } from '../service/renderqueue'
 import { SavedShots } from '../service/savedshots'
 import { enhancePrompt } from '../service/promptenhance'
@@ -194,6 +197,7 @@ let music = null
 let sounds = null
 let images = null
 let civitai = null
+let blender = null // the Blender round trip (blender.js), set up with the film services it reads
 let runpodWake = null // starts a RunPod pod when the last one idled off (set up with the cloud handlers)
 let modalGate = null // refuses Modal requests that would boot a container on their own (set up with the cloud handlers)
 let cloudPrepFor = null // (provider, comfy) => the CloudPrep for the person's own cloud (set up with the cloud handlers)
@@ -1075,6 +1079,7 @@ app.whenReady().then(() => {
     for (const s of music.all()) if (s.file && fs.existsSync(s.file)) items.push({ key: `music:${s.id}`, type: 'music', group: 'Music', label: s.name, detail: `${s.engine === 'minimax' ? 'MiniMax Music 3' : 'ACE-Step 1.5'}${s.instrumental ? ' · instrumental' : ''}`, duration: s.duration, at: s.finishedAt || s.createdAt, file: { path: s.file }, set: `music:${s.id}`, setName: s.name, variant: 'Song', rank: 0 })
     for (const r of clipfx.runs()) if (r.status === 'success') (r.files || []).forEach((f, i) => f.kind === 'video' && fs.existsSync(f.file) && items.push({ key: `clipfx:${r.id}:${i}`, type: 'video', group: 'Effects', label: r.title, detail: `${r.label} · ${f.label}`, at: r.finishedAt || r.createdAt, file: { path: f.file }, set: `clipfx:${r.id}`, setName: r.title, variant: f.label, rank: i }))
     for (const r of claypreviz.runs()) if (r.status === 'success') (r.files || []).forEach((f, i) => f.kind === 'video' && fs.existsSync(f.file) && items.push({ key: `claypreviz:${r.id}:${i}`, type: 'video', group: 'Previz', label: r.title, detail: `${r.kind === 'realism' ? 'Made real' : 'Clay take'} · ${f.label}`, at: r.finishedAt || r.createdAt, file: { path: f.file }, set: `claypreviz:${r.id}`, setName: r.title, variant: f.label, rank: i }))
+    if (blender) for (const r of blender.runs()) if (!r.missing) items.push({ key: `blender:${r.id}`, type: 'video', group: 'Blender previz', label: r.title, detail: r.camera ? `Blender previz · ${r.camera.move} · ${r.camera.lens} lens` : 'Blender previz', at: r.createdAt, file: { path: r.file }, set: `blender:${r.bundleName || 'imports'}`, setName: r.bundleName || 'Imported', variant: r.label || 'Previz', rank: 0 })
     for (const s of sounds.all()) (s.files || []).forEach((f, i) => fs.existsSync(f.file) && items.push({ key: `sound:${s.id}:${i}`, type: 'music', group: 'Sounds', label: s.name, detail: `Sound · ${SOUND_KINDS.find((k) => k.id === s.kind)?.label || 'Sound'}`, duration: f.duration, at: s.finishedAt || s.createdAt, file: { path: f.file }, set: `sound:${s.id}`, setName: s.name, variant: s.files.length > 1 ? `Take ${i + 1}` : 'Sound', rank: i }))
     for (const r of images.all()) (r.files || []).forEach((f, i) => fs.existsSync(f) && items.push({ key: `image:${r.id}:${i}`, type: 'image', group: 'Images', label: r.name, detail: r.mode === 'frame' ? 'Last frame of a video' : `${r.familyLabel} · ${r.mode === 'edit' ? 'edit' : 'generate'}`, at: r.finishedAt || r.createdAt, file: { path: f }, set: `image:${r.id}`, setName: r.name, variant: `Picture ${i + 1}`, rank: i, imageId: r.id }))
     for (const l of voices.lines()) if (fs.existsSync(l.file)) items.push({ key: `line:${l.id}`, type: 'voice', group: 'Voice lines', label: l.text, detail: l.voice, duration: l.duration, at: l.createdAt, file: { path: l.file }, set: `line:${l.id}`, setName: l.text, variant: `Seed ${l.seed}`, rank: 0 })
@@ -1384,6 +1389,13 @@ app.whenReady().then(() => {
   handle('editgen:cancel', (id, genId) => editgen.cancel(id, genId))
   // ---------- Projects (a short film from script to rough cut) ----------
   const productions = new Productions({ dataDir: DATA, studio: () => studio, voices: () => voices, images: () => images, previs: () => previs, catalog: () => catalog, edits, localCopy, onChange: (id) => send('productions:changed', { id }), model: () => readSettings(BASE).ollamaModel || undefined, writer: () => writerOf(readSettings(BASE)), sketchPicture: () => readSettings(BASE).sketchPicture || 'auto' })
+  // One-time: features become single projects with acts (feature.js migrateFeatures; the Features page is gone)
+  try {
+    const mig = migrateFeatures({ dataDir: DATA, productions, onLog: (line) => console.log(`[migrate] ${line}`) })
+    if (mig.migrated) console.log(`[migrate] ${mig.migrated} feature${mig.migrated === 1 ? '' : 's'} moved into projects with acts.`)
+  } catch (err) {
+    console.error('[migrate] features → projects failed:', err.message)
+  }
   const customFlows = new CustomFlows({ dataDir: DATA, studio: () => studio })
   // Feature films (feature.js): acts and sequences over the productions above, with the trailer (a Sizzle) and songs (Music)
   const features = new Features({ dataDir: DATA, productions: () => productions, edits: () => edits, studio: () => studio, writer: () => writerOf(readSettings(BASE)), onChange: (id) => send('features:changed', { id }) })
@@ -1402,6 +1414,31 @@ app.whenReady().then(() => {
   // the app closed mid-night: follow the jobs still on ComfyUI and run what's left; and failures only, again
   handle('renderqueue:resume', () => renderQueue.resume())
   handle('renderqueue:retry', () => renderQueue.retry())
+  // Blender (blender.js): a film out as a bundle (film.json, shot list, media), the greybox previz built
+  // and rendered by Blender itself, and the renders imported back as runs — the Blender page.
+  blender = new Blender({ dataDir: DATA, resourcesDir: resourcesDir(path.join(app.getAppPath(), 'resources')), films: () => productions, characters: () => studio.characters(), getExe: () => readSettings(BASE).blenderPath || null, saveExe: (p) => writeSettings({ blenderPath: p }, BASE), version: app.getVersion() })
+  handle('blender:status', () => blender.status())
+  handle('blender:chooseExe', async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: process.platform === 'win32' ? [{ name: 'Blender', extensions: ['exe'] }] : [{ name: 'All files', extensions: ['*'] }] })
+    if (r.canceled || !r.filePaths[0]) return null
+    return blender.chooseExe(r.filePaths[0])
+  })
+  handle('blender:export', (filmId, opts) => blender.exportFilm(filmId, opts))
+  handle('blender:build', (dir) => blender.build(dir, { onProgress: (p) => send('blender:progress', p) }))
+  handle('blender:openGui', (dir) => blender.build(dir, { gui: true }))
+  handle('blender:runs', () => blender.runs())
+  handle('blender:sync', () => blender.sync())
+  handle('blender:import', async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Videos', extensions: ['mp4', 'mov', 'webm', 'mkv'] }] })
+    if (r.canceled || !r.filePaths[0]) return null
+    return blender.importFile(r.filePaths[0])
+  })
+  handle('blender:deleteRun', (id) => blender.deleteRun(id))
+  handle('blender:attachGuidance', (filmId, dir, opts) => blender.attachGuidance(filmId, dir, opts))
+  handle('productions:setGuidance', (id, shotId, file) => productions.setShotGuidance(id, shotId, file))
+  // The simple Blender link add-on has no connection: it drops renders + an attach flag in the bundle's
+  // out/, and this watch attaches them as guidance videos (and tells the Blender page)
+  blender.watchExports((e) => send('blender:changed', e))
   handle('features:list', () => features.list())
   handle('features:get', (id) => features.get(id))
   handle('features:create', (opts) => features.create(opts))
@@ -1491,6 +1528,15 @@ app.whenReady().then(() => {
   handle('features:planAll', (id, opts) => features.planAll(id, opts))
   ivWorkspace = workspaceHost({appId:'studio',dataDir:DATA,disabled:INCOGNITO,receive:(h,w)=>receiveStudio(h,w,productions)})
   ivWorkspace.capture(pendingWorkspaceArgs);ivWorkspace.ready()
+  const storyboards = new Storyboards({ films: () => productions, images: () => images, onChange: () => send('storyboard:changed', {}) })
+  handle('story:operate', (id, operation) => productions.operate(id, operation))
+  handle('storyboard:models', () => storyboards.models())
+  handle('storyboard:get', (filmId) => storyboards.get(filmId))
+  handle('storyboard:finalize', (filmId) => storyboards.finalize(filmId))
+  handle('storyboard:generate', (filmId, opts) => storyboards.generate(filmId, opts))
+  handle('storyboard:cancel', (filmId) => storyboards.cancel(filmId))
+  handle('storyboard:approve', (filmId, opts) => storyboards.approve(filmId, opts))
+  handle('storyboard:useImage', (filmId, beatId) => storyboards.useImage(filmId, beatId))
   handle('productions:list', () => productions.list())
   handle('productions:get', (id) => productions.view(id))
   handle('productions:create', (opts) => productions.create(opts))
@@ -1510,6 +1556,31 @@ app.whenReady().then(() => {
   handle('productions:editShot', (id, sceneId, shotId, patch) => productions.editShot(id, sceneId, shotId, patch))
   handle('productions:editScene', (id, sceneId, patch) => productions.editScene(id, sceneId, patch))
   handle('productions:autoPlan', (id, opts) => productions.autoPlan(id, opts))
+  // Pre-production (breakdown.js, production.md §3.2): per-scene breakdown (setup, cast, and the writer's
+  // props/wardrobe/VFX when asked), the stripboard and its saved order, and the feature's day-out-of-days
+  handle('productions:breakdown', async (id, opts) => runBreakdown(productions, id, { writer: opts?.writer ? writerOf(readSettings(BASE)) : null, redo: !!opts?.redo, cpu: opts?.writer ? await studio.gpuBusy().catch(() => false) : false, onScene: () => send('productions:changed', { id }) }))
+  handle('productions:stripboard', (id) => stripboard(productions.get(id)))
+  handle('productions:stripOrder', (id, keys) => productions.patch(id, (p) => (p.stripOrder = Array.isArray(keys) ? keys.map(String).slice(0, 500) : [])))
+  handle('productions:setActs', (id, acts) => productions.setActs(id, acts))
+  handle('productions:dood', (id) => doodActs(productions.get(id)))
+  // The slate (the Projects page's table): progress for the visible rows, and shot lists for many films at once
+  handle('productions:slateProgress', (ids) => productions.slateProgress(ids))
+  handle('productions:exportShotLists', (ids) => {
+    const dir = path.join(DATA, 'shotlists', new Date().toISOString().slice(0, 10))
+    fs.mkdirSync(dir, { recursive: true })
+    const written = []
+    for (const id of (Array.isArray(ids) ? ids : []).slice(0, 200)) {
+      try {
+        const p = productions.get(id)
+        const md = productions.shotList(id, 'md', { prompts: true })
+        const file = path.join(dir, `${String(p.name || id).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_').slice(0, 60) || id}.md`)
+        fs.writeFileSync(file, md)
+        written.push(file)
+      } catch {}
+    }
+    if (!written.length) throw new Error('None of those films could be read.')
+    return { dir, written: written.length }
+  })
   handle('story:open', (id) => (openStoryWindow(id), true))
   handle('productions:speak', (id, shotId, opts) => productions.speak(id, shotId, opts))
   handle('productions:render', async (id, shotId, opts) => {

@@ -45,6 +45,14 @@ contextBridge.exposeInMainWorld('ivstudio', {
     createRequest: call('productions:createRequest'),
     rewriteOutfitShots: call('productions:rewriteOutfitShots'),
     shotList: call('productions:shotList'),
+    breakdown: call('productions:breakdown'),
+    stripboard: call('productions:stripboard'),
+    stripOrder: call('productions:stripOrder'),
+    setActs: call('productions:setActs'),
+    dood: call('productions:dood'),
+    setGuidance: call('productions:setGuidance'),
+    slateProgress: call('productions:slateProgress'),
+    exportShotLists: call('productions:exportShotLists'),
     list: call('productions:list'),
     get: call('productions:get'),
     create: call('productions:create'),
@@ -76,6 +84,8 @@ contextBridge.exposeInMainWorld('ivstudio', {
     drawPlaces: call('productions:drawPlaces'),
     onChanged: on('productions:changed')
   },
+  story: { operate: call('story:operate') },
+  storyboard: { models: call('storyboard:models'), get: call('storyboard:get'), finalize: call('storyboard:finalize'), generate: call('storyboard:generate'), cancel: call('storyboard:cancel'), approve: call('storyboard:approve'), useImage: call('storyboard:useImage'), onChanged: on('storyboard:changed') },
   // Feature films: acts and sequences over productions, with a trailer (Sizzle) and songs (Music) (src/service/feature.js)
   features: {
     list: call('features:list'),
@@ -432,6 +442,9 @@ contextBridge.exposeInMainWorld('ivstudio', {
   rank: { job: call('rank:job'), learn: call('rank:learn'), clean: call('rank:clean') },
   review: { take: call('review:take') },
   previs: { make: call('previs:make') },
+  // The Blender page (src/service/blender.js): export a film as a bundle, build the greybox previz in
+  // Blender (headless or its GUI), and import the renders back as runs
+  blender: { status: call('blender:status'), chooseExe: call('blender:chooseExe'), export: call('blender:export'), build: call('blender:build'), openGui: call('blender:openGui'), runs: call('blender:runs'), sync: call('blender:sync'), import: call('blender:import'), deleteRun: call('blender:deleteRun'), attachGuidance: call('blender:attachGuidance'), onProgress: on('blender:progress'), onChanged: on('blender:changed') },
   // Workflows → Previz (src/service/claypreviz.js): LTX clay takes, then one made real by H3
   claypreviz: { status: call('claypreviz:status'), runs: call('claypreviz:runs'), deleteRun: call('claypreviz:deleteRun'), take: call('claypreviz:take'), realism: call('claypreviz:realism'), write: call('claypreviz:write'), onProgress: on('claypreviz:progress') },
   // The overnight render queue (src/service/renderqueue.js)
