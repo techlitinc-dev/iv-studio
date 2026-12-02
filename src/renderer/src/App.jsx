@@ -72,7 +72,7 @@ const SECTIONS = {
     ['home', 'Dashboard'],
     ['create', 'Create'],
     ['previz', 'Previz'],
-    ['animator', '3D Editor'],
+    ['animator', '3D Rigging'],
     ['blender', 'Blender'],
     ['blender-mcp', 'Blender MCP'],
     ['queue', 'Render queue'],
@@ -206,7 +206,6 @@ export default function App() {
   const [runForCreate, setRunForCreate] = useState(null)
   // a film shot on its way to Previz, 100% prefilled from the story (Previz this video)
   const [shotForPreviz, setShotForPreviz] = useState(null)
-  const [animatorTarget, setAnimatorTarget] = useState(null)
   const [projectId, setProjectId] = useState(null)
   const [sequenceId, setSequenceId] = useState(null)
   const [sequenceFocus, setSequenceFocus] = useState(null)
@@ -522,11 +521,6 @@ export default function App() {
     switchSection('video')
     setPage('create')
   }
-  const openAnimator = (filmId, shotId) => {
-    setAnimatorTarget(filmId && shotId ? { filmId, shotId } : null)
-    switchSection('video')
-    setPage('animator')
-  }
   // A film shot opened in Previz with everything the story knows: its plain words, length, shape and first
   // frame prefill the page (Previz this video, next to Open in Create).
   const filmShotToPreviz = (r) => {
@@ -617,7 +611,7 @@ export default function App() {
     window.addEventListener('iv:cloud-wizard', cloud)
     return () => (window.removeEventListener('iv:welcome', open), window.removeEventListener('iv:cloud-wizard', cloud), window.removeEventListener('iv:settings', words))
   }, [])
-  const ctx = { setup, caps: setup?.caps, remote: !!setup?.remote, ownCloud: !!setup?.remote && !setup?.hosted, recheck, checking, characters, setCharacters, notify, openShot, editRun, filmShotToCreate, filmShotToPreviz, openAnimator, openSequence, openProject, openStoryMap, openEdit, openCharacter, openShinobi, jobs, setJobs, info, go: setPage, sendToCreate, addLoraToCreate, pictureToShot, shotFromVersion, videoToCreate, pictureToEdit, focus, setFocus, openSizzle, openRebuild, openSetupWizard: () => setSetupWizard(true), remakeClip, replaceSeed }
+  const ctx = { setup, caps: setup?.caps, remote: !!setup?.remote, ownCloud: !!setup?.remote && !setup?.hosted, recheck, checking, characters, setCharacters, notify, openShot, editRun, filmShotToCreate, filmShotToPreviz, openSequence, openProject, openStoryMap, openEdit, openCharacter, openShinobi, jobs, setJobs, info, go: setPage, sendToCreate, addLoraToCreate, pictureToShot, shotFromVersion, videoToCreate, pictureToEdit, focus, setFocus, openSizzle, openRebuild, openSetupWizard: () => setSetupWizard(true), remakeClip, replaceSeed }
   const missing = setup?.items?.filter((i) => i.status === 'missing').length || 0
   // ComfyUI on this PC isn't there: the title bar offers to start it (not when it's running but busy)
   const comfyDown = !setup?.remote && setup?.items?.some((i) => i.id === 'comfyui' && i.status !== 'ok' && !i.busy)
@@ -750,7 +744,7 @@ export default function App() {
         </div>
       </header>
       {/* keyed by page: each page change remounts it, so the themed page-in animation plays (studio.css .page-anim) */}
-      <main key={page} ref={watchPage} className={`page page-anim ${page === 'edit' ? 'page-editor' : ''}`}>
+      <main key={page} ref={watchPage} className={`page page-anim ${page === 'edit' ? 'page-editor' : ''} ${page === 'animator' ? 'page-animator' : ''}`}>
         {page === 'home' && <Dashboard {...ctx} start={startTool} startShotWith={startShotWith} news={unseenNews(info?.version, seenNews)} dismissNews={() => markNewsSeen(info?.version)} />}
         {page === 'create' &&
           (createKind === 'image' ? (
@@ -785,7 +779,7 @@ export default function App() {
         {page === 'animalcam' && <AnimalCam {...ctx} />}
         {page === 'effects' && <Effects {...ctx} />}
         {page === 'previz' && <Previz {...ctx} incomingShot={shotForPreviz} clearIncomingShot={() => setShotForPreviz(null)} />}
-        {page === 'animator' && <Suspense fallback={<div className="page"><p className="dim">Loading the 3D editor…</p></div>}><Animator {...ctx} initialTarget={animatorTarget} /></Suspense>}
+        {page === 'animator' && <Suspense fallback={<div className="page"><p className="dim">Loading 3D rigging…</p></div>}><Animator /></Suspense>}
         {page === 'blender' && <Blender {...ctx} />}
         {page === 'blender-mcp' && <BlenderMcpDashboard {...ctx} />}
         {page === 'queue' && <OvernightQueue {...ctx} />}

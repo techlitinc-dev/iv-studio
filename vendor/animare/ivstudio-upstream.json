@@ -1,5 +1,0 @@
-{
-  "repository": "https://github.com/Callum-OP/3D-Character-Animator",
-  "commit": "ea5b517cdfda3ac2a67c0c7fb0251297eff0aedc",
-  "integration": "IV Studio embeds the React editor in a Shadow DOM and adds shot project serialization exports. No license file was present in this upstream revision."
-}

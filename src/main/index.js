@@ -34,7 +34,6 @@ import { execFile } from 'node:child_process'
 import { Edits, FORMATS, LOUDNESS } from '../service/edits'
 import { EditGen } from '../service/editgen'
 import { Productions } from '../service/productions'
-import { Animator } from '../service/animator'
 import { CustomFlows } from '../service/customflows'
 import { Features, migrateFeatures } from '../service/feature'
 import { storyTree } from '../service/storymap'
@@ -1391,13 +1390,6 @@ app.whenReady().then(() => {
   handle('editgen:cancel', (id, genId) => editgen.cancel(id, genId))
   // ---------- Projects (a short film from script to rough cut) ----------
   const productions = new Productions({ dataDir: DATA, studio: () => studio, voices: () => voices, images: () => images, previs: () => previs, catalog: () => catalog, edits, localCopy, onChange: (id) => send('productions:changed', { id }), model: () => readSettings(BASE).ollamaModel || undefined, writer: () => writerOf(readSettings(BASE)), sketchPicture: () => readSettings(BASE).sketchPicture || 'auto' })
-  const animator = new Animator({ dataDir: DATA, films: () => productions, ffmpeg: edits.ffmpeg })
-  handle('animator:load', (filmId, shotId) => animator.loadProject(filmId, shotId))
-  handle('animator:save', (filmId, shotId, text) => animator.saveProject(filmId, shotId, text))
-  handle('animator:startRender', (filmId, shotId, opts) => animator.startRender(filmId, shotId, opts))
-  handle('animator:frame', (id, index, bytes) => animator.writeFrame(id, index, bytes))
-  handle('animator:finishRender', (id) => animator.finishRender(id))
-  handle('animator:cancelRender', (id) => animator.cancelRender(id))
   // One-time: features become single projects with acts (feature.js migrateFeatures; the Features page is gone)
   try {
     const mig = migrateFeatures({ dataDir: DATA, productions, onLog: (line) => console.log(`[migrate] ${line}`) })

@@ -1,0 +1,119 @@
+:root {
+  --text-primary: #f1ede5 !important;
+  --text-alternate: rgba(241, 237, 229, .7) !important;
+  --link-color: #f19dac !important;
+  --bg-primary: #100c0e !important;
+  --bg-alternate: #241b22 !important;
+  --bg-tertiary: #49303b !important;
+  --nav-background: #19131a !important;
+  --nav-active-item-bg: #3c1c26 !important;
+  --button-primary-bg: #f44859 !important;
+  --button-alternate-bg: #9d2939 !important;
+  --button-shadow-color: rgba(0, 0, 0, .4) !important;
+  --current-step-indicator: #241b22 !important;
+  --radio-button-group-bg: #3a232d !important;
+  --radio-button-group-hover: #5a2634 !important;
+  --navigation-height: 42px;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #100c0e !important;
+}
+
+body > canvas {
+  z-index: 0 !important;
+}
+
+#tool-panel, .model-selection-section, #header-ui, #view-control-hitbox, #props-dock {
+  z-index: 10;
+}
+
+html, body, li, p, div, span, label, input, h1, h2, h3, h4, h5, h6, button, select {
+  font-family: "DM Sans", "Segoe UI", sans-serif;
+}
+
+#logo-branding,
+#nav-support-mesh2motion,
+#nav-github,
+#build-version {
+  display: none !important;
+}
+
+nav {
+  width: 100%;
+  box-sizing: border-box;
+  border-bottom-color: rgba(241, 237, 229, .12);
+  background: #19131a;
+}
+
+nav a, nav span {
+  box-sizing: border-box;
+  font-size: 12px;
+  transition: background .15s ease, color .15s ease;
+}
+
+nav .active-nav-item {
+  color: #f19dac;
+  box-shadow: inset 0 -2px #f44859;
+}
+
+button, select, input[type="text"], input[type="number"], .alternate-background-section, .modal-dialog {
+  border-color: rgba(241, 237, 229, .28) !important;
+}
+
+button:not(.no-style-button), select {
+  border-radius: 5px;
+}
+
+button.secondary-button {
+  background: #241b22;
+  box-shadow: none;
+  border: 1px solid rgba(241, 237, 229, .2);
+}
+
+button.secondary-button:hover {
+  background: #3c1c26;
+  transform: none;
+}
+
+#export-button, #export-retargeting-button, #export-composer-button {
+  background: #f44859;
+  color: #fff;
+}
+
+#tool-panel {
+  background: #19131a;
+  border-left: 1px solid rgba(241, 237, 229, .12);
+  scrollbar-color: #49303b #19131a;
+}
+
+#current-step-label {
+  color: #f19dac;
+  font-weight: 600;
+}
+
+#header-ui {
+  color: rgba(241, 237, 229, .7);
+}
+
+#animation-player {
+  background: rgba(25, 19, 26, .97);
+  border: 1px solid rgba(241, 237, 229, .2);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
+}
+
+.animation-item, .animation-card, .bone-map-section, .composer-slot, .download-settings-panel, .nav-dropdown-content {
+  border-color: rgba(241, 237, 229, .2) !important;
+  background: #241b22 !important;
+}
+
+.animation-item:hover, .animation-card:hover, .composer-slot:hover {
+  border-color: #f44859 !important;
+}
+
+@media (max-width: 900px) {
+  nav a, nav span { padding-inline: 9px; font-size: 11px; }
+}

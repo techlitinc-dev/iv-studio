@@ -1,0 +1,5 @@
+{
+  "repository": "https://github.com/Mesh2Motion/mesh2motion-app.git",
+  "commit": "342da14956893dab0d2a4687588c2ce09f423e01",
+  "integration": "Standalone Mesh2Motion inside Techlit Studio's Mesh2Motion page. It has no film, shot, Animare, IPC, or project-storage integration. Exports use Mesh2Motion's ordinary GLB/FBX downloads. Only local page/asset loading and a build-environment fallback are adapted. Code is MIT licensed and art assets are CC0; see LICENSE-MIT.MD and LICENSE-CC0.MD."
+}

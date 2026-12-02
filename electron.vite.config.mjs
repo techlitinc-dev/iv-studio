@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
+import glsl from 'vite-plugin-glsl'
 
 export default defineConfig({
   main: {
@@ -13,7 +14,18 @@ export default defineConfig({
   },
   preload: {},
   renderer: {
-    plugins: [react()],
-    build: { rollupOptions: { input: { index: resolve('src/renderer/index.html') } } }
+    plugins: [react(), glsl()],
+    define: { PROCESS_ENV: JSON.stringify({ WORKERS_CI_COMMIT_SHA: 'iv-studio', WORKERS_CI_BRANCH: 'local' }) },
+    build: {
+      rollupOptions: {
+        input: {
+          index: resolve('src/renderer/index.html'),
+          'mesh2motion/index': resolve('src/renderer/mesh2motion/index.html'),
+          'mesh2motion/create': resolve('src/renderer/mesh2motion/create.html'),
+          'mesh2motion/retarget/index': resolve('src/renderer/mesh2motion/retarget/index.html'),
+          'mesh2motion/composer/index': resolve('src/renderer/mesh2motion/composer/index.html')
+        }
+      }
+    }
   }
 })
