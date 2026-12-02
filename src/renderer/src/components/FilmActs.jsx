@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState } from 'react'
+import ProductionExplorer from './ProductionExplorer'
 import { ask } from './Confirm'
 import { clock, plural, statusOf, STATUS_COLOR } from './filmkit'
 
@@ -132,69 +133,47 @@ export default function FilmActs({ v, act, notify, goScene }) {
       </section>
 
       <p className="mono label">Acts &amp; scenes</p>
-      <div className="filmacts-acts">
-        {acts.map((a, ai) => {
+      <ProductionExplorer
+        film={{ ...v, acts }}
+        restoreSelection={false}
+        onSelect={(sceneId, shotId) => goScene?.(sceneId, shotId)}
+        renderActHeader={(group, { open, toggle }) => {
+          const a = group.act
+          const ai = acts.findIndex((x) => x.id === a.id)
+          if (!a.id) return <div className="filmacts-act-head"><button className="link-btn mono small" onClick={toggle}>{open ? '▾' : '▸'} Unassigned</button><span className="mono small dim">{group.scenes.length} scenes</span></div>
           const list = ofAct(a.id)
           const st = stats(list)
           const pct = st.shots ? Math.round((st.finished / st.shots) * 100) : 0
           return (
-            <section key={a.id} className="filmacts-act">
-              <div className="filmacts-act-head">
-                <span className="mono small dim">Act {ai + 1}</span>
-                <input className="filmacts-act-title" value={a.title} aria-label={`Act ${ai + 1} title`} onChange={(e) => patchAct(a.id, { title: e.target.value })} onBlur={() => saveActs(acts)} />
-                <input className="filmacts-act-min mono small" type="number" min="1" value={a.minutes} aria-label={`Act ${ai + 1} minutes`} onChange={(e) => patchAct(a.id, { minutes: e.target.value })} onBlur={() => saveActs(acts)} />
-                <span className="mono small dim">min</span>
-                <span className="filmacts-act-bar" title={`${st.finished} of ${st.shots} shots finished`}>
-                  <span style={{ width: `${pct}%`, background: STATUS_COLOR.finished }} />
-                </span>
-                <span className="mono small dim">
-                  {list.length} scenes · {st.shots} shots · {clock(st.seconds)}
-                </span>
-                <button className="link-btn mono small" onClick={() => removeAct(a)} disabled={acts.length < 2}>
-                  remove
-                </button>
-              </div>
-              {list.length === 0 && <p className="small dim filmacts-empty">No scenes in this act yet — assign some below, or add one.</p>}
-              {list.map(({ sc, i }) => (
-                <div key={sc.id} className="filmacts-scene">
-                  <span className="mono small pink">S{i + 1}</span>
-                  <button className="filmacts-scene-head" onClick={() => goScene?.(sc.id)} title="Open the scene on the board">
-                    {sc.heading || 'Untitled scene'}
-                    <span className="dim small">
-                      {' '}
-                      · {plural(sc.shots.length, 'shot')} · {clock(sc.shots.reduce((n, sh) => n + (Number(sh.seconds) || 0), 0))}
-                    </span>
-                  </button>
-                  <span className="filmacts-scene-tools">
-                    <select value={sc.actId} aria-label={`Act of scene ${i + 1}`} onChange={(e) => act(() => P().editScene(v.id, sc.id, { actId: e.target.value }))}>
-                      {acts.map((x, xi) => (
-                        <option key={x.id} value={x.id}>
-                          Act {xi + 1}
-                        </option>
-                      ))}
-                    </select>
-                    <button className="link-btn mono small" disabled={i === 0} onClick={() => act(() => P().editScene(v.id, sc.id, { move: -1 }))} aria-label={`Move scene ${i + 1} up`}>
-                      ↑
-                    </button>
-                    <button className="link-btn mono small" disabled={i === scenes.length - 1} onClick={() => act(() => P().editScene(v.id, sc.id, { move: 1 }))} aria-label={`Move scene ${i + 1} down`}>
-                      ↓
-                    </button>
-                  </span>
-                </div>
-              ))}
-              <button
-                className="link-btn mono small filmacts-add-scene"
-                onClick={() => {
-                  const anchor = anchorFor(a.id)
-                  act(() => P().editScene(v.id, anchor.sceneId, { add: true, actId: a.id, ...(anchor.before && { before: true }) }), 'Scene added.')
-                }}
-              >
-                + Add a scene to {a.title}
-              </button>
-            </section>
+            <div className="filmacts-act-head">
+              <button className="link-btn mono small" onClick={toggle} aria-expanded={open} aria-label={`${open ? 'Collapse' : 'Expand'} ${a.title}`}>{open ? '▾' : '▸'}</button>
+              <span className="mono small dim">Act {ai + 1}</span>
+              <input className="filmacts-act-title" value={a.title} aria-label={`Act ${ai + 1} title`} onChange={(e) => patchAct(a.id, { title: e.target.value })} onBlur={() => saveActs(acts)} />
+              <input className="filmacts-act-min mono small" type="number" min="1" value={a.minutes} aria-label={`Act ${ai + 1} minutes`} onChange={(e) => patchAct(a.id, { minutes: e.target.value })} onBlur={() => saveActs(acts)} />
+              <span className="mono small dim">min</span>
+              <span className="filmacts-act-bar" title={`${st.finished} of ${st.shots} shots finished`}><span style={{ width: `${pct}%`, background: STATUS_COLOR.finished }} /></span>
+              <span className="mono small dim">{list.length} scenes · {st.shots} shots · {clock(st.seconds)}</span>
+              <button className="link-btn mono small" onClick={() => removeAct(a)} disabled={acts.length < 2}>remove</button>
+            </div>
           )
-        })}
-      </div>
+        }}
+        renderActFooter={(group) => group.act.id ? (
+          <button className="link-btn mono small filmacts-add-scene" onClick={() => {
+            const anchor = anchorFor(group.act.id)
+            act(() => P().editScene(v.id, anchor.sceneId, { add: true, actId: group.act.id, ...(anchor.before && { before: true }) }), 'Scene added.')
+          }}>+ Add a scene to {group.act.title}</button>
+        ) : null}
+        renderSceneActions={(sc, i) => (
+          <span className="filmacts-scene-tools">
+            <select value={sc.actId || ''} aria-label={`Act of scene ${i + 1}`} onChange={(e) => act(() => P().editScene(v.id, sc.id, { actId: e.target.value }))}>
+              {!sc.actId && <option value="">Unassigned</option>}
+              {acts.map((x, xi) => <option key={x.id} value={x.id}>Act {xi + 1}</option>)}
+            </select>
+            <button className="link-btn mono small" disabled={i === 0} onClick={() => act(() => P().editScene(v.id, sc.id, { move: -1 }))} aria-label={`Move scene ${i + 1} up`}>↑</button>
+            <button className="link-btn mono small" disabled={i === scenes.length - 1} onClick={() => act(() => P().editScene(v.id, sc.id, { move: 1 }))} aria-label={`Move scene ${i + 1} down`}>↓</button>
+          </span>
+        )}
+      />
       <button className="link-btn mono small" onClick={() => saveActs([...acts, { title: `Act ${acts.length + 1}`, minutes: 10 }])}>
         + Add an act
       </button>

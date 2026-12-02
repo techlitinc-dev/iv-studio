@@ -4,14 +4,15 @@
 #   blender --python previz_build.py -- <bundleDir> --gui
 #
 # Each film scene becomes an editable blockout: every shot on the timeline, a
-# camera per shot (bound to markers), mannequins performing their blocking, and
-# set dressing inferred from the location and action. --split also saves each
-# film scene as a ready-to-open .blend before any optional rendering.
+# camera per beat (bound to markers), placeholder people, synchronized reference
+# strips, and either a story-derived template or a literal agent-designed JSON
+# scene. The fixed executor only interprets structured instructions; agents never
+# write scene-building code. --split saves each film scene as its own .blend.
 #
-# Headless (no --gui): each shot's frame range renders to out/shot_<label>.mp4
-# (Workbench solid grey, 24 fps, H.264) and out/previz.json lists what was made
-# — Techlit Studio imports that folder back. With --gui nothing renders: the
-# person gets the built scene to move cameras and render themselves.
+# Headless (no --gui): each shot renders to out/shot_<label>.mp4, the whole scene
+# to out/previz_scene_<NN>.mp4 (color-only Workbench, H.264, burned-in timecode),
+# and out/previz.json lists what was made. With --gui only proof frames render:
+# the person gets the built scene to edit in Blender.
 # Progress lines start with IVS so the app can follow along.
 import json
 import math
@@ -65,6 +66,221 @@ def seconds_of(shot):
     return max(1.0, min(15.0, s))
 
 
+def stable_hash(text):
+    """FNV-1a: a deterministic number for scene/shot identity, so previz variety is stable across builds."""
+    value = 2166136261
+    for ch in str(text):
+        value = ((value ^ ord(ch)) * 16777619) % (2**32)
+    return value
+
+
+def shot_beats(shot, start):
+    source = shot.get("beats") or []
+    if not source:
+        source = [{"id": f"beat_{shot.get('id')}_1", "from": 0, "to": seconds_of(shot), "action": shot.get("action") or "", "camera": shot.get("camera") or ""}]
+    frames = int(round(seconds_of(shot) * FPS))
+    out = []
+    for i, beat in enumerate(source[:5]):
+        from_frame = max(0, min(frames - 1, int(round(float(beat.get("from") or 0) * FPS))))
+        to_frame = max(from_frame + 1, min(frames, int(round(float(beat.get("to") or seconds_of(shot)) * FPS))))
+        out.append({**beat, "id": beat.get("id") or f"beat_{shot.get('id')}_{i + 1}", "start": start + from_frame, "end": start + to_frame - 1})
+    return out
+
+
+def audio_entries(shot, start):
+    entries = []
+    voice = (shot.get("voiceLine") or {}).get("file")
+    if voice:
+        entries.append({"file": voice, "kind": "dialogue", "start": start, "end": start + int(round(seconds_of(shot) * FPS)) - 1, "volume": 1.0})
+    for kind in ("music", "ambience", "sfx"):
+        value = shot.get(kind)
+        if not value:
+            continue
+        values = value if isinstance(value, list) else [value]
+        for item in values:
+            if isinstance(item, str):
+                item = {"file": item}
+            if not isinstance(item, dict) or not item.get("file"):
+                continue
+            offset = int(round(float(item.get("from") or 0) * FPS))
+            length = int(round(float(item.get("to") or seconds_of(shot)) * FPS)) - offset
+            entries.append({"file": item["file"], "kind": kind, "start": start + offset, "end": start + offset + max(1, length) - 1, "volume": float(item.get("volume") or 1.0), "fadeIn": float(item.get("fadeIn") or 0), "fadeOut": float(item.get("fadeOut") or 0)})
+    for item in shot.get("audio") or []:
+        if not isinstance(item, dict) or not item.get("file"):
+            continue
+        kind = item.get("kind") or "sfx"
+        offset = int(round(float(item.get("from") or 0) * FPS))
+        length = int(round(float(item.get("to") or seconds_of(shot)) * FPS)) - offset
+        entries.append({"file": item["file"], "kind": kind, "start": start + offset, "end": start + offset + max(1, length) - 1, "volume": float(item.get("volume") or 1.0), "fadeIn": float(item.get("fadeIn") or 0), "fadeOut": float(item.get("fadeOut") or 0)})
+    return [entry for entry in entries if entry.get("file") and os.path.exists(entry["file"])]
+
+
+def scene_guide(film, scene_data, scene, shots):
+    scene_data = scene_data or {}
+    scene["ivs_scene_id"] = scene_data.get("id") or ""
+    scene["ivs_location"] = scene_data.get("location") or ""
+    scene["ivs_act_id"] = scene_data.get("actId") or ""
+    scene["ivs_shot_count"] = len(shots)
+    scene["ivs_duration_frames"] = sum(entry["end"] - entry["start"] + 1 for entry in shots)
+    location_name = str(scene_data.get("location") or "").lower()
+    location = next((loc for loc in film.get("locations") or [] if str(loc.get("name") or "").lower() == location_name), {})
+    act = next((act for act in film.get("acts") or [] if act.get("id") == scene_data.get("actId")), {})
+    lines = [
+        f"FILM: {film.get('name') or 'Untitled'}",
+        f"SCENE: {scene_data.get('heading') or 'Untitled scene'}",
+        f"Scene ID: {scene_data.get('id') or ''}",
+        f"Act: {act.get('title') or scene_data.get('actId') or 'Unassigned'}",
+        f"Location: {scene_data.get('location') or 'Not specified'}",
+        f"Location details: {location.get('description') or 'Not specified'}",
+        f"Time: {scene_data.get('time') or 'Not specified'}",
+        f"Shots: {len(shots)}",
+        f"Frames: {scene.frame_start}-{scene.frame_end} at {scene.render.fps} fps",
+        f"Cast: {', '.join(member.get('as') or member.get('name') or '' for member in film.get('cast') or []) or 'Not specified'}",
+        f"Scene animator instructions: {scene_data.get('animatorNotes') or 'None'}",
+        "",
+        "VSE CHANNELS",
+        "1: dialogue and production audio",
+        "2: muted existing takes (reference only)",
+        "3: exact dialogue text",
+        "4: scene/shot direction",
+        "",
+        "SHOT AND BEAT GUIDE"
+    ]
+    for entry in shots:
+        shot = entry["shot"]
+        lines.extend([
+            "",
+            f"SHOT {entry['label']} · frames {entry['start']}-{entry['end']}",
+            f"ID: {shot.get('id') or ''}",
+            f"Action: {shot.get('action') or ''}",
+            f"Blocking: {shot.get('staging') or 'Not specified'}",
+            f"Camera: {shot.get('camera') or 'Not specified'}",
+            f"Ends / handoff: {shot.get('ends') or 'Not specified'}",
+            f"People: {', '.join(entry.get('people') or []) or 'None'}",
+            f"Dialogue: {shot.get('speaker') or ''}: {shot.get('line') or ''}",
+            f"Animator instructions: {shot.get('animatorNotes') or 'None'}",
+            f"Audio assets: {len(audio_entries(shot, entry['start']))}"
+        ])
+        for beat in entry.get("beats") or []:
+            lines.append(f"  {beat.get('id')} · {beat['start']}-{beat['end']} · {beat.get('action') or ''} · camera: {beat.get('cameraNote') or shot.get('camera') or ''} · sound: {beat.get('sound') or ''}")
+    text = bpy.data.texts.new("SCENE_GUIDE")
+    text.write("\n".join(lines))
+
+
+def scene_brief(film, scene_data, scene, shots, compose=None):
+    """A production brief generated from the actual design, with the agent's own notes preserved."""
+    compose = compose or {}
+    location_name = str(scene_data.get("location") or "").lower()
+    location = next((loc for loc in film.get("locations") or [] if str(loc.get("name") or "").lower() == location_name), {})
+    act = next((act for act in film.get("acts") or [] if act.get("id") == scene_data.get("actId")), {})
+    lines = [
+        f"SCENE BRIEF — {scene_data.get('heading') or 'Untitled scene'}",
+        "=" * 72,
+        "",
+        "STORY CONTEXT",
+        f"Film: {film.get('name') or 'Untitled'}",
+        f"Act: {act.get('title') or scene_data.get('actId') or 'Unassigned'}",
+        f"Scene ID: {scene_data.get('id') or ''}",
+        f"Purpose / direction: {scene_data.get('animatorNotes') or 'Not specified'}",
+        f"Story change: {compose.get('storyChange') or 'See shot actions and beats below.'}",
+        "",
+        "LOCATION, TIME AND LOOK",
+        f"Place: {scene_data.get('location') or scene_data.get('heading') or 'Not specified'}",
+        f"Location details: {location.get('description') or 'Not specified'}",
+        f"Time: {scene_data.get('time') or (compose.get('environment') or {}).get('timeOfDay') or 'Not specified'}",
+        f"Weather / era / mood: {compose.get('weather') or 'Not specified'} / {compose.get('era') or 'Not specified'} / {compose.get('mood') or 'Not specified'}",
+        f"Lighting intent: {json.dumps(compose.get('environment') or {}, ensure_ascii=False)}",
+        f"Film look: {json.dumps(film.get('look') or {}, ensure_ascii=False)}",
+        "",
+        "SET INVENTORY — EVERY ITEM IS EDITABLE",
+    ]
+    objects = compose.get("objects") or []
+    if objects:
+        for spec in objects:
+            lines.append(f"- {spec.get('name') or spec.get('shape') or 'Object'}: {spec.get('shape') or 'cube'} at {spec.get('location') or [0, 0, 0]}; scale {spec.get('scale') or [1, 1, 1]}; purpose: {spec.get('purpose') or 'set piece'}")
+    for spec in compose.get("terrains") or []:
+        lines.append(f"- {spec.get('name') or 'Terrain'}: size {spec.get('size') or 40}, height {spec.get('height') or 4}, seed {spec.get('seed') or 1}")
+    for spec in compose.get("curves") or []:
+        lines.append(f"- {spec.get('name') or 'Curve'}: {len(spec.get('points') or [])} path points; {spec.get('purpose') or 'road / rail / line'}")
+    for spec in compose.get("scatters") or []:
+        lines.append(f"- {spec.get('name') or 'Scatter'}: {spec.get('count') or 0} linked {spec.get('shape') or 'cube'} instances; seed {spec.get('seed') or 1}")
+    if not any((objects, compose.get("terrains"), compose.get("curves"), compose.get("scatters"))):
+        lines.append("- Deterministic story-derived blockout; inspect the named IVS objects in the working scene.")
+    lines.extend(["", "CHARACTERS — PLACEHOLDERS ONLY"])
+    placeholders = compose.get("placeholders") or []
+    if placeholders:
+        for person in placeholders:
+            lines.append(f"- {person.get('name')}: role {person.get('role') or 'extra'}, color {person.get('color') or ROLE_COLORS.get(person.get('role'))}, height {person.get('height') or 1.8} m, start {person.get('location') or [0, 0, 0]}")
+            for pose in person.get("poses") or []:
+                lines.append(f"  Frame {pose.get('frame')}: {pose.get('pose') or 'stand'}")
+            for point in person.get("paths") or []:
+                lines.append(f"  Frame {point.get('frame')}: move to {point.get('location')}, facing {point.get('facing') or 0} degrees")
+    else:
+        named = sorted({name for entry in shots for name in entry.get("people") or []})
+        lines.append(f"- {', '.join(named) if named else 'None. This scene deliberately contains no character figures.'}")
+    lines.extend(["", "CAMERA PLAN AND TIMED BEATS"])
+    for entry in shots:
+        shot = entry["shot"]
+        lines.extend([
+            f"SHOT {entry['label']} — frames {entry['start']}-{entry['end']} ({seconds_of(shot):.2f}s)",
+            f"  Action: {shot.get('action') or 'Not specified'}",
+            f"  Blocking: {shot.get('staging') or 'Not specified'}",
+            f"  Camera intent: {shot.get('camera') or 'Not specified'}",
+            f"  Lens: {entry['camera'].data.lens:.1f} mm; camera object: {entry['camera'].name}",
+            f"  End / next-shot handoff: {shot.get('ends') or 'Not specified'}",
+        ])
+        for beat in entry.get("beats") or []:
+            lines.append(f"  {beat.get('id')}: {beat['start']}-{beat['end']} · {beat.get('action') or shot.get('action') or ''} · {beat['camera'].name}")
+    lines.extend(["", "AUDIO"])
+    any_audio = False
+    for entry in shots:
+        for audio in audio_entries(entry["shot"], entry["start"]):
+            any_audio = True
+            lines.append(f"- {audio['kind']}: frames {audio['start']}-{audio['end']}, volume {audio.get('volume') or 1.0}, file {audio['file']}")
+        if entry["shot"].get("line"):
+            any_audio = True
+            lines.append(f"- Dialogue at {entry['start']}: {entry['shot'].get('speaker') or 'Speaker'}: {entry['shot'].get('line')}")
+    for audio in compose.get("audio") or []:
+        any_audio = True
+        lines.append(f"- {audio.get('kind') or 'sfx'}: frames {audio.get('startFrame')}-{audio.get('endFrame')}, channel {audio.get('channel') or 1}, file {audio.get('file')}")
+    if not any_audio:
+        lines.append("- No production audio supplied.")
+    lines.extend([
+        "",
+        "CONTINUITY",
+        compose.get("continuity") or "Match recurring sets, props, screen direction, character positions and the previous/next shot handoffs listed above.",
+        "",
+        "AGENT SCENE NOTES",
+        compose.get("brief") or "No additional agent brief supplied.",
+        "",
+        f"TECHNICAL: frames {scene.frame_start}-{scene.frame_end} at {scene.render.fps} fps; {len(shots)} shots; revision {scene_data.get('previzRevision') or 1}.",
+        "Edit this brief in Blender, save the .blend, then ask the agent to read SCENE_BRIEF and revise the JSON scene design.",
+    ])
+    text = bpy.data.texts.get("SCENE_BRIEF") or bpy.data.texts.new("SCENE_BRIEF")
+    text.clear()
+    text.write("\n".join(lines))
+    for block in compose.get("textBlocks") or []:
+        name = str(block.get("name") or "").strip()
+        if not name or name == "SCENE_BRIEF":
+            continue
+        target = bpy.data.texts.get(name) or bpy.data.texts.new(name)
+        target.clear()
+        target.write(str(block.get("content") or ""))
+
+
+def production_notes(film):
+    text = bpy.data.texts.get("PRODUCTION_NOTES") or bpy.data.texts.new("PRODUCTION_NOTES")
+    text.clear()
+    text.write(str(film.get("productionNotes") or "\n".join([
+        f"PRODUCTION: {film.get('name') or 'Untitled'}",
+        f"Film ID: {film.get('id') or ''}",
+        f"Logline: {film.get('logline') or 'Not specified'}",
+        f"Look: {json.dumps(film.get('look') or {}, ensure_ascii=False)}",
+        "All people in these files are placeholders. Color-only previz; no depth or normal passes.",
+        "SCENE_BRIEF is the collaboration document in every scene file. Prompt_<shot> blocks carry exact shot prompts.",
+    ])))
+
+
 def grey_material(name, color):
     mat = bpy.data.materials.get(name)
     if mat:
@@ -85,30 +301,59 @@ def move_to_collection(obj, collection):
     collection.objects.link(obj)
 
 
-def add_mannequin(name, collection):
-    """A grey mannequin: torso, head and a nose cone that shows facing. Returns its root empty."""
+ROLE_COLORS = {
+    "hero": (0.12, 0.38, 0.82, 1.0),
+    "antagonist": (0.78, 0.12, 0.12, 1.0),
+    "crowd": (0.48, 0.50, 0.54, 1.0),
+    "extra": (0.43, 0.48, 0.20, 1.0),
+}
+
+
+def add_mannequin(name, collection, role=None, color=None, height=1.8, label=False):
+    """A clearly labelled placeholder, never a generated human. Returns its parent root."""
     root = bpy.data.objects.new(f"P_{name}", None)
     root.empty_display_type = "PLAIN_AXES"
     root.empty_display_size = 0.3
+    root["ivs_placeholder"] = True
+    root["ivs_role"] = role or "legacy"
     collection.objects.link(root)
+    body_color = tuple(color or ROLE_COLORS.get(role, GREY))
+    if len(body_color) == 3:
+        body_color = (*body_color, 1.0)
+    dark = tuple(v * 0.62 for v in body_color[:3]) + (1.0,)
 
-    def part(obj_name, add, color=GREY):
+    def part(obj_name, add, part_color=None):
         add()
         obj = bpy.context.active_object
         obj.name = f"{root.name}_{obj_name}"
         move_to_collection(obj, collection)
-        obj.data.materials.append(grey_material(f"IVS {obj_name if color == DARK else 'grey'}", color))
-        obj.color = color
+        part_color = tuple(part_color or body_color)
+        obj.data.materials.append(grey_material(f"IVS {root.name} {obj_name}", part_color))
+        obj.color = part_color
         obj.parent = root
         return obj
 
     part("torso", lambda: bpy.ops.mesh.primitive_cylinder_add(radius=0.17, depth=0.85, vertices=16, location=(0, 0, 0.95)))
     part("head", lambda: bpy.ops.mesh.primitive_uv_sphere_add(radius=0.14, segments=16, ring_count=12, location=(0, 0, 1.55)))
-    part("nose", lambda: bpy.ops.mesh.primitive_cone_add(radius1=0.06, radius2=0.0, depth=0.18, vertices=10, location=(0, 0.17, 1.55), rotation=(math.radians(90), 0, 0)), color=DARK)
+    part("nose", lambda: bpy.ops.mesh.primitive_cone_add(radius1=0.06, radius2=0.0, depth=0.18, vertices=10, location=(0, 0.17, 1.55), rotation=(math.radians(90), 0, 0)), DARK)
     for side, x in (("L", -0.09), ("R", 0.09)):
-        part(f"leg_{side}", lambda x=x: bpy.ops.mesh.primitive_cylinder_add(radius=0.065, depth=0.65, vertices=10, location=(x, 0, 0.35)), color=DARK)
+        part(f"leg_{side}", lambda x=x: bpy.ops.mesh.primitive_cylinder_add(radius=0.065, depth=0.65, vertices=10, location=(x, 0, 0.35)), dark)
     for side, x, angle in (("L", -0.25, -12), ("R", 0.25, 12)):
         part(f"arm_{side}", lambda x=x, angle=angle: bpy.ops.mesh.primitive_cylinder_add(radius=0.055, depth=0.7, vertices=10, location=(x, 0, 1.0), rotation=(0, math.radians(angle), 0)))
+    if label:
+        curve = bpy.data.curves.new(f"{root.name}_label", "FONT")
+        curve.body = str(name)
+        curve.size = 0.16
+        curve.align_x = "CENTER"
+        text = bpy.data.objects.new(f"{root.name}_label", curve)
+        text.location = (0, 0, 1.92)
+        text.rotation_euler = (math.radians(90), 0, 0)
+        curve.materials.append(grey_material(f"IVS {root.name} label", body_color))
+        text.color = body_color
+        text.parent = root
+        collection.objects.link(text)
+    factor = max(0.25, float(height or 1.8) / 1.8)
+    root.scale = (factor, factor, factor)
     return root
 
 
@@ -122,15 +367,25 @@ def scene_text(film, scene_data):
     return " ".join(str(part) for part in parts if part)
 
 
-def add_ground(collection, description=""):
+GROUND_TINTS = [
+    ((0.42, 0.42, 0.45, 1.0), (0.52, 0.52, 0.55, 1.0)),
+    ((0.36, 0.40, 0.48, 1.0), (0.45, 0.50, 0.58, 1.0)),
+    ((0.45, 0.38, 0.36, 1.0), (0.56, 0.47, 0.44, 1.0)),
+    ((0.36, 0.46, 0.40, 1.0), (0.45, 0.56, 0.50, 1.0)),
+    ((0.46, 0.44, 0.36, 1.0), (0.56, 0.53, 0.44, 1.0)),
+]
+
+
+def add_ground(collection, description="", seed=0):
     forest = any(word in description.lower() for word in ("forest", "pine", "woods", "moss", "fern"))
     sun_data = bpy.data.lights.new("IVS_Sun", "SUN")
     sun_data.energy = 3.0
     sun = bpy.data.objects.new("IVS_Sun", sun_data)
     sun.rotation_euler = (math.radians(50), 0, math.radians(30))
     collection.objects.link(sun)
-    ground = (0.2, 0.27, 0.13, 1.0) if forest else (0.42, 0.42, 0.45, 1.0)
-    floor = (0.28, 0.36, 0.16, 1.0) if forest else (0.52, 0.52, 0.55, 1.0)
+    tint = GROUND_TINTS[seed % len(GROUND_TINTS)]
+    ground = (0.2, 0.27, 0.13, 1.0) if forest else tint[0]
+    floor = (0.28, 0.36, 0.16, 1.0) if forest else tint[1]
     for name, size, z, color in (("IVS_Ground", 60, 0, ground), ("IVS_StageFloor", 12 if forest else 8, 0.005, floor)):
         bpy.ops.mesh.primitive_plane_add(size=size, location=(0, 0, z))
         obj = bpy.context.active_object
@@ -140,15 +395,478 @@ def add_ground(collection, description=""):
         obj.color = color
 
 
+def add_common_dressing(film, scene_data, collection, seed=0):
+    text = scene_text(film, scene_data).lower()
+    heading = str(scene_data.get("heading") or "").lower()
+    created = []
+
+    def box(name, location, dimensions, color=(0.42, 0.43, 0.46, 1.0)):
+        bpy.ops.mesh.primitive_cube_add(size=1, location=location)
+        obj = bpy.context.active_object
+        obj.name = name
+        obj.scale = dimensions
+        obj.data.materials.append(grey_material(f"IVS {name.rsplit('_', 1)[0]}", color))
+        obj.color = color
+        move_to_collection(obj, collection)
+        created.append(obj)
+        return obj
+
+    if any(word in text for word in ("room", "kitchen", "office", "studio", "bedroom", "interior", "house")):
+        door_x = -3.0 + (seed % 5) * 0.7
+        win_x = 0.5 + ((seed >> 2) % 5) * 0.6
+        box("Room_back_wall", (0, 4.2, 1.6), (4.5, 0.12, 1.6))
+        box("Room_left_wall", (-4.4, 0, 1.6), (0.12, 4.2, 1.6))
+        box("Room_right_wall", (4.4, 0, 1.6), (0.12, 4.2, 1.6))
+        box("Room_door", (door_x, 4.0, 1.1), (0.65, 0.16, 1.1), DARK)
+        box("Room_window", (win_x, 4.0, 1.8), (1.0, 0.08, 0.65), (0.2, 0.36, 0.5, 1.0))
+    if any(word in text for word in ("bus stop", "shelter", "bus station", "train station", "metro station")):
+        box("Shelter_back", (0, 2.2, 1.2), (2.8, 0.12, 1.2))
+        box("Shelter_roof", (0, 1.0, 2.5), (3.0, 1.5, 0.12))
+        box("Shelter_bench", (0, 1.6, 0.45), (1.8, 0.45, 0.12), DARK)
+        box("Stop_sign", (-2.3, 0.5, 1.4), (0.08, 0.08, 1.4), DARK)
+    if any(word in text for word in ("street", "city", "road", "alley")):
+        box("Street_road", (0, 0, 0.02), (3.2, 8.0, 0.02), DARK)
+        box("Street_left_building", (-5.0, 3.0, 2.5), (1.5, 3.0, 2.5))
+        box("Street_right_building", (5.0, 4.0, 3.5), (1.5, 3.0, 3.5))
+    if any(word in text for word in ("table", "desk", "workbench", "pottery")):
+        box("Work_table_top", (0, 0.8, 0.78), (1.1, 0.65, 0.08), DARK)
+        for x in (-0.85, 0.85):
+            for y in (0.35, 1.25):
+                box(f"Work_table_leg_{x}_{y}", (x, y, 0.38), (0.08, 0.08, 0.38), DARK)
+    if "chair" in text:
+        box("Chair_seat", (-1.2, 0.2, 0.48), (0.45, 0.45, 0.08), DARK)
+        box("Chair_back", (-1.2, 0.58, 0.85), (0.45, 0.08, 0.45), DARK)
+    if "bed" in text:
+        box("Bed_frame", (0, 0.8, 0.35), (1.1, 2.0, 0.25), DARK)
+        box("Bed_pillow", (0, 2.1, 0.62), (0.7, 0.35, 0.12))
+    if any(word in text for word in ("car", "vehicle", "bus")):
+        box("Vehicle_body", (2.5, 0.5, 0.65), (1.5, 3.0, 0.65))
+        box("Vehicle_cabin", (2.5, 0.7, 1.35), (1.25, 1.6, 0.55), (0.22, 0.3, 0.38, 1.0))
+    forest_words = ("forest", "pine", "woods", "trees")
+    if not created and heading.startswith("int"):
+        # a generic interior when the location names nothing we know: still a room, never empty ground
+        door_x = -3.0 + (seed % 5) * 0.7
+        win_x = 0.4 + ((seed >> 2) % 5) * 0.6
+        box("Room_back_wall", (0, 4.2, 1.6), (4.5, 0.12, 1.6))
+        box("Room_left_wall", (-4.4, 0, 1.6), (0.12, 4.2, 1.6))
+        box("Room_right_wall", (4.4, 0, 1.6), (0.12, 4.2, 1.6))
+        box("Room_door", (door_x, 4.0, 1.1), (0.65, 0.16, 1.1), DARK)
+        box("Room_window", (win_x, 4.0, 1.8), (1.0, 0.08, 0.65), (0.2, 0.36, 0.5, 1.0))
+    elif not created and heading.startswith("ext") and not any(word in text for word in forest_words):
+        # a generic skyline backdrop when the location names nothing we know: open ground, never a void
+        count = 3 + seed % 3
+        for i in range(count):
+            height = 1.5 + ((seed >> (i + 2)) % 5) * 0.7
+            x = -4 + i * (8 / max(1, count - 1))
+            box(f"Backdrop_{i}", (x, 7.5, height / 2), (1.2, 0.6, height / 2), (0.3 + 0.03 * i, 0.32, 0.36, 1.0))
+    return created
+
+
+def rgba(value, fallback=(0.55, 0.55, 0.58, 1.0)):
+    color = tuple(float(v) for v in (value or fallback))
+    return color if len(color) == 4 else (*color[:3], 1.0)
+
+
+def temperature_color(kelvin):
+    points = [(2000, (1.0, 0.35, 0.08)), (2700, (1.0, 0.55, 0.25)), (3200, (1.0, 0.68, 0.40)), (4500, (1.0, 0.85, 0.65)), (5600, (1.0, 1.0, 1.0)), (6500, (0.90, 0.95, 1.0)), (9000, (0.70, 0.82, 1.0))]
+    value = max(points[0][0], min(points[-1][0], float(kelvin)))
+    for (low_k, low), (high_k, high) in zip(points, points[1:]):
+        if low_k <= value <= high_k:
+            factor = (value - low_k) / (high_k - low_k)
+            return tuple(low[i] + (high[i] - low[i]) * factor for i in range(3))
+    return points[-1][1]
+
+
+def compose_shape(spec, collection):
+    """Execute one explicit object instruction; all scene choices remain in the JSON design."""
+    shape = str(spec.get("shape") or "cube").lower()
+    location = tuple(float(v) for v in (spec.get("location") or [0, 0, 0]))
+    rotation = tuple(math.radians(float(v)) for v in (spec.get("rotation") or [0, 0, 0]))
+    scale = tuple(float(v) for v in (spec.get("scale") or [1, 1, 1]))
+    color = rgba(spec.get("color"))
+    name = str(spec.get("name") or f"Compose_{shape}")
+    if shape == "text":
+        data = bpy.data.curves.new(name, "FONT")
+        data.body = str(spec.get("text") or spec.get("body") or name)
+        data.size = float(spec.get("textSize") or 0.5)
+        data.extrude = float(spec.get("extrude") or 0.005)
+        data.align_x = str(spec.get("align") or "CENTER").upper()
+        obj = bpy.data.objects.new(name, data)
+        obj.location = location
+        obj.rotation_euler = rotation
+        collection.objects.link(obj)
+    else:
+        if shape in ("cone", "mountain", "pyramid"):
+            bpy.ops.mesh.primitive_cone_add(vertices=int(spec.get("vertices") or 12), radius1=1, radius2=float(spec.get("topRadius") or 0), depth=1, location=location, rotation=rotation)
+        elif shape == "cylinder":
+            bpy.ops.mesh.primitive_cylinder_add(vertices=int(spec.get("vertices") or 16), radius=1, depth=1, location=location, rotation=rotation)
+        elif shape in ("sphere", "ball"):
+            bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=12, radius=1, location=location, rotation=rotation)
+        elif shape == "plane":
+            bpy.ops.mesh.primitive_plane_add(size=1, location=location, rotation=rotation)
+        else:
+            bpy.ops.mesh.primitive_cube_add(size=1, location=location, rotation=rotation)
+        obj = bpy.context.active_object
+        obj.name = name
+        move_to_collection(obj, collection)
+    obj.scale = scale
+    obj.data.materials.append(grey_material(f"IVS {obj.name}", color))
+    obj.color = color
+    for index, face_color in enumerate(spec.get("faceColors") or []):
+        obj.data.materials.append(grey_material(f"IVS {obj.name} face {index}", rgba(face_color)))
+    if spec.get("faceColors") and hasattr(obj.data, "polygons"):
+        for polygon in obj.data.polygons:
+            polygon.material_index = 1 + polygon.index % len(spec["faceColors"])
+    obj["ivs_design_type"] = shape
+    if spec.get("purpose"):
+        obj["ivs_purpose"] = str(spec["purpose"])
+    if spec.get("emission"):
+        mat = obj.data.materials[0]
+        bsdf = mat.node_tree.nodes.get("Principled BSDF") if mat.use_nodes else None
+        if bsdf:
+            socket = bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission")
+            if socket:
+                socket.default_value = color
+            strength = bsdf.inputs.get("Emission Strength")
+            if strength:
+                strength.default_value = float(spec["emission"])
+    for keyframe in spec.get("keyframes") or []:
+        frame = int(keyframe.get("frame") or 1)
+        if keyframe.get("location") is not None:
+            key(obj, frame, location=tuple(float(v) for v in keyframe["location"]))
+        if keyframe.get("rotation") is not None:
+            key(obj, frame, rotation=tuple(math.radians(float(v)) for v in keyframe["rotation"]))
+        if keyframe.get("scale") is not None:
+            obj.scale = tuple(float(v) for v in keyframe["scale"])
+            obj.keyframe_insert("scale", frame=frame)
+    return obj
+
+
+def compose_curve(spec, collection):
+    name = str(spec.get("name") or "Path")
+    points = spec.get("points") or []
+    if len(points) < 2:
+        raise ValueError(f"Curve {name} needs at least two path points.")
+    data = bpy.data.curves.new(name, "CURVE")
+    data.dimensions = "3D"
+    data.resolution_u = 16
+    data.bevel_depth = float(spec.get("bevelDepth") or 0.08)
+    data.bevel_resolution = 2
+    spline = data.splines.new("POLY")
+    spline.points.add(len(points) - 1)
+    for point, value in zip(spline.points, points):
+        point.co = (*[float(v) for v in value[:3]], 1.0)
+    data.path_duration = 100
+    obj = bpy.data.objects.new(name, data)
+    collection.objects.link(obj)
+    color = rgba(spec.get("color"), DARK)
+    data.materials.append(grey_material(f"IVS {name}", color))
+    obj.color = color
+    vehicle = spec.get("vehicle") or {}
+    if vehicle.get("object"):
+        target = bpy.data.objects.get(vehicle["object"]) or bpy.data.objects.get(f"P_{vehicle['object']}")
+        if target:
+            con = target.constraints.new("FOLLOW_PATH")
+            con.target = obj
+            con.use_fixed_location = True
+            con.use_curve_follow = True
+            con.forward_axis = "FORWARD_Y"
+            con.up_axis = "UP_Z"
+            start = int(vehicle.get("startFrame") or 1)
+            end = int(vehicle.get("endFrame") or start + 100)
+            con.offset_factor = float(vehicle.get("from") or 0)
+            con.keyframe_insert("offset_factor", frame=start)
+            con.offset_factor = float(vehicle.get("to") if vehicle.get("to") is not None else 1)
+            con.keyframe_insert("offset_factor", frame=end)
+    return obj
+
+
+def compose_terrain(spec, collection):
+    import random
+
+    name = str(spec.get("name") or "Terrain")
+    size = spec.get("size") or 40
+    sx, sy = (float(size), float(size)) if isinstance(size, (int, float)) else (float(size[0]), float(size[1]))
+    height = float(spec.get("height") or 4)
+    roughness = float(spec.get("roughness") or 1)
+    seed = int(spec.get("seed") or 1)
+    grid = max(8, min(64, int(spec.get("grid") or 32)))
+    rng = random.Random(seed)
+    phase = rng.uniform(-math.pi, math.pi)
+    vertices = []
+    faces = []
+    road_cut = float(spec.get("roadCut") or 0)
+    for y in range(grid + 1):
+        for x in range(grid + 1):
+            px = (x / grid - 0.5) * sx
+            py = (y / grid - 0.5) * sy
+            wave = math.sin(px * 0.19 + phase) * math.cos(py * 0.17 - phase) + 0.45 * math.sin((px + py) * 0.31 + seed)
+            pz = height * wave * roughness
+            if road_cut and abs(px) < road_cut:
+                pz *= abs(px) / road_cut * 0.12
+            vertices.append((px, py, pz))
+    for y in range(grid):
+        for x in range(grid):
+            a = y * (grid + 1) + x
+            faces.append((a, a + 1, a + grid + 2, a + grid + 1))
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(vertices, [], faces)
+    mesh.update()
+    obj = bpy.data.objects.new(name, mesh)
+    obj.location = tuple(float(v) for v in (spec.get("location") or [0, 0, 0]))
+    collection.objects.link(obj)
+    color = rgba(spec.get("color"), (0.32, 0.38, 0.27, 1.0))
+    mesh.materials.append(grey_material(f"IVS {name}", color))
+    obj.color = color
+    return obj
+
+
+def compose_scatter(spec, collection):
+    import random
+
+    count = max(0, min(10000, int(spec.get("count") or 0)))
+    if not count:
+        return []
+    rng = random.Random(int(spec.get("seed") or 1))
+    area = spec.get("area") or {}
+    if isinstance(area, list):
+        xmin, xmax, ymin, ymax = [float(v) for v in area[:4]]
+    else:
+        width = float(area.get("width") or 10)
+        length = float(area.get("length") or area.get("height") or 10)
+        cx, cy = float(area.get("x") or 0), float(area.get("y") or 0)
+        xmin, xmax, ymin, ymax = cx - width / 2, cx + width / 2, cy - length / 2, cy + length / 2
+    scale_range = spec.get("scaleRange") or [0.8, 1.2]
+    if isinstance(scale_range, (int, float)):
+        scale_range = [float(scale_range), float(scale_range)]
+    base_scale = spec.get("scale") or [1, 1, 1]
+    color_range = spec.get("colorRange") or [spec.get("color") or [0.4, 0.45, 0.35, 1.0]] * 2
+    name = str(spec.get("name") or "Scatter")
+    created = []
+    for i in range(count):
+        factor = rng.uniform(float(scale_range[0]), float(scale_range[1]))
+        item_spec = {**spec, "name": f"{name}_{i:04d}", "location": [rng.uniform(xmin, xmax), rng.uniform(ymin, ymax), float(spec.get("z") or 0)], "rotation": [0, 0, rng.uniform(0, 360)], "scale": [float(v) * factor for v in base_scale], "color": color_range[0] if i == 0 else color_range[rng.randrange(len(color_range))], "keyframes": []}
+        if i == 0:
+            obj = compose_shape(item_spec, collection)
+        else:
+            obj = created[0].copy()
+            obj.data = created[0].data
+            obj.name = item_spec["name"]
+            collection.objects.link(obj)
+            obj.location = item_spec["location"]
+            obj.rotation_euler = tuple(math.radians(v) for v in item_spec["rotation"])
+            obj.scale = item_spec["scale"]
+            obj.color = rgba(item_spec["color"])
+        created.append(obj)
+    return created
+
+
+def pose_placeholder(root, frame, pose, facing=None):
+    pose = str(pose or "stand").lower()
+    arms = {side: next((child for child in root.children if child.name.endswith(f"_arm_{side}")), None) for side in ("L", "R")}
+    legs = {side: next((child for child in root.children if child.name.endswith(f"_leg_{side}")), None) for side in ("L", "R")}
+    for side, arm in arms.items():
+        if not arm:
+            continue
+        sign = -1 if side == "L" else 1
+        angles = {
+            "stand": (0, math.radians(sign * 12), 0),
+            "sit": (math.radians(-25), math.radians(sign * 12), 0),
+            "walk": (math.radians(sign * 28), 0, 0),
+            "run": (math.radians(sign * 58), 0, 0),
+            "point": (math.radians(-90) if side == "R" else 0, math.radians(sign * 12), 0),
+            "carry": (math.radians(-68), math.radians(sign * 18), 0),
+            "crouch": (math.radians(-35), 0, 0),
+            "turn-away": (0, math.radians(sign * 12), 0),
+        }
+        key(arm, frame, rotation=angles.get(pose, angles["stand"]))
+    for side, leg in legs.items():
+        if not leg:
+            continue
+        sign = -1 if side == "L" else 1
+        angle = 72 if pose == "sit" else 45 if pose == "crouch" else sign * (35 if pose == "run" else 22 if pose == "walk" else 0)
+        key(leg, frame, rotation=(math.radians(angle), 0, 0))
+    if facing is not None or pose == "turn-away":
+        degrees = float(facing or 0) + (180 if pose == "turn-away" else 0)
+        key(root, frame, rotation=(0, 0, math.radians(-degrees)))
+
+
+def compose_placeholder(spec, collection):
+    name = str(spec.get("name") or "Extra")
+    root = add_mannequin(name, collection, role=spec.get("role"), color=spec.get("color"), height=spec.get("height") or 1.8, label=spec.get("label") is not False)
+    location = tuple(float(v) for v in (spec.get("location") or [0, 0, 0]))
+    root.location = location
+    root.rotation_euler = (0, 0, math.radians(-float(spec.get("facing") or 0)))
+    paths = spec.get("paths") or []
+    if not paths:
+        key(root, int(spec.get("fromFrame") or 1), location=location, rotation=root.rotation_euler)
+    for point in paths:
+        key(root, int(point.get("frame") or 1), location=tuple(float(v) for v in (point.get("location") or location)), rotation=(0, 0, math.radians(-float(point.get("facing") or 0))))
+    for item in spec.get("poses") or [{"frame": int(spec.get("fromFrame") or 1), "pose": spec.get("pose") or "stand"}]:
+        pose_placeholder(root, int(item.get("frame") or 1), item.get("pose"), item.get("facing"))
+    if spec.get("fromFrame") is not None or spec.get("toFrame") is not None:
+        visible_only(root, int(spec.get("fromFrame") or 1), int(spec.get("toFrame") or 1000000))
+    return root
+
+
+def compose_camera(spec, collection):
+    """Execute a free camera path with a separate animated look-at target."""
+    name = str(spec.get("name") or "ComposeCam")
+    data = bpy.data.cameras.new(name)
+    data.lens = float(spec.get("lens") or 35)
+    cam = bpy.data.objects.new(name, data)
+    collection.objects.link(cam)
+    aim = bpy.data.objects.new(f"{name}_aim", None)
+    aim.empty_display_size = 0.2
+    collection.objects.link(aim)
+    con = cam.constraints.new("TRACK_TO")
+    con.target = aim
+    con.track_axis = "TRACK_NEGATIVE_Z"
+    con.up_axis = "UP_Y"
+    keyframes = spec.get("keyframes") or []
+    if not keyframes:
+        keyframes = [{"frame": int(spec.get("startFrame") or 1), "location": spec.get("location") or [0, -5, 2], "lookAt": spec.get("lookAt") or [0, 0, 1], "lens": data.lens}]
+    for keyframe in keyframes:
+        frame = int(keyframe.get("frame") or 1)
+        key(cam, frame, location=tuple(float(v) for v in (keyframe.get("location") or spec.get("location") or [0, -5, 2])))
+        key(aim, frame, location=tuple(float(v) for v in (keyframe.get("lookAt") or spec.get("lookAt") or [0, 0, 1])))
+        if keyframe.get("lens") is not None:
+            data.lens = float(keyframe["lens"])
+            data.keyframe_insert("lens", frame=frame)
+    focus_name = spec.get("focusObject")
+    focus = bpy.data.objects.get(focus_name) or bpy.data.objects.get(f"P_{focus_name}") if focus_name else None
+    data.dof.use_dof = bool(focus or spec.get("focusDistance"))
+    data.dof.focus_object = focus or aim
+    data.dof.focus_distance = float(spec.get("focusDistance") or 5)
+    data.dof.aperture_fstop = float(spec.get("fStop") or 5.6)
+    cam["ivs_compose"] = True
+    for target, source in (("ivs_shot_id", "shotId"), ("ivs_beat_id", "beatId"), ("ivs_label", "label")):
+        cam[target] = str(spec.get(source) or "")
+    cam["ivs_frame_start"] = int(spec.get("startFrame") or 0)
+    cam["ivs_frame_end"] = int(spec.get("endFrame") or 0)
+    cam["ivs_design_index"] = int(spec.get("index") or 0)
+    return cam
+
+
+def compose_camera_for(cameras, shot, beat, label, used):
+    shot_id = str(shot.get("id") or "")
+    beat_id = str(beat.get("id") or "")
+    candidates = [cam for cam in cameras if cam.name not in used]
+    cam = next((cam for cam in candidates if cam.get("ivs_beat_id") and cam.get("ivs_beat_id") == beat_id), None)
+    cam = cam or next((cam for cam in candidates if cam.get("ivs_label") and cam.get("ivs_label") == label), None)
+    cam = cam or next((cam for cam in candidates if cam.get("ivs_shot_id") and cam.get("ivs_shot_id") == shot_id), None)
+    cam = cam or next((cam for cam in candidates if not cam.get("ivs_shot_id") and not cam.get("ivs_label") and not cam.get("ivs_beat_id")), None)
+    if cam:
+        used.add(cam.name)
+        cam["ivs_shot_id"] = shot_id
+        cam["ivs_label"] = label
+        cam["ivs_beat_id"] = beat_id
+        cam["ivs_frame_start"] = beat["start"]
+        cam["ivs_frame_end"] = beat["end"]
+    return cam
+
+
+def build_compose(scene_data, compose, collection):
+    """Interpret the agent's JSON design literally; no keyword-based set decisions."""
+    created = []
+    env = dict(compose.get("environment") or {})
+    preset = str(env.get("timeOfDay") or "").upper()
+    if preset == "NIGHT":
+        env = {"skyColor": [0.025, 0.035, 0.08, 1], "skyStrength": 0.18, "sunEnergy": 0.25, "sunColor": [0.45, 0.58, 1.0], **env}
+    elif preset == "GOLDEN":
+        env = {"skyColor": [0.65, 0.36, 0.18, 1], "skyStrength": 0.65, "sunEnergy": 2.2, "sunRotation": [72, 0, 35], "sunColor": [1.0, 0.58, 0.28], **env}
+    if env.get("ground") is not False:
+        ground = compose_shape({"name": "Ground", "shape": "plane", "scale": [float(env.get("groundSize") or 60)] * 3, "color": env.get("groundColor") or [0.42, 0.42, 0.45, 1]}, collection)
+        created.append(ground)
+    world = bpy.context.scene.world or bpy.data.worlds.new("IVS_World")
+    bpy.context.scene.world = world
+    world.use_nodes = True
+    sky = rgba(env.get("skyColor"), (0.12, 0.15, 0.20, 1.0))
+    world.color = sky[:3]
+    bg = world.node_tree.nodes.get("Background")
+    if bg:
+        bg.inputs["Color"].default_value = sky
+        bg.inputs["Strength"].default_value = float(env.get("skyStrength") or 0.8)
+    if env.get("sun") is not False:
+        sun_data = bpy.data.lights.new("Sun", "SUN")
+        sun_data.energy = float(env.get("sunEnergy") or 3.0)
+        sun_color = env.get("sunColor") or (temperature_color(env["sunTemperature"]) if env.get("sunTemperature") else (1, 1, 1))
+        sun_data.color = rgba(sun_color, (1, 1, 1, 1))[:3]
+        sun = bpy.data.objects.new("Sun", sun_data)
+        sun.rotation_euler = tuple(math.radians(float(v)) for v in (env.get("sunRotation") or [50, 0, 30]))
+        collection.objects.link(sun)
+        created.append(sun)
+    if env.get("fogDensity"):
+        world.mist_settings.use_mist = True
+        world.mist_settings.intensity = min(1.0, float(env["fogDensity"]))
+    for spec in compose.get("objects") or []:
+        created.append(compose_shape(spec, collection))
+    for spec in compose.get("curves") or []:
+        created.append(compose_curve(spec, collection))
+    for spec in compose.get("terrains") or []:
+        created.append(compose_terrain(spec, collection))
+    for spec in compose.get("scatters") or []:
+        created.extend(compose_scatter(spec, collection))
+    for spec in compose.get("placeholders") or []:
+        created.append(compose_placeholder(spec, collection))
+    cameras = [compose_camera({**spec, "index": i}, collection) for i, spec in enumerate(compose.get("cameras") or [])]
+    return created, cameras
+
+
+def add_compose_strips(scene, compose):
+    if not compose:
+        return
+    editor = scene.sequence_editor_create()
+    strips = getattr(editor, "strips", None)
+    if strips is None:
+        strips = editor.sequences
+    any_sound = False
+    for item in compose.get("audio") or []:
+        file = item.get("file")
+        if not file or not os.path.exists(file):
+            log(f"WARN compose audio is missing: {file}")
+            continue
+        start = int(item.get("startFrame") or 1)
+        end = max(start + 1, int(item.get("endFrame") or start + 1))
+        strip = strips.new_sound(str(item.get("name") or item.get("kind") or "Audio"), file, int(item.get("channel") or 5), start)
+        strip.frame_final_end = end
+        strip.volume = float(item.get("volume") or 1)
+        try:
+            strip.frame_offset_start = int(item.get("trimIn") or 0)
+            strip.frame_offset_end = int(item.get("trimOut") or 0)
+            strip.fade_in_duration = float(item.get("fadeIn") or 0)
+            strip.fade_out_duration = float(item.get("fadeOut") or 0)
+        except (AttributeError, TypeError):
+            pass
+        strip["ivs_audio_kind"] = item.get("kind") or "sfx"
+        any_sound = True
+    for item in compose.get("textStrips") or []:
+        start = int(item.get("startFrame") or 1)
+        end = max(start + 1, int(item.get("endFrame") or start + 1))
+        strip = strips.new_effect(str(item.get("name") or "Direction"), "TEXT", int(item.get("channel") or 6), start, length=end - start)
+        strip.text = str(item.get("text") or "")
+        if hasattr(strip, "font_size"):
+            strip.font_size = int(item.get("fontSize") or 24)
+        if hasattr(strip, "align_x"):
+            strip.align_x = "CENTER"
+        try:
+            strip.location = (float(item.get("x") or 0.5), float(item.get("y") or 0.08))
+        except (AttributeError, TypeError):
+            pass
+    if any_sound:
+        scene.render.ffmpeg.audio_codec = "AAC"
+
+
 def add_set_dressing(film, scene_data, collection):
     """A deterministic, editable location blockout inferred from the film's location and action notes."""
     import random
 
     text = scene_text(film, scene_data).lower()
+    seed = stable_hash(f"{film.get('id')}|{scene_data.get('id') or scene_data.get('heading') or 'scene'}")
+    created = add_common_dressing(film, scene_data, collection, seed)
     if not any(word in text for word in ("forest", "pine", "woods", "trees")):
-        return []
-    created = []
-    rng = random.Random(str(scene_data.get("id") or scene_data.get("heading") or "forest"))
+        return created
+    rng = random.Random(seed)
     bark = (0.2, 0.12, 0.07, 1.0)
     needles = (0.09, 0.22, 0.12, 1.0)
     fern = (0.16, 0.34, 0.12, 1.0)
@@ -242,13 +960,14 @@ def key(obj, frame, location=None, rotation=None):
         obj.keyframe_insert("rotation_euler", frame=frame)
 
 
-def animate_person(root, person, shot, start, end):
+def animate_person(root, person, shot, start, end, movement=True):
     x, y = float(person.get("x") or 0), float(person.get("y") or 0)
     facing = math.radians(-float(person.get("facing") or 0))
-    key(root, start, location=(x, y, 0), rotation=(0, 0, facing))
-    to = person.get("to")
-    if to:
-        key(root, end, location=(float(to.get("x") or x), float(to.get("y") or y), 0), rotation=(0, 0, facing))
+    if movement:
+        key(root, start, location=(x, y, 0), rotation=(0, 0, facing))
+        to = person.get("to")
+        if to:
+            key(root, end, location=(float(to.get("x") or x), float(to.get("y") or y), 0), rotation=(0, 0, facing))
     action = str(shot.get("action") or "").lower()
     arms = {side: next((child for child in root.children if child.name.endswith(f"_arm_{side}")), None) for side in ("L", "R")}
     if "left" in action and ("hand" in action or "arm" in action) and ("extend" in action or "outstretched" in action):
@@ -370,21 +1089,40 @@ def camera_from_text(text):
     return {"x": 0, "y": distance, "facing": 0, "lens": lens, "move": move, "height": height}
 
 
-def fallback_stage(shot, film):
-    """No numeric staging board: preserve the written blocking and camera instead of a generic lineup."""
+CAMERA_VARIANTS = [
+    {"x": 0.0, "y": -3.4, "facing": 0, "lens": "wide", "move": "static", "height": "eye"},
+    {"x": -1.2, "y": -4.6, "facing": 0, "lens": "normal", "move": "push", "height": "eye"},
+    {"x": 1.6, "y": -5.4, "facing": 0, "lens": "normal", "move": "static", "height": "low"},
+    {"x": -2.2, "y": -3.1, "facing": 0, "lens": "close", "move": "static", "height": "eye"},
+    {"x": 0.9, "y": -6.2, "facing": 0, "lens": "wide", "move": "arc-left", "height": "high"},
+    {"x": 0.0, "y": -4.0, "facing": 0, "lens": "medium", "move": "track-right", "height": "eye"},
+]
+
+
+def fallback_stage(shot, film, seed=0):
+    """No numeric staging board: preserve the written blocking and camera; otherwise vary the previz by shot."""
     names = shot.get("characters") or [m.get("as") for m in (film.get("cast") or []) if m.get("as")]
-    names = [n for n in names if n][:4] or ["Someone"]
+    names = [n for n in names if n][:4]
     staging = str(shot.get("staging") or "").lower()
     action = str(shot.get("action") or "").lower()
     moving_right = any(phrase in staging for phrase in ("moves toward screen-right", "moves from center-frame toward screen-right", "walks toward screen-right")) or "moving right" in action or "follows" in action
+    spread = 1.0 + (seed % 4) * 0.3
+    base_x = ((seed >> 3) % 5 - 2) * 0.5
     people = []
     for i, name in enumerate(names):
-        offset = (i - (len(names) - 1) / 2) * 1.4
-        x = (-1.7 if "screen-left" in staging else 0.0) + offset if moving_right else offset
+        offset = (i - (len(names) - 1) / 2) * 1.4 * spread
+        x = (-1.7 if "screen-left" in staging else base_x) + offset if moving_right else base_x + offset
         to = {"x": 1.7 + offset, "y": 0.0} if moving_right else None
         facing_right = moving_right or ("facing screen-right" in staging and not ("arms" in action and ("open" in action or "spread" in action)))
-        people.append({"name": name, "x": x, "y": 0.0, "facing": 90 if facing_right else 180, "to": to})
-    return {"people": people, "camera": camera_from_text(shot.get("camera"))}
+        facing = 90 if facing_right else 180
+        if "turns away" in action or "back to the camera" in action:
+            facing = 0
+        elif "in profile" in action or "side profile" in action:
+            facing = 90
+        people.append({"name": name, "x": x, "y": 0.0, "facing": facing, "to": to})
+    note = str(shot.get("camera") or "").strip()
+    camera = camera_from_text(note) if note else dict(CAMERA_VARIANTS[seed % len(CAMERA_VARIANTS)])
+    return {"people": people, "camera": camera}
 
 
 def configure_render(scene, aspect):
@@ -455,14 +1193,20 @@ def add_prompt_block(shot, label, cam):
     cam["ivs_line"] = shot.get("line") or ""
     cam["ivs_animator_notes"] = shot.get("animatorNotes") or ""
     cam["ivs_seconds"] = seconds_of(shot)
+    cam["ivs_ends"] = shot.get("ends") or ""
+    cam["ivs_intent"] = json.dumps(shot.get("intent") or {}, ensure_ascii=False)
     text = bpy.data.texts.new(f"Prompt_{label.replace('.', '_')}")
     notes = [
         f"SHOT {label}",
+        f"Shot ID: {shot.get('id') or ''}",
         f"Action: {shot.get('action') or ''}",
         f"Blocking: {shot.get('staging') or ''}",
         f"Camera: {shot.get('camera') or ''}",
+        f"Ends / handoff: {shot.get('ends') or ''}",
         f"Dialogue: {shot.get('speaker') or ''}: {shot.get('line') or ''}",
         f"Animator instructions: {shot.get('animatorNotes') or ''}",
+        f"Intent: {json.dumps(shot.get('intent') or {}, ensure_ascii=False)}",
+        f"Beats: {json.dumps(shot.get('beats') or [], ensure_ascii=False)}",
         "",
         "H3 PROMPT",
         shot.get("prompt") or "",
@@ -538,16 +1282,27 @@ def add_sound_and_takes(scene, shots):
         strip["ivs_shot_id"] = entry["shot"].get("id") or ""
         return strip
 
+    def audio_strip(entry, audio):
+        nonlocal any_sound
+        try:
+            strip = strips().new_sound(f"{'Line' if audio['kind'] == 'dialogue' else audio['kind']}_{entry['label']}", audio["file"], 1, audio["start"])
+            if hasattr(strip, "frame_final_end"):
+                strip.frame_final_end = audio["end"] + 1
+            strip.volume = audio.get("volume") or 1.0
+            if hasattr(strip, "fade_in_duration"):
+                strip.fade_in_duration = audio.get("fadeIn") or 0
+            if hasattr(strip, "fade_out_duration"):
+                strip.fade_out_duration = audio.get("fadeOut") or 0
+            strip["ivs_shot_id"] = entry["shot"].get("id") or ""
+            strip["ivs_audio_kind"] = audio["kind"]
+            any_sound = True
+        except Exception as exc:
+            log(f"WARN {audio['kind']} audio {entry['label']} could not be loaded: {exc}")
+
     for entry in shots:
         shot = entry["shot"]
-        voice = (shot.get("voiceLine") or {}).get("file")
-        if voice and os.path.exists(voice):
-            try:
-                strip = strips().new_sound(f"Line_{entry['label']}", voice, 1, entry["start"])
-                strip["ivs_shot_id"] = shot.get("id") or ""
-                any_sound = True
-            except Exception as exc:
-                log(f"WARN dialogue audio {entry['label']} could not be loaded: {exc}")
+        for audio in audio_entries(shot, entry["start"]):
+            audio_strip(entry, audio)
         take = take_path(shot)
         if take and os.path.exists(take):
             try:
@@ -578,13 +1333,25 @@ def add_sound_and_takes(scene, shots):
         scene.render.ffmpeg.audio_codec = "AAC"
 
 
-def add_storyboard_reference(bundle):
-    """Approved beat images in their own VSE-only scene. This scene is never the render scene."""
+def add_storyboard_reference(bundle, shots=None):
+    """Approved beat images, audio and cameras in their own reference-only VSE scene."""
     manifest_path = os.path.join(bundle, "storyboard.json")
     if not os.path.exists(manifest_path):
         return None
     with open(manifest_path, encoding="utf-8") as fh:
         manifest = json.load(fh)
+    entries = {entry["shot"].get("id"): entry for entry in (shots or [])}
+    if entries:
+        manifest["shots"] = [shot for shot in manifest.get("shots") or [] if shot.get("shotId") in entries]
+        for shot in manifest["shots"]:
+            entry = entries[shot["shotId"]]
+            shot["startFrame"] = entry["start"] - 1
+            shot["endFrame"] = entry["end"]
+            for beat in shot.get("beats") or []:
+                matching = next((item for item in entry.get("beats") or [] if item.get("id") == beat.get("beatId")), None)
+                if matching:
+                    beat["fromFrame"] = matching["start"] - 1
+                    beat["toFrame"] = matching["end"]
     scene = bpy.data.scenes.new("IVS Storyboard Reference")
     scene["ivs_reference_only"] = True
     scene["ivs_storyboard_revision"] = manifest.get("storyboardRevision") or 1
@@ -598,13 +1365,33 @@ def add_storyboard_reference(bundle):
         strips = editor.sequences
     notes = ["IV STUDIO STORYBOARD — REFERENCE ONLY, NOT FINAL FRAMES", ""]
     last = 1
+    any_sound = False
     for shot in manifest.get("shots") or []:
-        scene.timeline_markers.new(f"Shot {shot.get('shotId')}", frame=int(shot.get("startFrame") or 0) + 1)
+        entry = entries.get(shot.get("shotId"))
+        start = int(shot.get("startFrame") or 0) + 1
+        marker = scene.timeline_markers.new(f"Shot {shot.get('shotId')}", frame=start)
+        if entry:
+            marker.camera = entry["camera"]
+            scene["ivs_scene_id"] = entry["shot"].get("sceneId") or entry["shot"].get("scene_id") or ""
+            for audio in audio_entries(entry["shot"], entry["start"]):
+                try:
+                    strip = strips.new_sound(f"Reference_{audio['kind']}_{entry['label']}", audio["file"], 2, audio["start"] + 1)
+                    if hasattr(strip, "frame_final_end"):
+                        strip.frame_final_end = audio["end"] + 1
+                    strip.volume = audio.get("volume") or 1.0
+                    strip["ivs_shot_id"] = entry["shot"].get("id") or ""
+                    any_sound = True
+                except Exception as exc:
+                    log(f"WARN reference audio could not be loaded: {exc}")
         for beat in shot.get("beats") or []:
             start = int(beat.get("fromFrame") or 0) + 1
             end = int(beat.get("toFrame") or 0) + 1
             beat_id = beat.get("beatId") or "beat"
-            scene.timeline_markers.new(str(beat_id), frame=start)
+            marker = scene.timeline_markers.new(str(beat_id), frame=start)
+            if entry and entry.get("beats"):
+                matching = next((item for item in entry["beats"] if item.get("id") == beat_id), None)
+                if matching and matching.get("camera"):
+                    marker.camera = matching["camera"]
             image = beat.get("image")
             if image:
                 path = os.path.abspath(os.path.join(bundle, image))
@@ -626,6 +1413,10 @@ def add_storyboard_reference(bundle):
             notes.extend([f"{shot.get('shotId')} / {beat_id} ({start}-{end - 1})", str(beat.get("action") or ""), str(beat.get("camera") or ""), f"Secondary motion: {json.dumps(beat.get('secondaryMotion') or {}, ensure_ascii=False)}", f"Status: {beat.get('status')}", ""])
             last = max(last, end - 1)
     scene.frame_end = max(1, last)
+    if shots:
+        scene.camera = shots[0]["camera"]
+    if any_sound:
+        scene.render.ffmpeg.audio_codec = "AAC"
     text = bpy.data.texts.new("ANIMATOR_NOTES")
     text.write("\n".join(notes))
     log(f"STORYBOARD {len(manifest.get('shots') or [])} shots -> IVS Storyboard Reference")
@@ -656,21 +1447,23 @@ def add_act_markers(scene, film, shots):
 
 
 def build(film, bundle=None, only=None):
-    """The whole film in the one (startup) scene — or just one film scene when `only` is a scene dict
-    (split mode builds one .blend per scene). Returns (scene, shots): each shot's camera,
-    frame range and who is in it."""
+    """Build the fixed executor's interpretation of a scene's JSON design, or the legacy story blockout."""
+    global FPS
     scene = bpy.context.scene
     scene.name = str(film.get("name") or "Film")[:60]
-    # the way home: the add-on's "Export to IV Studio" reads these to send renders back to their shots
     scene["ivs_bundle"] = bundle or ""
     scene["ivs_film_id"] = film.get("id") or ""
-    configure_render(scene, film.get("aspect") or "16:9")
-    for obj in list(scene.objects):  # the startup cube, camera and light — only this scene's, never other scenes'
+    only_compose = (only or {}).get("compose") or (only or {}).get("instructions")
+    FPS = int((only_compose or {}).get("fps") or film.get("fps") or 24)
+    configure_render(scene, (only_compose or {}).get("aspect") or film.get("aspect") or "16:9")
+    for obj in list(scene.objects):
         bpy.data.objects.remove(obj, do_unlink=True)
     collection = bpy.data.collections.new("IVS_Previz")
     scene.collection.children.link(collection)
     environment_scenes = [only] if only is not None else film.get("scenes") or []
-    add_ground(collection, " ".join(scene_text(film, data) for data in environment_scenes))
+    legacy_environments = [data for data in environment_scenes if not (data.get("compose") or data.get("instructions"))]
+    if legacy_environments:
+        add_ground(collection, " ".join(scene_text(film, data) for data in legacy_environments))
 
     shots = []
     cursor = 1
@@ -683,38 +1476,152 @@ def build(film, bundle=None, only=None):
         heading = scene_data.get("heading") or f"Scene {number}"
         log(f"BUILD scene {number} {heading}")
         scene_start = cursor
-        dressing = add_set_dressing(film, scene_data, collection)
+        compose = scene_data.get("compose") or scene_data.get("instructions")
+        if compose:
+            dressing, designed_cameras = build_compose(scene_data, compose, collection)
+        else:
+            dressing, designed_cameras = add_set_dressing(film, scene_data, collection), []
+        used_cameras = set()
         for j, shot in enumerate(scene_data.get("shots") or []):
             frames = max(1, int(round(seconds_of(shot) * FPS)))
             start, end = cursor, cursor + frames - 1
             label = f"{number}.{shot.get('shotNumber') or j + 1}"
-            stage = shot.get("stage") if (shot.get("stage") or {}).get("camera") else fallback_stage(shot, film)
-            cam = build_camera(f"Cam_{label}", stage.get("camera"), stage, collection, start, end)
-            cam["ivs_frame_start"] = start
-            cam["ivs_frame_end"] = end
+            shot_collection = bpy.data.collections.new(f"Shot_{label}")
+            shot_collection["ivs_shot_id"] = shot.get("id") or ""
+            shot_collection["ivs_label"] = label
+            collection.children.link(shot_collection)
+            stage = shot.get("stage") if (shot.get("stage") or {}).get("camera") else fallback_stage(shot, film, stable_hash(shot.get("id") or label))
+            base_spec = dict(stage.get("camera") or {})
+            cameras = []
+            for beat in shot_beats(shot, start):
+                spec = dict(base_spec)
+                if beat.get("camera"):
+                    override = camera_from_text(beat["camera"])
+                    for key_name in ("lens", "move", "height"):
+                        spec[key_name] = override[key_name]
+                camera_name = f"Cam_{label}" if len(shot_beats(shot, start)) == 1 else f"Cam_{label}_B{len(cameras) + 1}"
+                cam = compose_camera_for(designed_cameras, shot, beat, label, used_cameras) if compose else None
+                if cam and compose:
+                    move_to_collection(cam, shot_collection)
+                    aim = bpy.data.objects.get(f"{cam.name}_aim")
+                    if aim:
+                        move_to_collection(aim, shot_collection)
+                cam = cam or build_camera(camera_name, spec, stage, shot_collection, beat["start"], beat["end"])
+                cam["ivs_frame_start"] = beat["start"]
+                cam["ivs_frame_end"] = beat["end"]
+                cam["ivs_beat_id"] = beat.get("id") or ""
+                cameras.append({**beat, "cameraNote": beat.get("camera") or shot.get("camera") or "", "camera": cam})
+            cam = cameras[0]["camera"]
             add_prompt_block(shot, label, cam)
-            add_sketch(shot, label, index, collection)
+            add_sketch(shot, label, index, shot_collection)
             marker = scene.timeline_markers.new(f"Shot {label}", frame=start)
             marker.camera = cam
+            for beat in cameras[1:]:
+                beat_marker = scene.timeline_markers.new(str(beat.get("id") or "Beat"), frame=beat["start"])
+                beat_marker.camera = beat["camera"]
             people = []
-            for person in (stage.get("people") or [])[:4]:
-                root = add_mannequin(str(person.get("name") or "person"), collection)
-                animate_person(root, person, shot, start, end)
-                visible_only(root, start, end)
-                people.append(str(person.get("name") or "person"))
+            if not compose:
+                for person in (stage.get("people") or [])[:4]:
+                    root = add_mannequin(str(person.get("name") or "person"), shot_collection)
+                    animate_person(root, person, shot, start, end)
+                    for beat in cameras[1:]:
+                        animate_person(root, person, {**shot, "action": beat.get("action") or shot.get("action") or ""}, beat["start"], beat["end"], movement=False)
+                    visible_only(root, start, end)
+                    people.append(str(person.get("name") or "person"))
+            else:
+                people = [str(person.get("name")) for person in compose.get("placeholders") or []]
             if "butterfly" in f"{shot.get('action') or ''} {shot.get('staging') or ''}".lower():
-                add_butterfly(label, shot, collection, start, end)
-            add_label(label, collection, start, end)
-            shots.append({"shot": shot, "label": label, "camera": cam, "start": start, "end": end, "people": people, "stage": stage, "sceneHeading": heading, "sceneAnimatorNotes": scene_data.get("animatorNotes") or ""})
-            cursor = end + 2  # a beat between shots
+                add_butterfly(label, shot, shot_collection, start, end)
+            add_label(label, shot_collection, start, end)
+            shots.append({"shot": shot, "label": label, "camera": cam, "start": start, "end": end, "people": people, "stage": stage, "beats": cameras, "sceneId": scene_data.get("id") or "", "sceneHeading": heading, "sceneAnimatorNotes": scene_data.get("animatorNotes") or ""})
+            cursor = end + 2
             index += 1
         for obj in dressing:
             visible_only(obj, scene_start, max(scene_start, cursor - 2))
     scene.frame_start = 1
     scene.frame_end = max(1, cursor - 2)
+    if only is not None:
+        scene["ivs_revision"] = int(only.get("previzRevision") or 1)
+        scene["ivs_previous_blend"] = only.get("previousBlend") or ""
+        scene["ivs_previous_user_edited"] = bool(only.get("previousUserEdited"))
+        scene_guide(film, only, scene, shots)
+        scene_brief(film, only, scene, shots, only_compose)
+    production_notes(film)
     if shots:
         scene.camera = shots[0]["camera"]
     return scene, shots
+
+
+def slate_timecode(frame, fps):
+    total = max(0, int(frame) - 1)
+    seconds, number = divmod(total, int(fps or 24))
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}:{number:02d}"
+
+
+def slate_frame_change(scene, depsgraph=None):
+    frame = scene.frame_current
+    for obj in scene.objects:
+        if not obj.get("ivs_timecode_slate"):
+            continue
+        obj.hide_render = obj.parent != scene.camera or not (int(obj.get("ivs_slate_start") or 1) <= frame <= int(obj.get("ivs_slate_end") or 1))
+        width = obj.parent.data.sensor_width / max(1.0, obj.parent.data.lens)
+        height = width * scene.render.resolution_y / max(1, scene.render.resolution_x)
+        obj.location = (-0.46 * width, -0.43 * height, -1)
+        obj.data.size = 0.045 * height
+        obj.data.body = f"{obj.get('ivs_slate_label') or ''}  |  {slate_timecode(frame, scene.render.fps)}"
+
+
+def install_slates(scene, shots):
+    objects = []
+    for entry in shots:
+        beats = entry.get("beats") or [{"camera": entry["camera"], "start": entry["start"], "end": entry["end"]}]
+        for beat in beats:
+            cam = beat["camera"]
+            data = bpy.data.curves.new(f"Slate_{entry['label']}", "FONT")
+            data.size = 0.026
+            data.align_x = "LEFT"
+            label = f"{entry.get('sceneHeading') or 'Scene'} · {entry['label']}"[:58]
+            data.body = label
+            obj = bpy.data.objects.new(f"Slate_{entry['label']}_{beat['start']}", data)
+            obj.parent = cam
+            obj.location = (-0.47, -0.245, -1)
+            obj.rotation_euler = (0, 0, 0)
+            color = (1.0, 0.86, 0.42, 1.0)
+            data.materials.append(grey_material("IVS Slate", color))
+            obj.color = color
+            mat = data.materials[0]
+            bsdf = mat.node_tree.nodes.get("Principled BSDF") if mat.use_nodes else None
+            if bsdf:
+                socket = bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission")
+                if socket:
+                    socket.default_value = color
+                strength = bsdf.inputs.get("Emission Strength")
+                if strength:
+                    strength.default_value = 2.0
+            for attr in ("visible_shadow", "visible_diffuse", "visible_glossy", "visible_transmission", "visible_volume_scatter"):
+                if hasattr(obj, attr):
+                    setattr(obj, attr, False)
+            obj["ivs_timecode_slate"] = True
+            obj["ivs_slate_label"] = label
+            obj["ivs_slate_start"] = beat["start"]
+            obj["ivs_slate_end"] = beat["end"]
+            obj.hide_render = True
+            scene.collection.objects.link(obj)
+            objects.append(obj)
+    bpy.app.handlers.frame_change_pre.append(slate_frame_change)
+    slate_frame_change(scene)
+    return objects
+
+
+def remove_slates(scene, objects):
+    try:
+        bpy.app.handlers.frame_change_pre.remove(slate_frame_change)
+    except ValueError:
+        pass
+    for obj in objects:
+        bpy.data.objects.remove(obj, do_unlink=True)
 
 
 def render_shots(bundle, scene, shots, manifest):
@@ -722,6 +1629,9 @@ def render_shots(bundle, scene, shots, manifest):
     os.makedirs(out_dir, exist_ok=True)
     total = len(shots)
     fell_back = False
+    use_sequencer = scene.render.use_sequencer
+    scene.render.use_sequencer = False  # the working scene renders the 3D previz; the VSE is reference only
+    slates = install_slates(scene, shots)
     for i, entry in enumerate(shots):
         scene.camera = entry["camera"]
         scene.frame_start = entry["start"]
@@ -759,6 +1669,84 @@ def render_shots(bundle, scene, shots, manifest):
             "action": (shot.get("action") or "")[:160],
             "prompt": (shot.get("prompt") or "")[:200],
         })
+    remove_slates(scene, slates)
+    scene.render.use_sequencer = use_sequencer
+
+
+def render_scene_previz(bundle, scene, shots, manifest, number):
+    """One continuous color-only scene movie in addition to the exact per-shot guidance clips."""
+    if not shots:
+        return None
+    out_dir = os.path.join(bundle, "out")
+    os.makedirs(out_dir, exist_ok=True)
+    scene.frame_start = min(entry["start"] for entry in shots)
+    scene.frame_end = max(entry["end"] for entry in shots)
+    scene.camera = shots[0]["camera"]
+    scene.render.use_sequencer = False
+    slates = install_slates(scene, shots)
+    scene.render.filepath = os.path.join(out_dir, f"previz_scene_{number:02d}.mp4")
+    log(f"SCENE_RENDER {number} ({scene.frame_end - scene.frame_start + 1} frames)")
+    try:
+        bpy.ops.render.render(animation=True)
+    except Exception as err:
+        if scene.render.engine != "BLENDER_WORKBENCH":
+            raise
+        log(f"WARN Workbench scene render failed ({err})")
+        cycles_fallback(scene)
+        bpy.ops.render.render(animation=True)
+    remove_slates(scene, slates)
+    path = scene.render.filepath
+    if os.path.exists(path):
+        manifest.setdefault("scenePreviz", []).append({"scene": number, "file": os.path.basename(path), "frameStart": scene.frame_start, "frameEnd": scene.frame_end})
+        return path
+    return None
+
+
+def render_proof(scene, shots, out_dir, number):
+    if not shots:
+        return None
+    os.makedirs(out_dir, exist_ok=True)
+    first = min(entry["start"] for entry in shots)
+    last = max(entry["end"] for entry in shots)
+    middle = first + (last - first) // 2
+    frames = [("start", first), ("middle", middle), ("end", last)]
+    scene.render.resolution_x = 480
+    scene.render.resolution_y = 270
+    use_sequencer = scene.render.use_sequencer
+    scene.render.use_sequencer = False
+    slates = install_slates(scene, shots)
+    try:
+        scene.render.image_settings.media_type = "IMAGE"
+    except (AttributeError, TypeError):
+        scene.render.image_settings.file_format = "PNG"
+    primary = None
+    for label, frame in frames:
+        suffix = "" if label == "start" else f"_{label}"
+        path = os.path.join(out_dir, f"preview_scene_{number:02d}{suffix}.png")
+        scene.frame_start = frame
+        scene.frame_end = frame
+        scene.frame_set(frame)
+        for marker in sorted(scene.timeline_markers, key=lambda item: item.frame):
+            if marker.camera and marker.frame <= frame:
+                scene.camera = marker.camera
+        scene.render.filepath = path
+        try:
+            try:
+                bpy.ops.render.render(write_still=True)
+            except Exception as err:
+                if scene.render.engine != "BLENDER_WORKBENCH":
+                    raise
+                log(f"WARN Workbench preview failed ({err})")
+                cycles_fallback(scene)
+                bpy.ops.render.render(write_still=True)
+            if os.path.exists(path):
+                primary = primary or path
+                log(f"PROOF {path}")
+        except Exception as err:
+            log(f"WARN {label} preview could not be rendered: {err}")
+    remove_slates(scene, slates)
+    scene.render.use_sequencer = use_sequencer
+    return primary
 
 
 def wipe_scene(scene):
@@ -826,6 +1814,9 @@ def main():
         return value
 
     for sc in film.get("scenes") or []:
+        compose = sc.get("compose") or sc.get("instructions") or {}
+        for audio in compose.get("audio") or []:
+            audio["file"] = absolutize(audio.get("file"))
         for sh in sc.get("shots") or []:
             sh["sketch"] = absolutize(sh.get("sketch"))
             voice = sh.get("voiceLine") or {}
@@ -856,6 +1847,7 @@ def main():
         scene = bpy.context.scene
         manifest = {"app": "iv-studio", "film": {"id": film.get("id"), "name": film.get("name")}, "fps": FPS, "shots": []}
         scenes = film.get("scenes") or []
+        shots = []
         for i, scene_data in enumerate(scenes):
             number = scene_data.get("sceneNumber") or i + 1
             heading = scene_data.get("heading") or f"Scene {number}"
@@ -867,23 +1859,29 @@ def main():
                 scene.name = f"{number:02d} {heading}"[:60]
                 add_script_block({**film, "scenes": [scene_data]})
                 add_sound_and_takes(scene, shots)
+                add_compose_strips(scene, scene_data.get("compose") or scene_data.get("instructions"))
                 add_act_markers(scene, film, shots)
                 for entry in shots:
                     entry["sceneHeading"] = heading
-                path = os.path.join(scenes_dir, f"Scene_{number:02d}_{safe_file(heading)}.blend")
-                scene.render.filepath = os.path.join(out_dir, "previz.mp4")
-                reference = add_storyboard_reference(bundle)
+                revision = int(scene_data.get("previzRevision") or 1)
+                suffix = f"_v{revision}" if revision > 1 else ""
+                path = os.path.join(scenes_dir, f"Scene_{number:02d}_{safe_file(heading)}{suffix}.blend")
+                scene.render.filepath = os.path.join(out_dir, f"previz_scene_{number:02d}.mp4")
+                reference = add_storyboard_reference(bundle, shots)
                 save_blend(scene, path)
+                if gui:
+                    render_proof(scene, shots, out_dir, number)
                 log(f"WROTE {path}")
                 if not gui:
                     render_shots(bundle, scene, shots, manifest)
+                    render_scene_previz(bundle, scene, shots, manifest, number)
             except Exception as exc:
                 log(f"ERROR scene file {number} could not be written: {exc}")
                 traceback.print_exc()
             finally:
                 if reference is not None:
                     bpy.data.scenes.remove(reference)
-        add_storyboard_reference(bundle)
+        add_storyboard_reference(bundle, shots)
         if gui:
             log(f"GUI ready: {len(scenes)} scene files in {scenes_dir} — open one and work on it.")
             return
@@ -895,6 +1893,8 @@ def main():
     scene, shots = build(film, bundle)
     add_script_block(film)
     add_sound_and_takes(scene, shots)
+    for scene_data in film.get("scenes") or []:
+        add_compose_strips(scene, scene_data.get("compose") or scene_data.get("instructions"))
     add_act_markers(scene, film, shots)
     headings = {}
     cursor = 0
@@ -904,7 +1904,7 @@ def main():
             cursor += 1
     for entry in shots:
         entry["sceneHeading"] = headings.get(entry["label"])
-    add_storyboard_reference(bundle)
+    add_storyboard_reference(bundle, shots)
     if gui:
         out_dir = os.path.join(bundle, "out")
         os.makedirs(out_dir, exist_ok=True)

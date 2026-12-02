@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { normalizeBeats } from '../../../service/storyOperations'
 import { Cell } from './FilmBoard'
+import ProductionExplorer from './ProductionExplorer'
 import { fileUrl } from './edit/model'
 
 const P = () => window.ivstudio.productions
@@ -148,14 +149,14 @@ export default function StoryBuilder({ notify, filmShotToCreate, go }) {
         <>
           <div className="sb-grid">
             <aside className="sb-nav">
-              <div className="sb-section-head"><span className="mono small dim">STORY</span><button className="link-btn small" onClick={() => act(() => P().editScene(filmId, sceneId || film.scenes.at(-1)?.id || null, { add: true }), 'Scene added.')}>+ Scene</button></div>
-              {film.scenes.map((sc, sceneIndex) => (
-                <div className="sb-scene" key={sc.id}>
-                  <button className={`sb-scene-button ${sceneId === sc.id ? 'on' : ''}`} onClick={() => { setSceneId(sc.id); setShotId(sc.shots[0]?.id || null) }}><span className="mono small">S{sceneIndex + 1}</span> {sc.heading || sc.location}<span className="dim small"> · {sc.shots.length}</span></button>
-                  {sceneId === sc.id && sc.shots.map((sh, i) => <button key={sh.id} className={`sb-shot-link ${shotId === sh.id ? 'on' : ''}`} onClick={() => setShotId(sh.id)}>{i + 1}. {sh.action || 'Untitled shot'}<span className="dim"> · {sh.seconds}s</span></button>)}
-                  {sceneId === sc.id && <button className="link-btn small sb-add-shot" onClick={() => act(() => P().editShot(filmId, sc.id, sc.shots.at(-1)?.id || null, { add: true, action: '', seconds: 5 }), 'Shot added.')}>+ Shot</button>}
-                </div>
-              ))}
+              <ProductionExplorer
+                film={film}
+                sceneId={sceneId}
+                shotId={shotId}
+                onSelect={(nextSceneId, nextShotId) => { setSceneId(nextSceneId); setShotId(nextShotId) }}
+                onAddScene={() => act(() => P().editScene(filmId, sceneId || film.scenes.at(-1)?.id || null, { add: true }), 'Scene added.')}
+                onAddShot={scene ? () => act(() => P().editShot(filmId, scene.id, scene.shots.at(-1)?.id || null, { add: true, action: '', seconds: 5 }), 'Shot added.') : null}
+              />
             </aside>
             <main className="sb-editor">
               {scene && <section className="sb-contract">

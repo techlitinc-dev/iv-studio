@@ -96,6 +96,22 @@ await ok('editing one beat stales only its image and useImage hands the approved
   fs.rmSync(dataDir, { recursive: true, force: true })
 })
 
+await ok('split-scene storyboard frames are rebased to the selected scene timeline', () => {
+  const film = { scenes: [
+    { id: 'room', shots: [{ id: 'room-shot', seconds: 3, action: 'Maya waits.' }] },
+    { id: 'forest', shots: [{ id: 'forest-shot', seconds: 6, action: 'Theo runs.' }] }
+  ] }
+  const full = storyboardManifest(film)
+  const local = storyboardManifest({ ...film, scenes: [film.scenes[1]] }, (file) => file, { local: true })
+  assert.equal(full.shots[1].startFrame, 73)
+  assert.equal(full.shots[1].beats[0].fromFrame, 73)
+  assert.equal(local.shots[0].startFrame, 0)
+  assert.equal(local.shots[0].endFrame, 144)
+  assert.equal(local.shots[0].beats[0].fromFrame, 0)
+  assert.equal(local.shots[0].beats[0].toFrame, 144)
+  assert.equal(local.shots[0].sceneId, 'forest')
+})
+
 const python = spawnSync('python3', ['test/blender_storyboard.py'], { encoding: 'utf8' })
 if (python.status !== 0) throw new Error(python.stderr || python.stdout)
 process.stdout.write(python.stdout)

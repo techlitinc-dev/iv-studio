@@ -1442,31 +1442,56 @@ app.whenReady().then(() => {
   // out/, and this watch attaches them as guidance videos (and tells the Blender page)
   blender.watchExports((e) => send('blender:changed', e))
   const blenderMcpProcess = new Blender({ dataDir: DATA, resourcesDir: resourcesDir(path.join(app.getAppPath(), 'resources')), films: () => productions, characters: () => studio.characters(), getExe: () => readSettings(BASE).blenderPath || null, saveExe: (p) => writeSettings({ blenderPath: p }, BASE), version: app.getVersion(), exportsDir: path.join(DATA, 'blender', 'mcp-exports') })
-  const blenderMcp = new BlenderMcp({ dataDir: DATA, blender: blenderMcpProcess, films: () => productions, onChange: (operation) => send('blender-mcp:changed', operation) })
+  let blenderAwake = null
+  const blenderMcp = new BlenderMcp({
+    dataDir: DATA,
+    blender: blenderMcpProcess,
+    films: () => productions,
+    onChange: (operation) => send('blender-mcp:changed', operation),
+    onPower: (active) => {
+      if (active && blenderAwake === null) blenderAwake = powerSaveBlocker.start('prevent-app-suspension')
+      if (!active && blenderAwake !== null) (powerSaveBlocker.stop(blenderAwake), (blenderAwake = null))
+    }
+  })
   handle('blender-mcp:start', (filmId, opts) => blenderMcp.start(filmId, opts))
-  handle('blender-mcp:get', (id) => blenderMcp.get(id))
+  handle('blender-mcp:get', (id, opts = null) => opts ? blenderMcp.read(id, opts) : blenderMcp.get(id))
+  handle('blender-mcp:validate', (id, opts) => blenderMcp.validate(id, opts))
   handle('blender-mcp:list', (opts) => blenderMcp.list(opts))
   handle('blender-mcp:cancel', (id) => blenderMcp.cancel(id))
   handle('blender-mcp:resume', (id, opts) => blenderMcp.resume(id, opts))
   handle('blender-mcp:import', (id) => blenderMcp.importRenders(id))
-  handle('blender-mcp:folders', () => ({ exports: blenderMcpProcess.exportsDir, operations: blenderMcp.dir, manualExports: blender.exportsDir }))
+  handle('blender-mcp:report', (id) => blenderMcp.get(id).report)
+  handle('blender-mcp:open-report', (id) => { const report = blenderMcp.get(id).report; return report?.html ? shell.openPath(report.html) : '' })
+  handle('blender-mcp:folders', () => ({ exports: blenderMcpProcess.exportsDir, operations: blenderMcp.dir, reports: blenderMcp.reportsDir, designs: blenderMcp.designs.dir, assets: blenderMcp.designs.assetsDir, manualExports: blender.exportsDir }))
   let blenderHermes = null
-  const BLENDER_HERMES_PROMPT = `You are Hermes working inside Techlit Studio's Blender MCP dashboard. Use only the iv-studio MCP tools. Inspect the film and its storyboard before building. Use build_blender_scene for the requested scenes, defaulting to render:false unless the user explicitly asks for shot renders. Poll get_blender_build until it finishes. If a scene fails, keep successful scenes and use resume_blender_build only for failed or paused scenes after identifying the problem. Never approve storyboards, start final AI video renders, delete files, or spend money unless the user explicitly asked for that exact step. Finish with the operation id, ready .blend files, and any scene errors in one short summary.`
-  handle('blender-mcp:hermes', (idea) => {
+  const BLENDER_TOOL_RULES = `You are Hermes, the scene designer inside Techlit Studio. Build Blender previz only through iv-studio MCP structured JSON tools. Never write Python, scripts, scene-design files or code of any kind. Inspect get_film and get_storyboard first. The supplied filmId, sceneIds and shotIds are authoritative; never substitute another scene or build the whole film for a scene-specific request. For each scene call begin_scene, then design a detailed location with set_environment, create_terrain, create_objects, create_curve and scatter_objects as appropriate. Use create_placeholder only for named characters in the story; a character-less scene must contain no figures. Placeholders need role colors, labels, poses and timed walk paths. Give every shot/beat an explicit camera with create_camera, set_camera_preset or frame_subject, then call set_beat with exact inclusive local frames. Add dialogue, music, ambience and SFX with add_audio_strip when supplied, and direction with add_text_strip. Write a detailed SCENE_BRIEF with story context, location, set inventory, characters, camera plan, beats, audio and continuity. Preserve recurring locations using list_scene_assets, save_scene_asset and append_scene_asset. Never approve storyboards, start final AI video renders, delete files or spend money unless explicitly asked.`
+  const BLENDER_HERMES_PROMPT = `${BLENDER_TOOL_RULES} For this interactive build, finish the design with write_text_block, call save_blend (render only when requested), poll get_blender_build until complete, then validate_scene and render_preview for start/middle/end review. If validation fails, make targeted JSON design revisions and save a new revision; never overwrite user-edited files. Finish with the operation id, design id, .blend files, previews and warnings.`
+  const BLENDER_QUEUE_PROMPT = `${BLENDER_TOOL_RULES} You are designing exactly one scene in an unattended serial queue. The desktop process will save, validate and render it after your turn. Do NOT call save_blend, render_scene, build_blender_scene, queue_overnight, cancel or resume tools. Finish only after begin_scene and all environment, object, placeholder, camera, beat, audio and SCENE_BRIEF design calls are complete. Return the designId and a short scene inventory.`
+  const runBlenderHermes = (idea, systemPrompt, onDone = null) => {
     if (blenderHermes?.state().status === 'running') throw new Error('Hermes is already working on a Blender scene.')
     const exe = findHermes()
     if (!exe) throw new Error('Hermes is not installed. Install it from Settings → Agents first.')
     blenderHermes = startAgentRun({
-      engine: 'hermes',
-      exe,
-      idea: String(idea || '').trim(),
-      mcp: mcpCommand(),
-      model: readSettings(BASE).hermesModel || '',
-      agentName: 'Hermes (Blender MCP)',
-      systemPrompt: BLENDER_HERMES_PROMPT,
-      onChange: (state) => send('blender-mcp:hermes-event', state)
+      engine: 'hermes', exe, idea: String(idea || '').trim(), mcp: mcpCommand(), model: readSettings(BASE).hermesModel || '', agentName: 'Hermes (Blender MCP)', systemPrompt,
+      onChange: (state) => {
+        send('blender-mcp:hermes-event', state)
+        if (state.endedAt && onDone) onDone(state)
+      }
     })
-    return blenderHermes.state()
+    return blenderHermes
+  }
+  blenderMcp.designer = ({ filmId, sceneId, operationId, previousError, validationWarnings }) => new Promise((resolve, reject) => {
+    const idea = `Design film ${filmId}, scene ${sceneId}, for overnight operation ${operationId}. Previous error: ${previousError || 'none'}. Validation feedback: ${JSON.stringify(validationWarnings || [])}.`
+    try {
+      runBlenderHermes(idea, BLENDER_QUEUE_PROMPT, (state) => state.status === 'done' ? resolve(state) : reject(new Error(state.say || `Hermes ended with ${state.status}.`)))
+    } catch (error) {
+      reject(error)
+    }
+  })
+  blenderMcp.cancelDesigner = () => blenderHermes?.stop()
+  handle('blender-mcp:hermes', (idea, context = {}) => {
+    const requestContext = context.filmId ? `\n\nAuthoritative request context (use these exact IDs): ${JSON.stringify({ filmId: context.filmId, sceneIds: context.sceneIds || null, shotIds: context.shotIds || null, render: !!context.render, includeStoryboard: context.includeStoryboard !== false })}` : ''
+    return runBlenderHermes(idea, `${BLENDER_HERMES_PROMPT}${requestContext}`).state()
   })
   handle('blender-mcp:hermes-status', () => ({ installed: !!findHermes(), run: blenderHermes?.state() || null }))
   handle('blender-mcp:hermes-stop', () => {

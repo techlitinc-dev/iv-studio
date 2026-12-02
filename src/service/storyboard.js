@@ -19,11 +19,11 @@ export function storyboardPrompt(film, scene, shot, beat) {
   ].filter(Boolean).join(' ')
 }
 
-export function storyboardManifest(film, put = (file) => file) {
+export function storyboardManifest(film, put = (file) => file, { local = false } = {}) {
   const board = film.storyboard || {}
   const records = board.images || {}
   const batches = [...new Set(Object.values(records).map((r) => r.model).filter(Boolean))]
-  return {
+  const manifest = {
     schemaVersion: 1,
     storyboardRevision: board.revision || 1,
     sourceStoryRevision: board.sourceStoryRevision || film.revision || 1,
@@ -57,6 +57,23 @@ export function storyboardManifest(film, put = (file) => file) {
       return shots
     }, [])
   }
+  if (local) {
+    let cursor = 0
+    for (const shot of manifest.shots) {
+      const first = shot.startFrame
+      const duration = shot.endFrame - first
+      for (const beat of shot.beats) {
+        const from = beat.fromFrame - first
+        const to = beat.toFrame - first
+        beat.fromFrame = cursor + from
+        beat.toFrame = cursor + to
+      }
+      shot.startFrame = cursor
+      shot.endFrame = cursor + duration
+      cursor += duration + 1
+    }
+  }
+  return manifest
 }
 
 export class Storyboards {

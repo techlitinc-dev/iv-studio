@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { storyboardManifest } from './storyboard.js'
+import { applySceneDesign } from './blenderDesign.js'
 
 const run = promisify(execFile)
 
@@ -67,7 +68,7 @@ const slug = (s) =>
 // The bundle's film.json: the film view with every local file it mentions moved into media/ (relative
 // paths, so the bundle travels). files lists what to copy: { src, rel }. takes: also the shots' rendered
 // takes (final and picked preview), which can be big. Pure: no fs.
-export function bundleFilm(film, characters = [], { takes = false } = {}) {
+export function bundleFilm(film, characters = [], { takes = false, localStoryboard = false } = {}) {
   const files = []
   const used = new Set()
   const bySrc = new Map()
@@ -83,6 +84,7 @@ export function bundleFilm(film, characters = [], { takes = false } = {}) {
   }
   const json = JSON.parse(JSON.stringify(film))
   for (const sc of json.scenes || []) {
+    for (const audio of sc.compose?.audio || []) if (audio.file) audio.file = put(audio.file)
     for (const sh of sc.shots || []) {
       if (sh.sketch) sh.sketch = put(sh.sketch)
       if (sh.voiceLine?.file) sh.voiceLine = { ...sh.voiceLine, file: put(sh.voiceLine.file) }
@@ -105,7 +107,7 @@ export function bundleFilm(film, characters = [], { takes = false } = {}) {
     const pics = (c.pictures || []).filter((p) => typeof p === 'string')
     return { id: c.id, name: c.name, trigger: c.trigger || '', pictures: pics.slice(0, 1).map(put) }
   })
-  const storyboard = storyboardManifest(json, put)
+  const storyboard = storyboardManifest(json, put, { local: localStoryboard })
   return { film: json, files, storyboard }
 }
 
@@ -210,7 +212,7 @@ export class Blender {
   // split: build one .blend per scene (scenes/Scene_XX.blend) instead of one timeline. Shot labels always
   // keep the film's own numbering (scene 3's shot 4 stays 3.4 when other shots stay home), so clips
   // rendered from any subset still attach to their exact shots. Returns its summary.
-  async exportFilm(filmId, { takes = false, scenes = null, shots: shotIds = null, split = false, storyboard: includeStoryboard = true } = {}) {
+  async exportFilm(filmId, { takes = false, scenes = null, shots: shotIds = null, split = false, storyboard: includeStoryboard = true, designs = null, revisions = null, productionNotes = null } = {}) {
     if (!fs.existsSync(this.script)) throw new Error('The Blender script (resources/blender/previz_build.py) is missing from this install.')
     const films = this.films()
     const film = await films.view(filmId)
@@ -220,9 +222,11 @@ export class Blender {
       const picked = new Set(shotIds)
       sceneList = sceneList.map((sc) => ({ ...sc, shots: sc.shots.filter((sh) => picked.has(sh.id)) })).filter((sc) => sc.shots.length)
     }
+    if (designs) sceneList = sceneList.map((scene) => applySceneDesign(scene, designs[scene.id]))
+    if (revisions) sceneList = sceneList.map((scene) => revisions[scene.id] ? { ...scene, ...revisions[scene.id] } : scene)
     const shots = sceneList.reduce((n, sc) => n + (sc.shots || []).length, 0)
     if (!shots) throw new Error('Nothing to export: pick at least one scene with shots.')
-    const { film: json, files, storyboard } = bundleFilm({ ...film, scenes: sceneList }, this.characters(), { takes })
+    const { film: json, files, storyboard } = bundleFilm({ ...film, scenes: sceneList, productionNotes: productionNotes || film.productionNotes }, this.characters(), { takes, localStoryboard: sceneList.length === 1 })
     const dir = path.join(this.exportsDir, `${slug(film.name)}_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`)
     fs.mkdirSync(path.join(dir, 'media'), { recursive: true })
     let copied = 0
@@ -273,7 +277,7 @@ export class Blender {
       manifest = JSON.parse(fs.readFileSync(path.join(outDir, 'previz.json'), 'utf8'))
     } catch {}
     const byFile = new Map((manifest?.shots || []).map((s) => [s.file, s]))
-    const names = file ? [path.basename(file)] : fs.readdirSync(outDir).filter((f) => f.endsWith('.mp4'))
+    const names = file ? [path.basename(file)] : fs.readdirSync(outDir).filter((f) => f.endsWith('.mp4') && !f.startsWith('previz_scene_'))
     const attached = []
     const missed = []
     for (const name of names) {
@@ -351,6 +355,25 @@ export class Blender {
     } finally {
       this.building = null
     }
+  }
+
+  async inspectBlend(file, { textBlock = null, previews = null, frames = null } = {}) {
+    const exe = await this.exe()
+    if (!exe) throw new Error('Blender is required to inspect generated scene files.')
+    const script = path.join(path.dirname(this.script), 'validate_blend.py')
+    if (!fs.existsSync(script)) throw new Error('The Blender validation script is missing from this install.')
+    const args = ['-b', '--factory-startup', '--python', script, '--', file]
+    if (textBlock) args.push('--text', textBlock)
+    if (previews) args.push('--previews', previews)
+    if (frames?.length) args.push('--frames', frames.join(','))
+    const { stdout, stderr } = await this.exec(exe, args, { timeout: 300000, windowsHide: true, maxBuffer: 32 * 1024 * 1024 })
+    const match = /^IVS_VALIDATION\s+(\{.*\})\s*$/m.exec(String(stdout || ''))
+    if (!match) throw new Error(`Blender did not return scene validation data.${stderr ? `\n${String(stderr).slice(-1000)}` : ''}`)
+    const result = JSON.parse(match[1])
+    const number = /Scene_(\d+)/.exec(path.basename(file))?.[1] || '01'
+    const proof = path.join(path.dirname(file), '..', 'out', `preview_scene_${number}.png`)
+    const proofs = ['', '_middle', '_end'].map((suffix) => path.join(path.dirname(file), '..', 'out', `preview_scene_${number}${suffix}.png`)).filter((candidate) => fs.existsSync(candidate))
+    return { ...result, proof: fs.existsSync(proof) ? proof : null, proofs }
   }
 
   cancelBuild() {
