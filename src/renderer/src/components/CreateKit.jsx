@@ -1,4 +1,4 @@
-// Pieces Create's Video and Image sides share: the Video | Image selector under the banner, a step's heading,
+// Pieces Create's Video and Image sides share: the Video | Image selector above the steps, a step's heading,
 // an aspect ratio drawn as its shape, and the drop icon.
 
 // Video or Image, as two cards with their own picture.

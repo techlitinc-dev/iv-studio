@@ -18,6 +18,8 @@ import { harnessJson, isHarness, onPath } from './harness.js'
 import { FIRST_FRAME_LINE, firstLastLine, lintPrompt, withLine } from './lint.js'
 import { isPrevis } from './staging.js'
 import { llmConfig, openaiChat, openaiModels } from './llm.js'
+import { salvageJson } from './jsonanswer.js'
+export { salvageJson } from './jsonanswer.js'
 
 // The bundled ffmpeg, outside the asar in a packaged app (as in main and the MCP server).
 const unpacked = (p) => p && p.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`)
@@ -145,7 +147,7 @@ const MODE_RULES = {
 - A picture of a person gives the PERSON, not the scene: keep their face, hair, age, build, wardrobe and what they wear or carry, and nothing of the picture's background, place, light, framing or pose. The place, light, camera and action come from the idea and are new: describe them fresh in the shots, as if the picture had been taken somewhere else. If the idea names no place, choose one that fits the idea instead of the picture's background. A person's "retention" lists only identity and wardrobe, never setting, background, scene or lighting, and the summary never says the setting is kept. Only a picture of a place (no person in it), or an idea that asks for the same place ("here", "in this room", "same place"), sets the place. Every shot happens in the idea's place, [Shot 1] included: never open on the picture's place and cut away from it.
 - Each subject also has "backdrop": for a person or thing seen in a picture, what is behind them in that picture, in a few plain words (like "pyramids, sphinx, desert, tourists"); "" for a place. It isn't part of the prompt: Techlit Studio uses it to keep that backdrop out of the shots unless the idea asks for it.
 - In the shots, refer to those people and things as <Subject 1>, <Subject 2>, describing them in full at their first appearance. A subject who speaks is written "<Subject 2> (S1)".
-- Put one or two sentences of overall style in "style". The shots together run 350-500 words: each shot gives its composition, who is where and what they wear, the place and light, the action, the camera, and the sound.`
+- Put one or two sentences of overall style in "style". The shots together run 350-500 words: each shot gives its composition, who is where and what they wear, the place and light, the action, the camera, and the sound. Focus heavily on natural body movements: grounded foot contact, physical weight transfer, breathing, eyeline leading head turns before torso movement, hand/wrist articulation with objects, subtle cloth/hair inertia, and physical follow-through after spoken lines so mouths settle naturally.`
 }
 const AUDIO_RULE = `- For each <Audio N>, fill "audio": what it is for in the target video ("role", like "the voice-timbre reference for <Subject 1> (S1)" or "the background music") and how it is used ("relation": "reference" when only its voice, style or rhythm is followed, "partially_copy" when part of it is heard, "fully_copy" when it is the whole final soundtrack).`
 
@@ -315,7 +317,11 @@ export function systemPrompt({ mode = 'text', seconds = 5, character, sequence =
   if (mode === 'reference' && media.length) {
     const count = { picture: 0, video: 0, audio: 0 }
     const label = { picture: 'Picture', video: 'Video', audio: 'Audio' }
-    parts.push('Attached references, in order:\n' + media.map((m) => `<${label[m.kind]} ${++count[m.kind]}> (${isPrevis(m.file || m.path) ? 'video: a grey previs, for the camera move and blocking only' : `${m.kind}: ${path.basename(m.file || m.path || '')}`})`).join('\n'))
+    parts.push('Attached references, in order:\n' + media.map((m) => {
+      const tag = `<${label[m.kind]} ${++count[m.kind]}>`
+      const base = isPrevis(m.file || m.path) ? 'video: a grey previs, for the camera move and blocking only' : `${m.kind}: ${path.basename(m.file || m.path || '')}`
+      return `${tag} (${m.roleHint ? `${m.roleHint} — ${base}` : base})`
+    }).join('\n'))
     if (count.audio) parts.push(AUDIO_RULE)
     const p = media.filter((m) => m.kind === 'video').findIndex((m) => isPrevis(m.file || m.path)) + 1
     if (p) parts.push(PREVIS_RULE(p))
@@ -406,7 +412,7 @@ export function imagePlan(media, mode) {
     const file = m.file || m.path
     if (!file || !fs.existsSync(file)) continue
     if (m.kind === 'picture' && mode === 'frames' && k <= 2) plan.push({ file, label: k === 1 ? 'the first frame (the video opens exactly on it)' : 'the last frame (the video ends on it)' })
-    else if (m.kind === 'picture' && mode === 'reference') plan.push({ file, label: `<Picture ${k}>` })
+    else if (m.kind === 'picture' && mode === 'reference') plan.push({ file, label: m.roleHint ? `<Picture ${k}> (${m.roleHint})` : `<Picture ${k}>` })
     else if (m.kind === 'video' && mode === 'reference') {
       const what = isPrevis(file) ? ' (the grey previs: camera and blocking only)' : ''
       plan.push({ file, at: 0.15, label: `<Video ${k}>${what}, a frame near its start` }, { file, at: 0.6, label: `<Video ${k}>${what}, a frame later on` })
@@ -459,8 +465,11 @@ const LOOK_RULE_REFERENCE = `The images attached to this message are the referen
 const lookRule = (mode) => (mode === 'reference' ? LOOK_RULE_REFERENCE : LOOK_RULE)
 
 // What any writer is given for one prompt: the system text, the idea, the reference pictures and the JSON shape.
-async function promptRequest({ idea, mode, seconds, character, sequence, previous, media, guide, look = true, full = false }) {
+async function promptRequest({ idea, mode, seconds, character, sequence, previous, media, beats = [], guide, look = true, full = false }) {
   let user = `Idea: ${withName(idea, character)}`
+  if (Array.isArray(beats) && beats.length) {
+    user += `\n\nTimed beats to weave chronologically with natural body movements:\n` + beats.map((b, i) => `- Beat ${i + 1} (${b.from}s-${b.to}s): ${[b.framing, typeof b.camera === 'string' ? b.camera : b.camera?.movement, b.action, b.expression, b.eyeline && `eyeline: ${b.eyeline}`, b.dialogue && `dialogue: "${b.dialogue}"`].filter(Boolean).join('; ')}`).join('\n')
+  }
   if (previous) user += `\n\nThe previous shot, which this one continues from:\n${withName(previous, character)}`
   const shown = look ? await imagesFor(media, mode) : []
   const lastFrame = mode === 'frames' && media.filter((m) => m.kind === 'picture').length >= 2
@@ -575,14 +584,14 @@ export function keepIdeaMedium(prompt, idea) {
 
 // cpu: keep the model off the GPU (used while ComfyUI is rendering, so H3 keeps its VRAM). On the CPU the draft is
 // mended but not sent back for a second pass, which would double a slow write.
-export async function writeLocal({ idea, mode = 'text', seconds = 5, character, sequence = false, previous, media = [], model, cpu = false }) {
+export async function writeLocal({ idea, mode = 'text', seconds = 5, character, sequence = false, previous, media = [], beats = [], model, cpu = false }) {
   const info = await localWriterModel(model)
   const name = info.name
   // On the CPU (ComfyUI is rendering) the full-reference part of the guide makes a prompt take over five minutes,
   // so it's left out there; Techlit Studio's reference rules and layout still apply.
   const full = await loadGuide()
   const guide = full && cpu ? { base: full.base } : full
-  const req = await promptRequest({ idea, mode, seconds, character, sequence, previous, media, guide, look: info.vision })
+  const req = await promptRequest({ idea, mode, seconds, character, sequence, previous, media, beats, guide, look: info.vision })
   const message = { role: 'user', content: req.user }
   if (req.shown.length) {
     message.images = req.shown.map((s) => s.data)
@@ -605,8 +614,8 @@ export async function writeLocal({ idea, mode = 'text', seconds = 5, character, 
 
 // The same prompt from the person's Claude Code or Codex (harness.js), with the whole guide: it runs off this PC's GPU.
 // Claude Code reads the pictures from the run's folder; Codex gets them attached, in order.
-export async function writeHarness({ engine, model, idea, mode = 'text', seconds = 5, character, sequence = false, previous, media = [] }) {
-  const req = await promptRequest({ idea, mode, seconds, character, sequence, previous, media, guide: await loadGuide(), full: true })
+export async function writeHarness({ engine, model, idea, mode = 'text', seconds = 5, character, sequence = false, previous, media = [], beats = [] }) {
+  const req = await promptRequest({ idea, mode, seconds, character, sequence, previous, media, beats, guide: await loadGuide(), full: true })
   const images = req.shown.map((s, i) => ({ ...s, name: `reference-${i + 1}.jpg` }))
   let user = req.user
   if (images.length)
@@ -675,43 +684,6 @@ export function parseJson(text) {
       if (a >= 0 && b > a) return JSON.parse(t.slice(a, b + 1))
     } catch {}
     throw new Error(UNREADABLE)
-  }
-}
-
-// An answer cut off before its end (a field that ran on until the writer's token limit): closed after its last
-// complete object, so a shot list keeps every shot that was finished. null when nothing complete is left.
-// The result is marked { _cut: true }.
-export function salvageJson(text) {
-  const t = String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '')
-  const start = t.indexOf('{')
-  if (start < 0) return null
-  const stack = []
-  let inStr = false
-  let esc = false
-  let cut = null
-  for (let i = start; i < t.length; i++) {
-    const c = t[i]
-    if (inStr) {
-      if (esc) esc = false
-      else if (c === '\\') esc = true
-      else if (c === '"') inStr = false
-      continue
-    }
-    if (c === '"') inStr = true
-    else if (c === '{' || c === '[') stack.push(c)
-    else if (c === '}' || c === ']') {
-      stack.pop()
-      if (!stack.length) break
-      // an object finished inside a list: a safe place to close everything still open
-      if (c === '}' && stack[stack.length - 1] === '[') cut = { at: i + 1, open: [...stack] }
-    }
-  }
-  if (!cut) return null
-  const close = cut.open.reverse().map((c) => (c === '{' ? '}' : ']')).join('')
-  try {
-    return { ...JSON.parse(t.slice(start, cut.at) + close), _cut: true }
-  } catch {
-    return null
   }
 }
 

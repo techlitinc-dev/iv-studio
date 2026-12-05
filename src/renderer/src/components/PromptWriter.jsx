@@ -6,7 +6,7 @@ import { cameraWords, defaultStage, previsWords, stagingWords } from '../../../s
 
 const HARNESS_NAME = { claude: 'Claude', codex: 'ChatGPT', hermes: 'Hermes' }
 
-// An idea from somewhere else (Create's banner bar, the Dashboard's "What do you want to make?") for Create's own
+// An idea from somewhere else (Create's quick bar, the Dashboard's "What do you want to make?") for Create's own
 // writer: it fills in the idea and, with write, writes the prompt straight away. Kept until a listening writer takes
 // it, so it survives the move from the Dashboard to Create.
 let pendingIdea = null

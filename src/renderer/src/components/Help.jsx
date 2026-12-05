@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { TOURS, TOUR_FOR_ART, toursSeen, startTour } from '../tours'
 
-// "? How it works" beside a page's title: starts the page's guided tour (tours.js, Tour.jsx). It glows until
-// that page's tour has been taken once. page: a TOURS key, or the banner's art, which maps to one.
+// "? How it works" in the page controls: starts the page's guided tour (tours.js, Tour.jsx). It glows until
+// that page's tour has been taken once. page: a TOURS key, or the page's art id, which maps to one.
 export default function Help({ page, art, compact }) {
   const key = page || TOUR_FOR_ART[art]
   const [seen, setSeen] = useState(() => toursSeen().has(key))

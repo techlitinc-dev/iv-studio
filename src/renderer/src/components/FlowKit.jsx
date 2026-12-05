@@ -7,7 +7,7 @@ import { NEEDS } from '../workflows'
 // cards, a drop zone and, where a tool has one main action, a pinned summary card (a bar at the bottom of narrow
 // windows). The page wraps itself in .create-v2 so Create's layout and pieces apply.
 
-// What a tool needs beyond Techlit Studio (workflows.js), under its banner's note, the same words as on its card.
+// What a tool needs beyond Techlit Studio (workflows.js), with its navigation controls, the same words as on its card.
 export function WorkflowNeeds({ page }) {
   const needs = NEEDS[page]
   if (!needs?.length) return null
@@ -18,7 +18,7 @@ export function WorkflowNeeds({ page }) {
   )
 }
 
-// The banner, with the way back to Workflows (or to the tool's own list).
+// The page controls, with the way back to Workflows (or to the tool's own list).
 export function FlowHero({ go, back, ...props }) {
   return <Hero back={back || (go && { label: 'Workflows', onClick: () => go('workflows') })} {...props} />
 }

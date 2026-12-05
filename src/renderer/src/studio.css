@@ -965,78 +965,39 @@ input.mini {
   cursor: ew-resize;
 }
 
-/* ---------- "What If?" look: hero band, condensed type, eye art ---------- */
+/* ---------- compact page controls ---------- */
 .page {
   --pad: clamp(28px, 4vw, 52px);
   overflow-x: hidden;
 }
 .hero {
-  position: relative;
-  width: var(--page-w, calc(100vw - 210px));
-  height: 250px;
-  margin: calc(-1 * var(--pad)) 0 34px calc(-1 * var(--pad));
-  overflow: hidden;
-  border-bottom: 1px solid var(--line);
-  background: #0b0809;
-}
-.hero-eye {
-  position: absolute;
-  width: 760px;
-  height: 400px;
-  top: -75px;
-  /* held against the right edge: the old centre at 72% left an empty strip on wide windows; narrower ones
-     still let it run 40 px past the edge as before */
-  right: min(0px, calc(28% - 385px));
-  background: var(--hero-art, url('./assets/eye.webp')) center / 100% 100% no-repeat;
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 34%, #000 100%);
-  mask-image: linear-gradient(to right, transparent 0, #000 34%, #000 100%);
-  opacity: 0.92;
-}
-.hero::after {
-  /* keeps the title legible where the art starts */
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, #0b0809 0%, rgba(11, 8, 9, 0.85) 30%, rgba(11, 8, 9, 0) 58%), linear-gradient(0deg, rgba(11, 8, 9, 0.55), rgba(11, 8, 9, 0) 40%);
-  pointer-events: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 36px;
+  margin: 0 0 24px;
 }
 .hero-text {
-  position: absolute;
-  z-index: 1;
-  left: var(--pad);
-  bottom: 34px;
-  right: 40%;
+  flex: 1 1 260px;
+  min-width: 0;
   display: grid;
   gap: 10px;
 }
-.hero-title,
-.hero .shot-name {
+.hero .shot-name,
+.hero-text h1 {
   margin: 0;
-  font: 800 clamp(64px, 7.4vw, 104px) / 0.82 var(--display);
+  font: 700 28px/1.1 var(--display);
   letter-spacing: -0.01em;
-  text-transform: uppercase;
-  color: var(--cream);
-  text-shadow: 0 2px 24px rgba(0, 0, 0, 0.6);
+  color: var(--paper);
 }
 .hero .shot-name {
-  font-size: clamp(46px, 5.4vw, 80px);
-  padding: 0 0 4px;
   width: 100%;
-}
-.hero-kicker {
-  margin: 0;
-  font: 400 12px/1 var(--mono);
-  letter-spacing: 0.58em;
-  text-transform: uppercase;
-  color: var(--cream);
-  opacity: 0.85;
-  padding-left: 3px;
+  padding: 6px 0;
 }
 .hero-back {
-  position: absolute;
-  z-index: 1;
-  top: 22px;
-  left: var(--pad);
+  position: static;
+  flex: none;
 }
 
 /* the sidebar carries a faint slice of the same art */
@@ -3499,7 +3460,6 @@ body.resizing * {
 .incognito-switch + .engine-badge {
   margin-left: 22px;
 }
-.app.incognito .hero-eye,
 .app.incognito .nav::before {
   background-image: url('./assets/eye-closed.webp');
 }
@@ -3516,7 +3476,7 @@ body.resizing * {
   width: 100%;
 }
 
-/* Settings | Setup: the same square switch as Visual | Audio, under the page's banner */
+/* Settings | Setup: the same square switch as Visual | Audio, under the page controls */
 .settings-tabs {
   width: 320px;
   margin: 0 0 28px;
@@ -5286,7 +5246,7 @@ button.nav-update:hover {
 .quick-card:hover {
   border-color: var(--red);
 }
-/* the middle of the page's banner, where its subject sits */
+/* the middle of the page's artwork, where its subject sits */
 .quick-art {
   background-color: var(--ink-3);
   background-size: 300% auto;
@@ -8007,12 +7967,11 @@ button.nav-update:hover {
   margin-top: 16px;
 }
 
-/* Learn: the page, the "?" on each banner, and the tutorial player */
+/* Learn: the page's "?" control and the tutorial player */
 .hero-help {
-  position: absolute;
-  z-index: 2;
-  top: 18px;
-  right: 24px;
+  position: static;
+  flex: none;
+  margin-left: auto;
 }
 .help-btn {
   display: grid;
@@ -8571,9 +8530,8 @@ button.nav-update:hover {
 }
 
 /* ---------- motion: page changes and loading (2026-11-06) ----------
-   A page comes in like a frame through the gate: a thin pink light sweeps across the top, the banner art settles,
-   and the content rises into place, a step behind the banner. Loading is a short strip of film whose frames light
-   up in turn. All of it stops under reduced motion. */
+   A page comes in like a frame through the gate: a thin pink light sweeps across the top and the content rises
+   into place. Loading is a short strip of film whose frames light up in turn. All of it stops under reduced motion. */
 .page.page-anim::before {
   content: '';
   position: sticky;
@@ -8610,19 +8568,10 @@ button.nav-update:hover {
 .page.page-anim > * > :nth-child(n + 3) {
   animation: iv-rise 0.4s 0.09s cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
 }
-.page.page-anim .hero-eye {
-  animation: iv-art 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
-}
 @keyframes iv-rise {
   from {
     opacity: 0;
     transform: translateY(10px);
-  }
-}
-@keyframes iv-art {
-  from {
-    opacity: 0;
-    transform: scale(1.04);
   }
 }
 /* dialogs inside a page never ride the page's motion (a transform would move their fixed backdrop) */
@@ -8683,7 +8632,6 @@ button.nav-update:hover {
   }
   .page.page-anim > *,
   .page.page-anim > * > :nth-child(n),
-  .page.page-anim .hero-eye,
   .iv-loading-strip i {
     animation: none;
   }
@@ -11143,32 +11091,6 @@ button.nav-update:hover {
   background: rgba(11, 8, 9, 0.6);
   border: 1px solid var(--line);
 }
-/* the banner, fitted to the panel; each stage's art fades in */
-.welcome .hero {
-  width: auto;
-  height: 230px;
-  margin: 0 calc(-1 * var(--wpad)) 6px;
-}
-.welcome .hero-text {
-  left: var(--wpad);
-  right: 34%;
-  bottom: 30px;
-}
-.welcome .hero-title {
-  font-size: clamp(44px, 5.4vw, 78px);
-}
-.welcome-hero-wrap .hero-eye {
-  animation: wel-art 0.6s ease-out;
-}
-.welcome-hero-wrap .hero-text {
-  animation: wel-text 0.45s cubic-bezier(0.2, 0.9, 0.25, 1);
-}
-@keyframes wel-art {
-  from { opacity: 0; transform: scale(1.04) }
-}
-@keyframes wel-text {
-  from { opacity: 0; transform: translateX(-14px) }
-}
 .welcome-steps {
   grid-template-columns: repeat(var(--steps, 6), minmax(0, 1fr));
   margin: 18px 0 22px;
@@ -11695,8 +11617,6 @@ li:not(.now) > .wel-scan-mark .wel-spin {
 @media (prefers-reduced-motion: reduce) {
   .welcome,
   .welcome-panel,
-  .welcome-hero-wrap .hero-eye,
-  .welcome-hero-wrap .hero-text,
   .welcome-body,
   .wel-what-card,
   .wel-card,
@@ -11745,20 +11665,8 @@ li:not(.now) > .wel-scan-mark .wel-spin {
 .wel-downloads li.have label {
   opacity: 0.8;
 }
-/* the welcome wizard on a short window: a slimmer banner and stepper, so the step itself has room */
+/* the welcome wizard on a short window: a tighter stepper, so the step itself has room */
 @media (max-height: 860px) {
-  .welcome .hero {
-    height: 150px;
-  }
-  .welcome .hero-text {
-    bottom: 20px;
-  }
-  .welcome .hero-title {
-    font-size: clamp(36px, 4.4vw, 56px);
-  }
-  .welcome .hero-eye {
-    top: -115px;
-  }
   .welcome-steps {
     margin: 12px 0 14px;
   }
@@ -12878,91 +12786,26 @@ button.set-chip:hover {
   white-space: nowrap;
 }
 
-/* ---------- Workflows tools: the animated stage, the title and the main bar centered on it ---------- */
+/* ---------- page navigation and main controls ---------- */
 .stage {
-  position: relative;
-  width: var(--page-w, calc(100vw - 210px));
-  min-height: 430px;
-  margin: calc(-1 * var(--pad)) 0 34px calc(-1 * var(--pad));
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  border-bottom: 1px solid var(--line);
-  background: #0b0809;
-  isolation: isolate;
-}
-.stage-art {
-  position: absolute;
-  inset: -10% 10%;
-  background: center / contain no-repeat;
-  opacity: 0.42;
-  -webkit-mask-image: radial-gradient(ellipse at center, #000 30%, transparent 70%);
-  mask-image: radial-gradient(ellipse at center, #000 30%, transparent 70%);
-  animation: stage-breathe 9s ease-in-out infinite alternate;
-}
-@keyframes stage-breathe {
-  from {
-    transform: scale(1);
-  }
-  to {
-    transform: scale(1.06);
-  }
-}
-.stage-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
-/* keeps the title and bar readable over the art and the animation */
-.stage-shade {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(ellipse 50% 46% at 50% 48%, rgba(11, 8, 9, 0.7), rgba(11, 8, 9, 0.25) 60%, rgba(11, 8, 9, 0) 85%), linear-gradient(rgba(11, 8, 9, 0.35), transparent 30%);
-  pointer-events: none;
-}
-.stage .hero-back,
-.stage .hero-help {
-  z-index: 3;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 36px;
+  margin: 0 0 24px;
 }
 .stage-body {
-  position: relative;
-  z-index: 2;
+  flex: 1 1 480px;
+  min-width: 0;
   display: grid;
-  justify-items: center;
-  gap: 12px;
-  width: min(820px, calc(100% - 2 * var(--pad)));
-  padding: 64px 0 52px;
-  text-align: center;
-  animation: stage-in 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
-@keyframes stage-in {
-  from {
-    opacity: 0;
-    transform: translateY(14px);
-  }
-}
-.stage-title {
-  margin: 0;
-  font: 800 clamp(70px, 8.6vw, 128px) / 0.82 var(--display);
-  letter-spacing: -0.01em;
-  text-transform: uppercase;
-  color: var(--cream);
-  text-shadow: 0 4px 40px rgba(0, 0, 0, 0.7), 0 0 60px rgba(var(--accent-rgb), 0.25);
-}
-.stage-kicker {
-  margin: 0;
-  font-size: 11px;
-  letter-spacing: 0.5em;
-  color: var(--paper);
-}
-/* the tool's main bar: a dark glass panel with a red edge */
 .stage-bar {
   width: 100%;
-  margin-top: 18px;
   display: grid;
   gap: 10px;
 }
+/* the tool's main bar: a dark glass panel with a red edge */
 .stage-panel {
   display: flex;
   align-items: stretch;
@@ -13003,7 +12846,7 @@ button.set-chip:hover {
   color: var(--paper);
   text-shadow: 0 1px 12px rgba(0, 0, 0, 0.9);
 }
-/* what a workflow needs (workflows.js): on its card and under its banner's note */
+/* what a workflow needs (workflows.js): on its card and with its page controls */
 .workflow-needs {
   color: var(--paper);
 }
@@ -13172,12 +13015,6 @@ button.set-chip:hover {
   }
   .stage-panel input {
     flex-basis: 100%;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .stage-art,
-  .stage-body {
-    animation: none;
   }
 }
 /* the Workflows tools' step cards: a head with an action on its right */
@@ -13385,17 +13222,6 @@ button.set-chip:hover {
 .stage-bar .flow-choices {
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
 }
-/* the stage's picture fades out to the left and right (and softly top and bottom), so its edges never show */
-.stage-art {
-  inset: -6% 8%;
-  background-size: cover;
-  background-position: center;
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 28%, #000 72%, transparent 100%), linear-gradient(transparent 0, #000 18%, #000 82%, transparent 100%);
-  -webkit-mask-composite: source-in;
-  mask-image: linear-gradient(to right, transparent 0, #000 28%, #000 72%, transparent 100%), linear-gradient(transparent 0, #000 18%, #000 82%, transparent 100%);
-  mask-composite: intersect;
-}
-
 /* ---------- long lists (Shots, Projects): filters, a heading per day that sticks and folds, lazy tiles ---------- */
 .shelf-tools {
   position: relative;
@@ -15368,7 +15194,7 @@ button.set-chip:hover {
 .ed-share-hint {
   margin: 6px 0 0;
 }
-/* ---------- the audio pages' quick-start bars (AudioQuick.jsx) on their banners ---------- */
+/* ---------- the audio pages' quick-start bars (AudioQuick.jsx) in their page controls ---------- */
 .stage-quick {
   flex-wrap: wrap;
 }
@@ -15408,21 +15234,7 @@ button.set-chip:hover {
     flex: 1 1 auto;
   }
 }
-/* ---------- the page banners' motion (Hero.jsx, heroMotion.js): over the picture, faded out towards the title ---------- */
-.hero-motion {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  -webkit-mask-image: linear-gradient(to right, transparent 32%, #000 62%);
-  mask-image: linear-gradient(to right, transparent 32%, #000 62%);
-}
-/* Incognito shuts the eye on every banner, and it stays still */
-.app.incognito .hero-motion {
-  display: none;
-}
-/* the Cloud page's banner bar: where renders go, and the guided setup */
+/* the Cloud page's quick bar: where renders go, and the guided setup */
 .stage-cloud {
   align-items: center;
 }
@@ -15436,11 +15248,6 @@ button.set-chip:hover {
   text-align: left;
   padding: 0 6px;
 }
-/* Incognito shuts the Dashboard's eye on its tall banner too */
-.app.incognito .stage-art-eye .stage-art {
-  background-image: url('./assets/eye-closed.webp') !important;
-}
-
 /* ---------- the person's own agent making a Dashboard idea (AgentRun.jsx, agentrun.js) ---------- */
 .stage-quick .agent-go {
   background: transparent;
@@ -16143,7 +15950,7 @@ html.rm .agent-dot.live {
     padding: 4px 8px;
   }
 }
-/* the search on a banner: the magnifier inside the bar, the count of what matches under it, and the page's "+ New"
+/* the search in the page controls: the magnifier inside the bar, the count of what matches under it, and the page's "+ New"
    as its own smaller button below (QuickBar search) */
 .stage-search {
   position: relative;
@@ -18518,23 +18325,9 @@ html.chat-window body {
   cursor: default;
 }
 
-/* ---------- the welcome wizard fits the window: a slim banner and step bar, tighter steps, and the long download
+/* ---------- the welcome wizard fits the window: a compact step bar, tighter steps, and the long download
    list scrolling in its own box, so a step shows without scrolling the panel (a step with several sections shows
    them one at a time: Welcome.jsx) ---------- */
-.welcome .hero {
-  height: 128px;
-  margin-bottom: 0;
-}
-.welcome .hero-text {
-  bottom: 18px;
-  gap: 8px;
-}
-.welcome .hero-title {
-  font-size: clamp(34px, 3.8vw, 52px);
-}
-.welcome .hero-eye {
-  top: -130px;
-}
 .welcome-steps {
   margin: 12px 0 14px;
 }
@@ -22561,19 +22354,6 @@ h3.h-long {
 }
 
 /* ---------- Blender: selective scene/shot export and .blend deliverables ---------- */
-.blender-export-page .stage {
-  overflow: hidden;
-}
-.blender-export-page .stage::after {
-  content: ".BLEND";
-  position: absolute;
-  right: 24px;
-  bottom: -14px;
-  color: rgba(255, 255, 255, .06);
-  font: 700 clamp(70px, 9vw, 140px)/1 var(--display);
-  letter-spacing: -.04em;
-  pointer-events: none;
-}
 .blender-hero-badges {
   position: relative;
   z-index: 1;
@@ -22925,6 +22705,8 @@ h3.h-long {
 .sb-beat { padding: 10px 8px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; background: var(--ink-1); }
 .sb-beat.on { border-color: var(--accent); }
 .sb-beat-main { min-width: 0; }
+.sb-beat-camera { display: grid; gap: 5px; min-width: 0; }
+.sb-beat-camera select { width: 100%; }
 .sb-beat-time { display: flex; gap: 7px; margin-bottom: 5px; }
 .sb-beat-tools { display: flex; flex-wrap: wrap; gap: 3px; }
 .sb-beat-tools button { border: 1px solid var(--line); border-radius: 4px; background: var(--ink-2); color: var(--cream); font-size: 11px; cursor: pointer; }
@@ -22956,6 +22738,36 @@ h3.h-long {
 .sb-proposal { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
 .sb-proposal ul { max-height: 220px; overflow: auto; padding-left: 18px; }
 .sb-proposal li { margin-bottom: 5px; }
+.sb-package { position: relative; }
+.sb-package > summary { list-style: none; cursor: pointer; }
+.sb-package > summary::-webkit-details-marker { display: none; }
+.sb-package-popover { position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; display: grid; min-width: 230px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--ink-2); box-shadow: 0 18px 45px rgba(0,0,0,.45); }
+.sb-package-popover button { padding: 10px 12px; border: 0; border-radius: 5px; background: transparent; color: var(--cream); text-align: left; }
+.sb-package-popover button:hover { background: var(--ink-3); }
+.sb-import, .sb-pdf, .sb-settings { width: min(760px, calc(100vw - 48px)); max-height: 86vh; overflow: auto; }
+.sb-settings-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin: 16px 0 20px; }
+.sb-agent-prompt { width: 100%; resize: vertical; white-space: pre-wrap; font: 12px/1.55 var(--mono); }
+.sb-pdf-cover { display: block; width: 100%; max-height: 210px; object-fit: cover; margin: 14px 0; border: 1px solid var(--line); }
+.sb-pdf-chapters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; margin: 14px 0; }
+.sb-pdf-chapters span { padding: 9px 11px; border-left: 2px solid var(--red); background: rgba(var(--accent-rgb), .06); font: 600 12px var(--display); text-transform: uppercase; letter-spacing: .04em; }
+.sb-pdf-progress { margin: 14px 0 4px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--ink-1); }
+.sb-pdf-progress-copy { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; color: var(--cream); }
+.sb-pdf-progress-track { height: 6px; overflow: hidden; border-radius: 999px; background: var(--ink-3); }
+.sb-pdf-progress-track span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--pink)); transition: width .25s ease; }
+.sb-pdf-progress-track span.is-rendering { animation: sb-pdf-pulse 1.4s ease-in-out infinite; }
+@keyframes sb-pdf-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .62; } }
+.sb-report-counts { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.sb-report-counts > span { min-width: 74px; display: grid; gap: 3px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 7px; }
+.sb-report-counts strong { font-size: 20px; }
+.sb-report-problems { max-height: 210px; overflow: auto; margin: 12px 0; padding: 12px 14px; border: 1px solid rgba(var(--accent-rgb), .45); border-radius: 8px; }
+.sb-report-problems h3, .sb-report-cast h3 { margin: 0 0 8px; font-size: 16px; }
+.sb-report-problems p { margin: 7px 0; }
+.sb-report-problems code { overflow-wrap: anywhere; color: var(--pink); }
+.sb-report-problems.warnings { border-color: var(--line); }
+.sb-report-cast { margin: 16px 0; }
+.sb-report-person { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.sb-report-person select { min-width: 230px; }
+@media (max-width: 640px) { .sb-report-person { align-items: stretch; flex-direction: column; } .sb-report-person select { min-width: 0; width: 100%; } }
 
 .page-animator { padding: 0; overflow: hidden; }
 .page-animator::before { display: none; }

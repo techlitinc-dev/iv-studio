@@ -1,7 +1,7 @@
 import Stage from './Stage'
 import { AUDIO_TOOLS } from '../audio'
 
-// The audio side's front page, in the Workflows page's style: a tall banner, a line, and a card per tool with its own
+// The audio side's front page, in the Workflows page's style: an introduction and a card per tool with its own
 // art (assets/audio/<page>.webp, docs/art/audio). A tool without a picture shows the plain card.
 const CARD_ART = Object.fromEntries(
   Object.entries(import.meta.glob('../assets/audio/*.webp', { eager: true, import: 'default' })).map(([file, url]) => [file.split('/').pop().replace('.webp', ''), url])

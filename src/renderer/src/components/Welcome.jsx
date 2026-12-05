@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { finishFor, previewFor, SPEED_IDS, SPEEDS } from '../../../service/speed'
 import { createPortal } from 'react-dom'
-import Hero from './Hero'
 import GetComfy from './GetComfy'
 import { StepHead } from './CreateKit'
 import { startTour } from '../tours'
@@ -18,7 +17,7 @@ import { openH3Terms, useH3Terms } from './H3Terms'
 // The welcome wizard (Check my PC): opens on first launch, and again from Settings. It reads this computer
 // (hardware:scan; nothing leaves the PC), says plainly what it can do, suggests a way of working (this PC, the
 // cloud or both), the defaults for shots and the writer, and the models worth downloading, then applies what the
-// person picked (hardware:apply). Each stage has its own banner art (assets/pages/pc-*.webp, drawn with Codex).
+// person picked (hardware:apply).
 const STEPS = [
   ['hello', 'Welcome', 'How much you know'],
   ['you', 'Make it yours', 'Names and colour'],
@@ -27,7 +26,6 @@ const STEPS = [
   ['get', 'Downloads', 'What to get'],
   ['done', 'Ready', 'Off you go']
 ]
-const ART = { hello: '', you: '', pc: 'pc-card', way: 'pc-path', get: 'pc-path', done: '' }
 const GB = 1024 ** 3
 const gbs = (b) => (b / GB >= 1000 ? `${(b / GB / 1024).toFixed(1)} TB` : `${b / GB >= 100 ? Math.round(b / GB) : (b / GB).toFixed(b / GB < 10 ? 1 : 0)} GB`)
 const WRITERS = { claude: 'Claude', codex: 'ChatGPT', hermes: 'Hermes', local: 'Local (Ollama)', openai: 'OpenAI-compatible' }
@@ -273,15 +271,6 @@ export default function Welcome({ onClose, go, notify, first }) {
   const back = () => (part > 0 ? toPart(part - 1) : goStep(STEPS[Math.max(0, at - 1)][0], true))
   const canNext = step !== 'pc' || scanned
 
-  const titles = {
-    hello: ['Welcome to Techlit Studio', 'One question first'],
-    you: ['Make it yours', 'Your name, your helper and your colour'],
-    pc: scanned ? ['Your PC', 'What this computer can do'] : ['Checking your PC', 'Nothing leaves this computer'],
-    way: ['Your way of working', 'Where things render, and the defaults'],
-    get: ['What to download', 'Models go into ComfyUI’s own folders'],
-    done: ['You’re set', 'Change any of this later in Settings']
-  }
-
   return createPortal(
     <div className="welcome" role="dialog" aria-modal="true" aria-label="Welcome to Techlit Studio">
       <div className="welcome-panel">
@@ -289,9 +278,6 @@ export default function Welcome({ onClose, go, notify, first }) {
           {step === 'done' ? 'Done' : first ? 'Skip for now' : 'Close'} ×
         </button>
         <div className="welcome-scroll" ref={body}>
-          <div key={step} className="welcome-hero-wrap">
-            <Hero art={step === 'pc' && !scanned ? 'pc-scan' : ART[step]} title={titles[step][0]} kicker={titles[step][1]} help={false} />
-          </div>
           <ol className="wizard-steps welcome-steps" aria-label="Steps" style={{ '--steps': STEPS.length }}>
             {STEPS.map(([id, label, sub], i) => (
               <li key={id} className={`${step === id ? 'on' : ''} ${i <= at ? 'reached' : ''}`}>

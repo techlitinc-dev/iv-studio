@@ -13,6 +13,8 @@ import { isHarness } from './harness.js'
 // for its H3 prompt. Rendering, picking and finishing are Studio's own.
 import { withLine } from './lint.js'
 import { needsPrevis, previsWords, stageFields } from './staging.js'
+import { buildStoryBuilderRef2VAPrompt, buildStoryBuilderTextPrompt, buildStoryBuilderWriterIdea, buildTimelineBeats, collectStoryBuilderReferences, isStoryBuilderFilm, normalizeContractFields } from './storybuilder-ref2va.js'
+import { cleanBeats } from './beats.js'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -672,9 +674,9 @@ export class Productions {
     fs.renameSync(`${this.file(p.id)}.tmp`, this.file(p.id))
     return p
   }
-  create({ name = 'Untitled film', logline = '', aspect = '16:9', targetSeconds = 120, script = '', story = '' } = {}) {
+  create({ name = 'Untitled film', logline = '', aspect = '16:9', targetSeconds = 120, script = '', story = '', projectType = 'film', episodeCount = 1, episodeSeconds = null, productionLanguage = 'English', language = 'English', languages = null } = {}) {
     if (!ASPECTS[aspect]) throw new Error(`aspect must be ${Object.keys(ASPECTS).join(', ')}.`)
-    const p = { id: randomUUID().slice(0, 8), kind: 'short', name, logline, aspect, targetSeconds, step: 'idea', story: String(story || ''), createdAt: now(), cast: [], locations: [], props: [], look: { notes: '', loras: [] }, script: { text: script }, acts: [{ id: id6(), title: 'Act 1', minutes: Math.max(1, Math.round(targetSeconds / 60)) }], scenes: [], breakdown: null, editId: null }
+    const p = { id: randomUUID().slice(0, 8), kind: 'short', name, logline, aspect, targetSeconds, projectType, episodeCount, episodeSeconds, productionLanguage, language, languages: languages || [language], step: 'idea', story: String(story || ''), createdAt: now(), cast: [], locations: [], props: [], look: { notes: '', loras: [] }, script: { text: script }, acts: [{ id: id6(), title: 'Act 1', minutes: Math.max(1, Math.round(targetSeconds / 60)) }], scenes: [], breakdown: null, editId: null }
     if (script) Object.assign(p, this.parsed(p, script))
     return this.write(p)
   }
@@ -704,7 +706,16 @@ export class Productions {
     const p = this.get(id)
     const oldOutfits = new Map((p.cast || []).map((c) => [first(c.as), String(c.outfit || '').trim()]))
     const oldAngles = new Map((p.locations || []).map((l) => [l.id, l.angles || []]))
-    for (const k of ['name', 'logline', 'aspect', 'targetSeconds', 'look', 'cast', 'locations', 'props', 'step', 'story']) if (patch[k] !== undefined) p[k] = patch[k]
+    for (const k of ['name', 'logline', 'aspect', 'targetSeconds', 'projectType', 'episodeCount', 'episodeSeconds', 'productionLanguage', 'language', 'languages', 'look', 'cast', 'locations', 'props', 'step', 'story']) if (patch[k] !== undefined) p[k] = patch[k]
+    if (!['film', 'song', 'series'].includes(p.projectType || 'film')) throw new Error('Project type is film, song or series.')
+    p.projectType ||= 'film'
+    if (!(Number(p.targetSeconds) > 0)) throw new Error('Target duration must be greater than zero.')
+    p.episodeCount = Math.max(1, Math.floor(Number(p.episodeCount) || 1))
+    if (p.episodeSeconds != null && !(Number(p.episodeSeconds) > 0)) throw new Error('Episode duration must be greater than zero, or empty.')
+    p.productionLanguage = String(p.productionLanguage || 'English').trim() || 'English'
+    p.language = String(p.language || 'English').trim() || 'English'
+    p.languages = [...new Set((Array.isArray(p.languages) ? p.languages : [p.language]).map((language) => String(language || '').trim()).filter(Boolean))]
+    if (!p.languages.includes(p.language)) p.languages.unshift(p.language)
     // the film's own models and speed (GitHub #34): picture: a picture family id or 'auto'; speed: a preset or null
     if (patch.settings !== undefined) {
       const s = { ...(p.settings || {}), ...(patch.settings || {}) }
@@ -717,7 +728,7 @@ export class Productions {
     // a place keeps its drawn angles when the new list doesn't give them
     p.locations = (p.locations || []).map((l) => ({ id: l.id || id6(), name: l.name || 'Location', description: l.description || '', prompt: l.prompt || '', pictures: l.pictures || [], angles: l.angles || oldAngles.get(l.id) || [] }))
     // outfit: what they wear in this film, in every sketch and shot of them (GitHub #37)
-    p.cast = (p.cast || []).map((c) => ({ ...(c.characterId ? { characterId: c.characterId, as: c.as } : { as: c.as, characterId: null, description: c.description || '', face: c.face || null }), ...(String(c.outfit || '').trim() ? { outfit: String(c.outfit).trim() } : {}) }))
+    p.cast = (p.cast || []).map((c) => ({ ...(c.id ? { id: c.id } : {}), ...(c.characterId ? { characterId: c.characterId, as: c.as, face: c.face || null } : { as: c.as, characterId: null, description: c.description || '', face: c.face || null }), ...(String(c.outfit || '').trim() ? { outfit: String(c.outfit).trim() } : {}), ...(String(c.voiceNote || '').trim() ? { voiceNote: String(c.voiceNote).trim() } : {}) }))
     p.props = (p.props || []).map((l) => ({ id: l.id || id6(), name: l.name || 'Prop', description: l.description || '', pictures: l.pictures || [] }))
     // a changed outfit: their sketches redraw, and their shot prompts were written for the old clothes
     const changed = p.cast.filter((c) => (oldOutfits.get(first(c.as)) || '') !== (c.outfit || '')).map((c) => first(c.as))
@@ -1203,6 +1214,46 @@ export class Productions {
         if (t) (remember(t, 'written again'), (t.prompt = said), (t.promptFor = LTX), delete t.outfitStale)
       })
       return said
+    }
+    if (isStoryBuilderFilm(p)) {
+      const seconds = sh.voiceLine ? Math.min(15, Math.max(sh.seconds, Math.ceil(sh.voiceLine.duration + 0.5))) : sh.seconds
+      const loc = p.locations.find((l) => l.name.toLowerCase() === (sc.location || '').toLowerCase())
+      const sketch = sh.sketch && !sh.sketchStale && fs.existsSync(sh.sketch) ? sh.sketch : null
+      const guide = sh.guidance && fs.existsSync(sh.guidance) ? sh.guidance : null
+      const timelineBeats = buildTimelineBeats(sh, { defaultSeconds: seconds })
+      const contract = normalizeContractFields(sh)
+      let validBeats = timelineBeats
+      try {
+        validBeats = cleanBeats(timelineBeats, seconds, { motionStyle: contract.motion_style })
+      } catch {
+        validBeats = timelineBeats.filter((b) => Number(b.to) - Number(b.from) >= 0.5)
+      }
+      const refs = collectStoryBuilderReferences({
+        film: p,
+        scene: sc,
+        shot: sh,
+        beats: validBeats,
+        sketch,
+        room: placePicture(loc, sh),
+        location: loc,
+        video: guide,
+        videoKind: guide ? 'guidance' : null,
+        characterOf: (cid) => this.character(cid),
+        facePictureOf: (c) => this.facePicture(c)
+      })
+      const refMode = refs.media.length > 0 ? 'reference' : sketch ? 'frames' : 'text'
+      const refMedia = refs.media.map(({ kind, file, roleHint }) => ({ kind, file, ...(roleHint ? { roleHint } : {}) }))
+      const detailedIdea = buildStoryBuilderWriterIdea({ baseIdea: idea, refs, beats: validBeats, shot: sh })
+      const busy = cpu ?? (await this.studio().gpuBusy().catch(() => false))
+      const written = isHarness(w.engine)
+        ? await writeHarness({ engine: w.engine, model: w.model, idea: detailedIdea, mode: refMode, seconds, character: ch, media: refMedia, beats: validBeats })
+        : await writeLocal({ idea: detailedIdea, mode: refMode, seconds, character: ch, media: refMedia, beats: validBeats, model: this.model(), cpu: busy })
+      const prompt = oneTake(withLine(written, ch && first(ch.name) === first(sh.speaker) ? '{char}' : sh.speaker, sh.line))
+      this.patch(id, (q) => {
+        const t = q.scenes.find((s) => s.id === sceneId)?.shots.find((s) => s.id === shotId)
+        if (t) (remember(t, 'written again'), (t.prompt = prompt), (t.promptFor = 'h3'), delete t.outfitStale)
+      })
+      return prompt
     }
     const written =
       isHarness(w.engine)
@@ -1892,7 +1943,7 @@ export class Productions {
     }
   }
 
-  async shotRequest(id, shotId, { previews, seed, fromSketch = true, room: useRoom = true, previs: usePrevis = true, draft = false } = {}) {
+  async shotRequest(id, shotId, { previews, seed, fromSketch = true, room: useRoom = true, previs: usePrevis = true, draft = false, allRefs = false } = {}) {
     const studio = this.studio()
     const p = this.get(id)
     const { sc, sh } = this.find(p, shotId)
@@ -1935,6 +1986,85 @@ export class Productions {
     const moving = usePrevis && !guide && needsPrevis(sh.stage)
     const clip = moving && this.previs() ? await this.previs().make({ stage: sh.stage, seconds, aspect: p.aspect, name: `${p.name} ${sc.shots.indexOf(sh) + 1}` }).catch(() => null) : null
     const video = guide || clip?.file || null
+    // StoryBuilder-imported films (preproduction packages) AND Open in Create requests for films that have
+    // cast faces, location pictures, prop pictures, guidance/previs videos, or voice audio: attach all
+    // available references in Ref2VA mode, carry normalized beats, and build a detailed body-movement prompt.
+    const timelineBeats = buildTimelineBeats(sh, { defaultSeconds: seconds })
+    const contract = normalizeContractFields(sh)
+    let validBeats = timelineBeats
+    try {
+      validBeats = cleanBeats(timelineBeats, seconds, { motionStyle: contract.motion_style })
+    } catch {
+      validBeats = timelineBeats.filter((b) => Number(b.to) - Number(b.from) >= 0.5)
+    }
+    const candidateRefs = (isStoryBuilderFilm(p) || allRefs)
+      ? collectStoryBuilderReferences({
+          film: p,
+          scene: sc,
+          shot: sh,
+          beats: validBeats,
+          sketch,
+          room: useRoom ? placePicture(loc, sh) : null,
+          location: loc,
+          video,
+          videoKind: guide ? 'guidance' : clip ? 'previs' : null,
+          characterOf: (cid) => this.character(cid),
+          facePictureOf: (ch) => this.facePicture(ch)
+        })
+      : null
+    const hasNonSketchRefs = Boolean(candidateRefs && (
+      candidateRefs.pictures.some((pic) => pic.role !== 'sketch' && pic.role !== 'beatImage') ||
+      candidateRefs.videos.length > 0 ||
+      candidateRefs.audios.length > 0
+    ))
+    if (isStoryBuilderFilm(p) || (allRefs && hasNonSketchRefs)) {
+      const refs = candidateRefs
+      const useRef2VA = refs.media.length > 0
+      const prompt = useRef2VA
+        ? buildStoryBuilderRef2VAPrompt({
+            film: p,
+            scene: sc,
+            shot: sh,
+            beats: validBeats,
+            refs,
+            outside: isOutside(sc),
+            motionStyle: contract.motion_style
+          })
+        : buildStoryBuilderTextPrompt({
+            film: p,
+            scene: sc,
+            shot: sh,
+            beats: validBeats,
+            motionStyle: contract.motion_style
+          })
+      const cleanMedia = refs.media.map(({ kind, file, hasAudio }) => ({
+        kind,
+        file,
+        ...(hasAudio !== undefined ? { hasAudio } : {})
+      }))
+      const input = {
+        projectId,
+        mode: useRef2VA ? 'reference' : sketch ? 'frames' : 'text',
+        prompt,
+        media: cleanMedia,
+        character: sh.character || 'none',
+        seconds,
+        aspect: p.aspect,
+        ...this.speedFor(p),
+        ...draftSize,
+        previews,
+        extraLoras: p.look?.loras || [],
+        voiceLine: sh.voiceLine?.file || null,
+        seed: seed ?? shotSeed(sh),
+        ...this.contractFor(sh),
+        ...(contract.intent ? { intent: contract.intent } : {}),
+        ...(contract.locks ? { locks: contract.locks } : {}),
+        ...(contract.motion_style ? { motion_style: contract.motion_style } : {}),
+        ...(validBeats.length ? { beats: validBeats } : {})
+      }
+      return { input, filmed: { filmedFrom: sketch ? 'sketch' : 'prompt', previs: clip?.file || null, guidance: guide }, storyBuilderRefs: refs }
+    }
+
     // the shot's character comes from its LoRA; anyone else in the cast on screen comes from their face picture, and
     // a made-up person's drawn face always comes along (References mode), or H3 makes up a new face each shot
     const faces = this.onScreen(p, sh).filter((x) => x.ch.id !== sh.character)
@@ -2005,20 +2135,41 @@ export class Productions {
   // Create's controls can change it. Create renders into the shot's own project, so its takes are the film shot's
   // takes (Pick a take, the rough cut): nothing has to be sent back. Its line is said first, as Film it does.
   async createRequest(id, shotId, { voice = true, ...opts } = {}) {
-    const { sh } = this.find(this.get(id), shotId)
-    if (!String(sh.prompt || '').trim()) throw new Error('This shot has no prompt yet: write it first.')
+    const film = this.get(id)
+    const { sh } = this.find(film, shotId)
+    const hasStoryContent = isStoryBuilderFilm(film) && (String(sh.action || '').trim() || sh.beats?.length)
+    if (!String(sh.prompt || '').trim() && !hasStoryContent) throw new Error('This shot has no prompt yet: write it first.')
     if (this.needsLine(sh, voice)) await this.speak(id, shotId).catch(() => {})
-    const { input, filmed } = await this.shotRequest(id, shotId, opts)
+    const { input, filmed, storyBuilderRefs } = await this.shotRequest(id, shotId, { ...opts, allRefs: true })
     const p = this.get(id)
     const { sc, sh: cur } = this.find(p, shotId)
     this.patch(id, (q) => Object.assign(this.find(q, shotId).sh, filmed))
     const { projectId, ...request } = applySpeed(input)
     const project = this.studio().getProject(projectId)
+    const baseIdea = this.shotIdea(p, sc, cur)
+    const idea = storyBuilderRefs
+      ? buildStoryBuilderWriterIdea({ baseIdea, refs: storyBuilderRefs, beats: input.beats || [], shot: cur })
+      : baseIdea
     return {
       request: { ...request, prompt: input.prompt },
-      asked: { prompt: input.prompt, mode: input.mode, media: (input.media || []).map((m) => ({ kind: m.kind, file: m.file })), voiceLine: input.voiceLine || null, engine: 'h3' },
+      asked: {
+        prompt: input.prompt,
+        mode: input.mode,
+        media: (input.media || []).map((m, idx) => ({
+          kind: m.kind,
+          file: m.file,
+          ...(storyBuilderRefs?.media?.[idx]?.roleHint ? { roleHint: storyBuilderRefs.media[idx].roleHint } : {})
+        })),
+        voiceLine: input.voiceLine || null,
+        engine: 'h3',
+        ...(input.beats?.length ? { beats: input.beats } : {}),
+        ...(input.intent ? { intent: input.intent } : {}),
+        ...(input.locks ? { locks: input.locks } : {}),
+        ...(input.motion_style ? { motion_style: input.motion_style } : {}),
+        ...(input.camera ? { camera: input.camera } : {})
+      },
       // the shot's plain words, for Create's "What happens" box: a film shot opens there 100% prefilled
-      idea: this.shotIdea(p, sc, cur),
+      idea,
       projectId,
       projectName: project?.name || '',
       from: 'film',

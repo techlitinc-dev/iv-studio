@@ -111,7 +111,7 @@ function useProgress() {
 }
 
 // ---------- Discover: Civitai ----------
-// query / setQuery: the search words, when the page above owns them (the LoRAs page's banner shares them)
+// query / setQuery: the search words, when the page above owns them (the LoRAs page's quick bar shares them)
 function Discover({ meta, onOpen, compact = false, family = 'h3', query: shared, setQuery: setShared }) {
   const [own, setOwn] = useState('')
   const query = setShared ? shared : own

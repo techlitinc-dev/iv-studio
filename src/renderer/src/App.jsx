@@ -124,18 +124,6 @@ export default function App() {
   }
   const [page, setPage] = useState(() => (savedSection() === 'audio' ? 'audio' : 'home'))  // the Dashboard's agent run, for the title bar's pill while it works (AgentRun.jsx)
   const agentStatus = useAgentRun()
-  // The page's own width without its scrollbar (--page-w), for the tall banners that run edge to edge: 100vw can't
-  // know whether the page has a scrollbar, and was 15 px too wide when it did.
-  const pageWatch = useRef(null)
-  const watchPage = useCallback((el) => {
-    pageWatch.current?.disconnect()
-    pageWatch.current = null
-    if (!el) return
-    const set = () => document.documentElement.style.setProperty('--page-w', `${el.clientWidth}px`)
-    set()
-    pageWatch.current = new ResizeObserver(set)
-    pageWatch.current.observe(el)
-  }, [])
   // the chat panel with the person's own agent (ChatPanel.jsx); open or closed is remembered
   const [chatStatus, reloadChat] = useChat()
   const [chatOpen, setChatOpen] = useState(() => {
@@ -744,7 +732,7 @@ export default function App() {
         </div>
       </header>
       {/* keyed by page: each page change remounts it, so the themed page-in animation plays (studio.css .page-anim) */}
-      <main key={page} ref={watchPage} className={`page page-anim ${page === 'edit' ? 'page-editor' : ''} ${page === 'animator' ? 'page-animator' : ''}`}>
+      <main key={page} className={`page page-anim ${page === 'edit' ? 'page-editor' : ''} ${page === 'animator' ? 'page-animator' : ''}`}>
         {page === 'home' && <Dashboard {...ctx} start={startTool} startShotWith={startShotWith} news={unseenNews(info?.version, seenNews)} dismissNews={() => markNewsSeen(info?.version)} />}
         {page === 'create' &&
           (createKind === 'image' ? (

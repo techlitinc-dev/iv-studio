@@ -1238,13 +1238,16 @@ export class Studio {
       return writeSeedance({ engine: engine === 'contextir' ? 'local' : engine, model: engine === 'contextir' ? undefined : model, idea, mode, seconds, character, face: character ? this.facePicture(character, this.resourcesDir) : null, media: files, voiceLine: request.voiceLine || null, resourcesDir: this.resourcesDir, cpu: engine === 'local' && (await this.gpuBusy()) })
     }
     const character = charId === 'none' ? null : this.characters().find((c) => c.id === charId) || null
-    const files = media.map((m) => ({ kind: m.kind, file: m.file || m.path }))
+    const files = media.map((m) => ({ kind: m.kind, file: m.file || m.path, ...(m.roleHint ? { roleHint: m.roleHint } : {}) }))
+    const beats = Array.isArray(request.beats) ? request.beats : []
     // the others picked in "Who's in it" (GitHub #30): the writer names them, and the render attaches their faces
     const also = (request.with || []).filter((id) => id !== charId).map((id) => this.characters().find((c) => c.id === id)?.name).filter(Boolean)
     if (also.length) idea = `${idea.trim()}\n\nAlso in the shot: ${also.join(', ')}. Name them by first name; never describe their face, hair or voice (their pictures carry those).`
-    if (engine === 'local') return writeLocal({ idea, mode, seconds, character, sequence, previous, media: files, model, cpu: await this.gpuBusy() })
-    if (isHarness(engine)) return writeHarness({ engine, model, idea, mode, seconds, character, sequence, previous, media: files })
+    if (engine === 'local') return writeLocal({ idea, mode, seconds, character, sequence, previous, media: files, beats, model, cpu: await this.gpuBusy() })
+    if (isHarness(engine)) return writeHarness({ engine, model, idea, mode, seconds, character, sequence, previous, media: files, beats })
     if (engine !== 'contextir') throw new Error(`Unknown writer "${engine}".`)
+    const roleLines = files.filter((m) => m.roleHint).map((m) => `${m.kind}: ${m.roleHint}`)
+    if (roleLines.length) idea = `${idea.trim()}\n\nReference roles:\n${roleLines.join('\n')}`
     if (!apiKey) throw new Error('MiniMax Context IR needs a Comfy.org API key. Add it in Settings → Prompt writer.')
     const staged = []
     for (const m of files) staged.push({ kind: m.kind, name: await this.stage(m.file, 'iv_studio') })

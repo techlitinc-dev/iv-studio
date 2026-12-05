@@ -6,7 +6,7 @@
 // dialogue, expression, lighting, sound) plus the structured Shot Contract ones — framing (a shot size),
 // camera as {movement, speed, motivation}, eyeline (who or what is looked at) and motion_principles
 // (tags from the Motion and Performance vocabulary, contract.js). Old two-field beats stay as they were.
-import { MOVEMENTS, PACES, SHOT_SIZES } from './camera.js'
+import { MOVEMENTS, normalizeFraming, PACES, SHOT_SIZES } from './camera.js'
 import { cleanLocks, DEFAULT_MOTION_STYLE, LOCK_FIELDS, LOCK_LABELS, MAX_PRINCIPLES, MOTION_PRINCIPLES, MOTION_STYLES, motionPhrase } from './contract.js'
 
 export const MAX_BEATS = 5
@@ -77,9 +77,10 @@ export function cleanBeats(given, seconds, { motionStyle = DEFAULT_MOTION_STYLE 
         const v = str(b?.[f])
         if (v) row[f] = v
       }
-      const framing = str(b?.framing)
-      if (framing) {
-        if (!SHOT_SIZES[framing]) throw new Error(`Unknown framing "${framing}". Use ${Object.keys(SHOT_SIZES).join(', ')}.`)
+      const rawFraming = str(b?.framing)
+      if (rawFraming) {
+        const framing = normalizeFraming(rawFraming)
+        if (!framing) throw new Error(`Unknown framing "${rawFraming}". Use ${Object.keys(SHOT_SIZES).join(', ')}.`)
         row.framing = framing
       }
       Object.assign(row, cleanBeatCamera(b?.camera))
@@ -171,4 +172,15 @@ export function compileBeats(beats, { intent, locks, motionStyle = DEFAULT_MOTIO
 }
 
 // The prompt the model reads: the brief, then its timeline. No beats -> the prompt unchanged.
-export const withBeats = (prompt, beats, opts) => (beats?.length ? `${String(prompt || '').trim()}\n\n${compileBeats(beats, opts)}` : prompt)
+// For 6-section Ref2VA prompts, insert the timeline inside detailed_description before overall_soundscape
+// so the required six-section field order stays intact.
+export function withBeats(prompt, beats, opts) {
+  if (!beats?.length) return prompt
+  const text = String(prompt || '').trim()
+  const block = compileBeats(beats, opts)
+  if (/^subject_definitions\s*:/i.test(text) && /\ndetailed_description\s*:/i.test(text)) {
+    const cut = text.search(/\n\s*\noverall_soundscape\s*:/i)
+    if (cut >= 0) return `${text.slice(0, cut).trimEnd()}\n${block}${text.slice(cut)}`
+  }
+  return `${text}\n\n${block}`
+}

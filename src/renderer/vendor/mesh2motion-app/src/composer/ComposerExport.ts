@@ -1,7 +1,6 @@
 import { type AnimationClip, type SkinnedMesh } from 'three'
 import { type DownloadSettings } from '../lib/processes/export-to-file/DownloadSettings.ts'
 import { type StepExportToFile } from '../lib/processes/export-to-file/StepExportToFile.ts'
-import { DownloadSuccessDialog } from '../lib/components/download-success/DownloadSuccessDialog.ts'
 import { ModalDialog } from '../lib/ModalDialog.ts'
 import { type ComposerExportData } from './interfaces/ComposerExportData'
 
@@ -83,8 +82,6 @@ export class ComposerExport {
       this.is_exporting = false
       this.update_button_state()
     }
-
-    new DownloadSuccessDialog().show()
   }
 
   private update_button_state (): void {

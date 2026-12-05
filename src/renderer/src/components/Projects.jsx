@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ask } from './Confirm'
 import StageBoard from './StageBoard'
-import { needsPrevis } from '../../../service/staging'
+import { hasStage, needsPrevis } from '../../../service/staging'
 import { MOTION_STYLES } from '../../../service/contract'
 import { fileUrl } from './edit/model'
 import Hero from './Hero'
@@ -1697,8 +1697,8 @@ function ShotDrawer({ v, sceneId, sh, act, characters, face, openShot, toCreate,
   const speakers = speaker && !named.includes(speaker) ? [...named, speaker] : named
   const busy = (what, fn) => async () => (setWorking(what), await fn(), setWorking(''))
   // the staging board, and the scene's last staged shot before this one (for the line between two people)
-  const [board, setBoard] = useState(!!sh.stage)
-  const before = sc.shots.slice(0, i).reverse().find((s) => s.stage)?.stage || null
+  const [board, setBoard] = useState(() => hasStage(sh.stage))
+  const before = sc.shots.slice(0, i).reverse().find((s) => hasStage(s.stage))?.stage || null
   // the Shot Contract (contract.js / planner.js): direction summary, and the planner proposing beats from a brief
   const [planBrief, setPlanBrief] = useState('')
   const [proposal, setProposal] = useState(null)
@@ -1827,7 +1827,7 @@ function ShotDrawer({ v, sceneId, sh, act, characters, face, openShot, toCreate,
           <span className="wiz-field-head">
             <span className="mono small dim">Who stands where</span>
             <button className={`link-btn mono small ${board ? 'pink' : ''}`} onClick={() => setBoard(!board)}>
-              {board ? 'Hide the board' : sh.stage ? 'Open the board' : 'Draw it on a board'}
+              {board ? 'Hide the board' : hasStage(sh.stage) ? 'Open the board' : 'Draw it on a board'}
             </button>
           </span>
           {board && <StageBoard stage={sh.stage} names={named} start={sh.characters} before={before} onChange={(stage) => edit({ stage })} />}
@@ -1969,7 +1969,7 @@ function ShotDrawer({ v, sceneId, sh, act, characters, face, openShot, toCreate,
             </>
           )}
           {/* GitHub #35: every one of Create's controls for this shot; its takes come back here */}
-          {sh.prompt && toCreate && !['rendering', 'finishing'].includes(st.status) && (
+          {(sh.prompt || (v.preproduction && (sh.action || sh.beats?.length))) && toCreate && !['rendering', 'finishing'].includes(st.status) && (
             <button
               className="btn btn-small wiz-to-create"
               disabled={!!working}

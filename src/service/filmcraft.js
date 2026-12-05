@@ -24,7 +24,7 @@ import { localWriterModel, ollamaJson } from './prompter.js'
 // images: [{ name, data }] (base64 JPEGs): Claude Code and Codex get them as files, the local writer only if it sees pictures.
 export async function askWriter(writer, { system, user, schema, cpu = false, temperature = 0.5, ctx = 16384, timeoutMs = 600000, maxTokens, salvage = false, images = [] }) {
   const w = writer || { engine: 'local' }
-  if (isHarness(w.engine)) return harnessJson({ engine: w.engine, model: w.model, system, user: `${user}\n\nAnswer with the JSON object only.`, schema, images, timeoutMs })
+  if (isHarness(w.engine)) return harnessJson({ engine: w.engine, model: w.model, system, user: `${user}\n\nAnswer with the JSON object only.`, schema, images, timeoutMs, salvage })
   return ollamaJson({ system, user, schema, model: w.engine === 'local' ? w.model || undefined : undefined, cpu, temperature, ctx, salvage, images: images.map((im) => im.data), ...(maxTokens ? { maxTokens } : {}) })
 }
 // Whether the chosen writer can look at pictures (Claude Code, Codex and Hermes can; the local one if its model does).

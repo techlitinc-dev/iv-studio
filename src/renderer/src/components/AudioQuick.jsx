@@ -1,4 +1,4 @@
-// The quick-start bar on a page's tall banner (the audio pages, and the visual side's main pages): the page's main
+// The quick-start bar at the top of the audio pages and the visual side's main pages: the page's main
 // words and its main button, in the Workflows tools' glass panel (.stage-panel). It edits the same state as the page's form below, so
 // nothing is typed twice. When the page can't run yet, a short note says why, with a button that shows the way.
 //
@@ -82,7 +82,7 @@ export default function QuickBar({ value, onChange, placeholder, label, goLabel,
   )
 }
 
-// Brings a part of the page below the banner into view (the setup card, the form, a search's results); straight
+// Brings a part of the page below the quick bar into view (the setup card, the form, a search's results); straight
 // there under Reduce motion.
 export const showBelow = (selector) => {
   const still = document.documentElement.classList.contains('rm') || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches

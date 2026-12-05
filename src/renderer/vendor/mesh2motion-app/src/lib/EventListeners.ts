@@ -5,7 +5,6 @@ import { TransformSpace } from './enums/TransformSpace'
 import { Utility } from './Utilities'
 import { ModelCleanupUtility } from './processes/load-model/ModelCleanupUtility'
 import { ModelAnalysisReport } from './processes/load-model/ModelAnalysisReport'
-import { DownloadSuccessDialog } from './components/download-success/DownloadSuccessDialog'
 import { ModalDialog } from './ModalDialog.ts'
 import { type Bone, type Material, type MeshBasicMaterial, type MeshPhongMaterial, type MeshStandardMaterial } from 'three'
 
@@ -494,9 +493,6 @@ export class EventListeners {
             'exported-model',
             this.bootstrap.download_settings
           )
-        })
-        .then(() => {
-          new DownloadSuccessDialog().show()
         })
         .catch((error: unknown) => {
           const error_message = error instanceof Error ? error.message : 'Failed to export file.'

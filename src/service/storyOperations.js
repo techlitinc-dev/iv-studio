@@ -1,3 +1,5 @@
+import { normalizeFraming } from './camera.js'
+
 export const FPS = 24
 export const BEAT_FIELDS = ['camera', 'action', 'dialogue', 'expression', 'lighting', 'sound', 'framing', 'eyeline', 'motion_principles', 'secondary_motion']
 
@@ -97,7 +99,16 @@ export function applyStoryOperation(film, operation) {
   if (!shot) throw new Error(`No shot ${op.shotId}.`)
   if (op.type === 'update_beat') {
     shot.beats = editBeat(shot, op.beatId, (beats, index) => {
-      for (const key of BEAT_FIELDS) if (op.patch?.[key] !== undefined) beats[index][key] = op.patch[key]
+      for (const key of BEAT_FIELDS) if (op.patch?.[key] !== undefined) {
+        if (key === 'framing') {
+          const framing = normalizeFraming(op.patch[key])
+          if (framing) beats[index].framing = framing
+          else if (!String(op.patch[key] ?? '').trim()) delete beats[index].framing
+          else beats[index].framing = op.patch[key]
+        } else {
+          beats[index][key] = op.patch[key]
+        }
+      }
       return beats
     })
     return film

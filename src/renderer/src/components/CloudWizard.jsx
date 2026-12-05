@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import SetupProgress, { useSetupProgress } from './SetupProgress'
 import ModalAccount from './ModalAccount'
 import { createPortal } from 'react-dom'
-import Hero from './Hero'
 import { StepHead } from './CreateKit'
 
 // The cloud setup wizard: pick a service, connect the account, choose a GPU, set it up, switch to it. Opened from
@@ -143,14 +142,6 @@ export default function CloudWizard({ onClose, notify, recheck, info }) {
     })
   }
 
-  const titles = {
-    service: ['Set up the cloud', 'Render on a rented GPU, billed by use'],
-    account: [`Connect ${LABEL[p]}`, 'Your own account; Techlit Studio keeps the key here'],
-    gpu: ['Pick a GPU', 'Bigger is faster; it shuts itself off'],
-    setup: ['Set it up', 'Once, then every render just wakes it'],
-    ready: [ready ? 'Ready' : 'Almost there', 'Switch between this PC and the cloud any time']
-  }
-
   return createPortal(
     <div className="welcome cloud-wiz" role="dialog" aria-modal="true" aria-label="Set up the cloud">
       <div className="welcome-panel">
@@ -158,9 +149,6 @@ export default function CloudWizard({ onClose, notify, recheck, info }) {
           Close ×
         </button>
         <div className="welcome-scroll">
-          <div key={step} className="welcome-hero-wrap">
-            <Hero art={step === 'ready' && ready ? '' : 'cloud'} title={titles[step][0]} kicker={titles[step][1]} help={false} />
-          </div>
           <ol className="wizard-steps welcome-steps" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }} aria-label="Steps">
             {steps.map(([id, label, sub], i) => (
               <li key={id} className={`${step === id ? 'on' : ''} ${i <= idx ? 'reached' : ''}`}>

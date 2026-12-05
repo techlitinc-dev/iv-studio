@@ -1,7 +1,7 @@
 // Structured cinematography (src/service/camera.js): the pick cleaned, the camera sentence, and the
 // prompt with the camera in front.  node test/camera.mjs
 import assert from 'node:assert/strict'
-import { ANGLES, cameraText, cleanCamera, MOVEMENTS, PACES, SHOT_SIZES, withCamera } from '../src/service/camera.js'
+import { ANGLES, cameraText, cleanCamera, MOVEMENTS, normalizeFraming, PACES, SHOT_SIZES, withCamera } from '../src/service/camera.js'
 import { planPreviews } from '../src/service/plan.js'
 
 let n = 0
@@ -24,8 +24,22 @@ ok('every list has words for its ids', () => {
 ok('the pick keeps known values only; pace needs a move that isn’t static', () => {
   assert.equal(cleanCamera(null), null)
   assert.equal(cleanCamera({ size: 'huge', pace: 'slow' }), null)
+  assert.deepEqual(cleanCamera({ size: 'Wide establishing shot', pace: 'slow' }), { size: 'wide' })
   assert.deepEqual(cleanCamera({ size: 'wide', movement: 'static', pace: 'slow' }), { size: 'wide', movement: 'static' })
   assert.deepEqual(cleanCamera({ movement: 'dolly', pace: 'slow' }), { movement: 'dolly', pace: 'slow' })
+})
+
+ok('normalizeFraming maps descriptive framing labels to SHOT_SIZES keys and drops unknown ones', () => {
+  assert.equal(normalizeFraming('Wide establishing shot'), 'wide')
+  assert.equal(normalizeFraming('Extreme wide shot'), 'extreme-wide')
+  assert.equal(normalizeFraming('Medium shot'), 'medium')
+  assert.equal(normalizeFraming('Medium close-up'), 'close')
+  assert.equal(normalizeFraming('Close-up'), 'close')
+  assert.equal(normalizeFraming('Extreme close-up'), 'extreme-close')
+  assert.equal(normalizeFraming('Tight detail on an 85mm lens, locked camera with natural subject motion'), 'extreme-close')
+  assert.equal(normalizeFraming('Side-on tracking shot'), null)
+  assert.equal(normalizeFraming('intimate'), null)
+  assert.equal(normalizeFraming(''), null)
 })
 
 ok('the camera sentence reads like a cinematographer wrote it', () => {

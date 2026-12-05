@@ -84,7 +84,17 @@ contextBridge.exposeInMainWorld('ivstudio', {
     drawPlaces: call('productions:drawPlaces'),
     onChanged: on('productions:changed')
   },
-  story: { operate: call('story:operate') },
+  preproduction: {
+    pick: call('preproduction:pick'),
+    inspect: call('preproduction:inspect'),
+    import: call('preproduction:import'),
+    export: call('preproduction:export'),
+    agentKit: call('preproduction:agentKit'),
+    review: call('preproduction:review'),
+    pdf: call('preproduction:pdf'),
+    onPdfProgress: on('preproduction:pdfProgress')
+  },
+  story: { operate: call('story:operate'), open: call('story:open') },
   storyboard: { models: call('storyboard:models'), get: call('storyboard:get'), finalize: call('storyboard:finalize'), generate: call('storyboard:generate'), cancel: call('storyboard:cancel'), approve: call('storyboard:approve'), useImage: call('storyboard:useImage'), onChanged: on('storyboard:changed') },
   // Feature films: acts and sequences over productions, with a trailer (Sizzle) and songs (Music) (src/service/feature.js)
   features: {
@@ -437,7 +447,6 @@ contextBridge.exposeInMainWorld('ivstudio', {
   },
   system: { stats: call('system:stats'), free: call('system:free') },
   lipsync: { render: call('lipsync:render') },
-  story: { open: call('story:open') },
   flows: { list: call('flows:list'), get: call('flows:get'), import: call('flows:import'), update: call('flows:update'), delete: call('flows:delete'), check: call('flows:check'), run: call('flows:run') },
   rank: { job: call('rank:job'), learn: call('rank:learn'), clean: call('rank:clean') },
   review: { take: call('review:take') },

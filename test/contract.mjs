@@ -80,6 +80,7 @@ ok('a beat takes framing, a structured camera, an eyeline and motion principles'
 
 ok('unknown picks drop or refuse, like cleanCamera: framing, movement, speed; principles cap at four', () => {
   assert.throws(() => cleanBeats([{ from: 0, to: 2, framing: 'intimate' }], 8), /Unknown framing "intimate"/)
+  assert.deepEqual(cleanBeats([{ from: 0, to: 2, framing: 'Wide establishing shot' }], 8), [{ from: 0, to: 2, framing: 'wide' }])
   assert.throws(() => cleanBeats([{ from: 0, to: 2, camera: { movement: 'hover' } }], 8), /Unknown camera movement "hover"/)
   assert.throws(() => cleanBeats([{ from: 0, to: 2, camera: { speed: 'frantic' } }], 8), /Unknown camera speed "frantic"/)
   assert.throws(() => cleanBeats([{ from: 0, to: 2, action: 'x', motion_principles: ['anticipation', 'arcs', 'weight', 'hold', 'timing'] }], 8), /up to 4 motion principles/)

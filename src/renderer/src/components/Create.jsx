@@ -346,7 +346,7 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
   const talks = !!form.voiceLine || /<d>[\s\S]*?\S[\s\S]*?<\/d>/.test(form.prompt || '')
   // Seedance: what the hunt would cost, from ComfyUI's own price for each take (pricing.js)
   const [price, setPrice] = useState(null)
-  // the banner bar's idea, handed to the prompt writer below when Write it for me is pressed
+  // the quick bar's idea, handed to the prompt writer below when Write it for me is pressed
   const [quickIdea, setQuickIdea] = useState('')
   // how long this hunt will take here, from this machine's own renders (src/service/timing.js)
   const [eta, setEta] = useState(null)
@@ -468,7 +468,12 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
   useEffect(() => {
     if (!incomingRun) return
     const { request: q, asked, projectId, projectName } = incomingRun
-    const media = (asked?.media || q.media || []).map((m) => ({ kind: m.kind, path: m.file || m.path, ...(m.softMouth ? { softMouth: true } : {}) }))
+    const media = (asked?.media || q.media || []).map((m) => ({
+      kind: m.kind,
+      path: m.file || m.path,
+      ...(m.softMouth ? { softMouth: true } : {}),
+      ...(m.roleHint ? { roleHint: m.roleHint } : {})
+    }))
     setForm((f) => ({
       ...f,
       projectId,
@@ -496,6 +501,11 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
       extraLoras: q.extraLoras || [],
       enhance: q.enhance ?? false,
       enhanceStrength: q.enhanceStrength === 'light' ? 'light' : 'full',
+      beats: asked?.beats || q.beats || [],
+      motion_style: asked?.motion_style || q.motion_style || 'live_action',
+      intent: asked?.intent ?? q.intent ?? null,
+      locks: asked?.locks ?? q.locks ?? null,
+      camera: asked?.camera ?? q.camera ?? null,
       voiceLine: asked?.voiceLine || null,
       voiceItem: asked?.voiceLine ? { kind: 'audio', path: asked.voiceLine } : null,
       media
@@ -1041,7 +1051,7 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
             <PromptWriter
               listen
               autoIdea
-              context={{ engine: form.engine, mode: form.mode, seconds: form.seconds, aspect: form.aspect, character: form.character ?? 'none', with: sd ? [] : form.with || [], media: form.media.map((m) => ({ kind: m.kind, file: m.path })), voiceLine: form.voiceLine || null }}
+              context={{ engine: form.engine, mode: form.mode, seconds: form.seconds, aspect: form.aspect, character: form.character ?? 'none', with: sd ? [] : form.with || [], media: form.media.map((m) => ({ kind: m.kind, file: m.path, ...(m.roleHint ? { roleHint: m.roleHint } : {}) })), beats: form.beats || [], voiceLine: form.voiceLine || null }}
               current={form.prompt}
               names={char ? [char.name, ...characters.filter((c) => c.id !== char.id).map((c) => c.name), 'Someone'] : ['Someone', ...characters.map((c) => c.name)]}
               onPrevis={(clip) => {

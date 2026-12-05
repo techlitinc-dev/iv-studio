@@ -48,6 +48,9 @@ import { ClayPreviz } from '../service/claypreviz'
 import { Blender } from '../service/blender'
 import { BlenderMcp } from '../service/blenderMcp'
 import { Storyboards } from '../service/storyboard'
+import { Preproductions } from '../service/preproduction'
+import { buildReviewDocument } from '../service/review-document'
+import { writeReviewPdf } from '../service/review-pdf'
 import { doodActs, runBreakdown, stripboard } from '../service/breakdown'
 import { RenderQueue, estimate as queueEstimate } from '../service/renderqueue'
 import { SavedShots } from '../service/savedshots'
@@ -1588,6 +1591,54 @@ app.whenReady().then(() => {
   ivWorkspace = workspaceHost({appId:'studio',dataDir:DATA,disabled:INCOGNITO,receive:(h,w)=>receiveStudio(h,w,productions)})
   ivWorkspace.capture(pendingWorkspaceArgs);ivWorkspace.ready()
   const storyboards = new Storyboards({ films: () => productions, images: () => images, onChange: () => send('storyboard:changed', {}) })
+  const preproductions = new Preproductions({ dataDir: DATA, productions, characters: () => studio.characters() })
+  handle('preproduction:pick', async (directory = false) => {
+    if (TEST_COPY && process.env.IV_STUDIO_PREPRODUCTION_PICK) return process.env.IV_STUDIO_PREPRODUCTION_PICK
+    const r = await dialog.showOpenDialog(win, directory
+      ? { title: 'Import a preproduction folder', properties: ['openDirectory'] }
+      : { title: 'Import preproduction', properties: ['openFile'], filters: [{ name: 'Preproduction package', extensions: ['json', 'zip', 'ivstudio'] }] })
+    return r.canceled ? null : r.filePaths[0]
+  })
+  handle('preproduction:inspect', (source) => preproductions.inspect(source))
+  handle('preproduction:import', async (source, opts) => {
+    const film = await preproductions.import(source, opts)
+    send('productions:changed', { id: film.id })
+    return film
+  })
+  handle('preproduction:export', async (id) => {
+    if (TEST_COPY && process.env.IV_STUDIO_PREPRODUCTION_EXPORT) return preproductions.export(id, process.env.IV_STUDIO_PREPRODUCTION_EXPORT)
+    const film = productions.get(id)
+    const safe = String(film.name || 'film').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim() || 'film'
+    const r = await dialog.showSaveDialog(win, { title: 'Export preproduction', defaultPath: path.join(app.getPath('documents'), `${safe} - preproduction.zip`), filters: [{ name: 'Preproduction package', extensions: ['zip'] }] })
+    return r.canceled || !r.filePath ? null : preproductions.export(id, r.filePath)
+  })
+  handle('preproduction:agentKit', async () => {
+    if (TEST_COPY && process.env.IV_STUDIO_PREPRODUCTION_KIT) return preproductions.agentKit(process.env.IV_STUDIO_PREPRODUCTION_KIT)
+    const r = await dialog.showSaveDialog(win, { title: 'Download the external-agent kit', defaultPath: path.join(app.getPath('documents'), 'techlit-preproduction-agent-kit.zip'), filters: [{ name: 'Agent kit', extensions: ['zip'] }] })
+    return r.canceled || !r.filePath ? null : preproductions.agentKit(r.filePath)
+  })
+  handle('preproduction:review', (id) => {
+    const review = buildReviewDocument(productions.get(id), { characters: studio.characters(), voices: voices.list() })
+    return { title: review.title, revision: review.revision, storyboardRevision: review.storyboardRevision, approved: review.approved, coverImage: review.coverImage, summary: review.summary }
+  })
+  handle('preproduction:pdf', async (id) => {
+    const progress = (payload) => send('preproduction:pdfProgress', payload ? { filmId: id, ...payload } : null)
+    progress({ stage: 'preparing', detail: 'Collecting film data…', progress: 2 })
+    const film = productions.get(id)
+    const review = buildReviewDocument(film, { characters: studio.characters(), voices: voices.list() })
+    let destination = TEST_COPY && process.env.IV_STUDIO_PREPRODUCTION_PDF
+    if (!destination) {
+      progress({ stage: 'dialog', detail: 'Choose save location…', progress: 4 })
+      const safe = String(film.name || 'film').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim() || 'film'
+      const r = await dialog.showSaveDialog(win, { title: 'Download the cinematic preproduction review', defaultPath: path.join(app.getPath('documents'), `${safe} - preproduction - revision ${review.revision}.pdf`), filters: [{ name: 'PDF review', extensions: ['pdf'] }] })
+      if (r.canceled || !r.filePath) {
+        progress(null)
+        return null
+      }
+      destination = r.filePath
+    }
+    return writeReviewPdf({ document: review, destination, BrowserWindow, ffmpeg: edits.ffmpeg, onProgress: progress })
+  })
   handle('story:operate', (id, operation) => productions.operate(id, operation))
   handle('storyboard:models', () => storyboards.models())
   handle('storyboard:get', (filmId) => storyboards.get(filmId))

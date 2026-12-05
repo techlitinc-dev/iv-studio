@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { findHermes, hermesTurn } from './hermesacp.js'
+import { salvageJson } from './jsonanswer.js'
 
 export const HARNESSES = { claude: 'Claude', codex: 'ChatGPT', hermes: 'Hermes' }
 // a writer that's one of the person's agent apps (not the local model or Context IR)
@@ -161,8 +162,8 @@ function run(command, args, { input, cwd, timeoutMs }) {
 
 // One structured answer from Claude Code or Codex. images: [{ name, data }] (base64 JPEGs), saved into the run's
 // folder; the user text names them. Returns the parsed object.
-export async function harnessJson({ engine, model, system, user, schema, images = [], timeoutMs = 300000 }) {
-  if (engine === 'hermes') return hermesJson({ model, system, user, schema, images, timeoutMs })
+export async function harnessJson({ engine, model, system, user, schema, images = [], timeoutMs = 300000, salvage = false }) {
+  if (engine === 'hermes') return hermesJson({ model, system, user, schema, images, timeoutMs, salvage })
   const exe = findHarnesses()[engine]
   if (!exe) throw new Error(`${HARNESSES[engine] || engine} isn't installed on this PC. Choose another writer in Settings → Prompt writer.`)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-studio-writer-'))
@@ -236,26 +237,44 @@ export async function harnessJson({ engine, model, system, user, schema, images 
 
 // One structured answer from Hermes: a fresh ACP session with no MCP servers, the instructions and the JSON shape in
 // the message, and the reply read back as JSON. Pictures go along when its model takes them.
-export async function hermesJson({ model, system, user, schema, images = [], timeoutMs = 300000 }) {
-  const exe = findHermes()
+export async function hermesJson({ model, system, user, schema, images = [], timeoutMs = 300000, salvage = false }, { find = findHermes, turnFactory = hermesTurn } = {}) {
+  const exe = find()
   if (!exe) throw new Error('Hermes isn’t installed on this PC. Choose another writer in Settings → Prompt writer.')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-studio-writer-'))
-  let said = ''
-  let turn = null
+  let lastError = null
   try {
-    const text = `${system}\n\n${user}\n\nAnswer with one JSON object only (no other words, no code fences), shaped like this JSON Schema:\n${JSON.stringify(schema)}\nDon't use any tools.`
-    turn = hermesTurn({ exe, cwd: dir, server: null, text, model, images: images.map((im) => ({ data: im.data, mimeType: 'image/jpeg' })), emit: (e) => e.type === 'say' && (said += `${e.text}\n`) })
-    let timer
-    const r = await Promise.race([turn.done, new Promise((_, no) => (timer = setTimeout(() => (turn.cancel(), turn.child.kill(), no(new Error('The writer took too long. Try again.'))), timeoutMs)))])
-    clearTimeout(timer)
-    if (!r.ok && !said.trim()) throw new Error(`Hermes: ${r.error || 'no answer'}`)
-    return parseJsonAnswer(said)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let said = ''
+      let turn = null
+      let timer = null
+      try {
+        const retry = attempt ? '\n\nYour previous answer was malformed JSON. Return only a complete, strictly valid JSON object. Escape every quote and newline inside string values; do not truncate the shots array.' : ''
+        const text = `${system}\n\n${user}\n\nAnswer with one JSON object only (no other words, no code fences), shaped like this JSON Schema:\n${JSON.stringify(schema)}\nDon't use any tools.${retry}`
+        turn = turnFactory({ exe, cwd: dir, server: null, text, model, images: images.map((im) => ({ data: im.data, mimeType: 'image/jpeg' })), emit: (e) => e.type === 'say' && (said += `${e.text}\n`) })
+        const r = await Promise.race([turn.done, new Promise((_, no) => (timer = setTimeout(() => (turn.cancel(), turn.child.kill(), no(new Error('The writer took too long. Try again.'))), timeoutMs)))])
+        clearTimeout(timer)
+        timer = null
+        if (!r.ok && !said.trim()) throw new Error(`Hermes: ${r.error || 'no answer'}`)
+        try {
+          return parseJsonAnswer(said)
+        } catch (error) {
+          const saved = salvage ? salvageJson(said) : null
+          if (saved) return saved
+          throw error
+        }
+      } catch (error) {
+        lastError = error
+        if (/auth|credential|sign in/i.test(error.message)) throw error
+      } finally {
+        clearTimeout(timer)
+        try {
+          turn?.child.kill()
+        } catch {}
+        await new Promise((r) => setTimeout(r, 300))
+      }
+    }
+    throw new Error(`Hermes returned unreadable JSON after two attempts (${lastError?.message || 'no answer'}). Try again, or choose another writer in Settings → Prompt writer.`)
   } finally {
-    // Hermes keeps running in its folder after the answer: stop it, then clear the folder (Windows holds it briefly)
-    try {
-      turn?.child.kill()
-    } catch {}
-    await new Promise((r) => setTimeout(r, 300))
     try {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
     } catch {}
@@ -270,7 +289,11 @@ export function parseJsonAnswer(text) {
   } catch {
     const a = t.indexOf('{')
     const b = t.lastIndexOf('}')
-    if (a >= 0 && b > a) return JSON.parse(t.slice(a, b + 1))
+    try {
+      if (a >= 0 && b > a) return JSON.parse(t.slice(a, b + 1))
+    } catch (error) {
+      throw new Error(`Hermes didn’t answer with valid JSON (${error.message}).`)
+    }
     throw new Error('Hermes didn’t answer in the expected shape. Try again, or pick another writer.')
   }
 }

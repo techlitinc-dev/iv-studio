@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { CAMERA_MOVES, HEIGHTS, LENSES, ROOM, cameraWords, defaultStage, lineCheck, stagingWords } from '../../../service/staging'
+import { CAMERA_MOVES, HEIGHTS, LENSES, ROOM, cameraWords, lineCheck, normalizeStage, stagingWords } from '../../../service/staging'
 
 // The staging board: a top-down floor (8 x 8 m) with the people and the camera. Drag a person or the camera to
 // move them, the small dot in front of them to turn them, and a walker's hollow dot to set where they walk to.
@@ -13,7 +13,7 @@ const MOVES = Object.keys(CAMERA_MOVES)
 const MOVE_LABEL = { static: 'Static', push: 'Push in', pull: 'Pull back', 'pan-left': 'Pan left', 'pan-right': 'Pan right', 'arc-left': 'Arc left', 'arc-right': 'Arc right', 'track-left': 'Track left', 'track-right': 'Track right', handheld: 'Handheld' }
 
 export default function StageBoard({ stage, names = [], start = null, before = null, onChange }) {
-  const [s, setS] = useState(() => stage || defaultStage((start?.length ? start : names).slice(0, 2)))
+  const [s, setS] = useState(() => normalizeStage(stage, (start?.length ? start : names).slice(0, 2)))
   const svg = useRef(null)
   const drag = useRef(null)
   const commit = (next) => (setS(next), onChange?.(next))

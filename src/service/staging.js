@@ -33,21 +33,33 @@ const dot = (a, b) => a.x * b.x + a.y * b.y
 const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y })
 const first = (name) => String(name || '').trim().split(/\s+/)[0] || 'Someone'
 
+const DEFAULT_CAMERA = { x: 0, y: -3, facing: 0, lens: 'normal', move: 'static', height: 'eye' }
+
+export const hasStage = (stage) => !!(stage && typeof stage === 'object' && stage.camera && typeof stage.camera === 'object' && Array.isArray(stage.people))
+
 export function defaultStage(names = []) {
   const n = names.length
   return {
     people: names.slice(0, 4).map((name, i) => ({ name, x: n === 1 ? 0 : -1 + (2 * i) / Math.max(1, n - 1), y: 1, facing: n === 2 ? (i === 0 ? 90 : -90) : 180, to: null, lookAt: n === 2 ? names[1 - i] : null })),
-    camera: { x: 0, y: -3, facing: 0, lens: 'normal', move: 'static', height: 'eye' }
+    camera: { ...DEFAULT_CAMERA }
+  }
+}
+
+export function normalizeStage(stage, names = []) {
+  if (!stage || typeof stage !== 'object' || (!stage.camera && !Array.isArray(stage.people))) return defaultStage(names)
+  return {
+    people: Array.isArray(stage.people) ? stage.people : [],
+    camera: { ...DEFAULT_CAMERA, ...(stage.camera && typeof stage.camera === 'object' ? stage.camera : {}) }
   }
 }
 
 // Where a floor point lands in the camera's frame: u from -1 (left edge) to 1 (right edge), depth in metres,
 // on: inside the frame.
 export function project(stage, p) {
-  const c = stage.camera
+  const c = stage?.camera || DEFAULT_CAMERA
   const rel = sub(p, c)
-  const fwd = dir(c.facing)
-  const right = dir(c.facing + 90)
+  const fwd = dir(c.facing || 0)
+  const right = dir((c.facing || 0) + 90)
   const depth = dot(rel, fwd)
   const side = dot(rel, right)
   const u = depth > 0.05 ? deg(Math.atan2(side, depth)) / (LENSES[c.lens] || LENSES.normal) : side >= 0 ? 9 : -9
@@ -59,10 +71,10 @@ const shortSide = (u) => (u < -0.2 ? 'screen-left' : u > 0.2 ? 'screen-right' : 
 
 // Which way someone faces as the camera sees it.
 export function facingWords(stage, person) {
-  const c = stage.camera
-  const f = dir(person.facing)
-  const away = dot(f, dir(c.facing)) // 1: back to the camera, -1: facing it
-  const right = dot(f, dir(c.facing + 90))
+  const c = stage?.camera || DEFAULT_CAMERA
+  const f = dir(person.facing || 0)
+  const away = dot(f, dir(c.facing || 0)) // 1: back to the camera, -1: facing it
+  const right = dot(f, dir((c.facing || 0) + 90))
   const a = deg(Math.acos(Math.max(-1, Math.min(1, -away)))) // 0 facing the camera, 180 back to it
   const to = right >= 0 ? 'screen-right' : 'screen-left'
   if (a < 25) return 'facing the camera'
@@ -74,9 +86,10 @@ export function facingWords(stage, person) {
 
 // The shot size from the nearest person on screen (the frame's height at their distance).
 export function shotSize(stage) {
-  const lens = LENSES[stage.camera.lens] || LENSES.normal
+  const c = stage?.camera || DEFAULT_CAMERA
+  const lens = LENSES[c.lens] || LENSES.normal
   const vhalf = deg(Math.atan(Math.tan(rad(lens)) * (9 / 16)))
-  const depths = stage.people.map((p) => project(stage, p)).filter((q) => q.on).map((q) => q.depth)
+  const depths = (stage?.people || []).map((p) => project(stage, p)).filter((q) => q.on).map((q) => q.depth)
   if (!depths.length) return 'Wide shot'
   const h = 2 * Math.min(...depths) * Math.tan(rad(vhalf))
   // a face is about 0.3 m, chest up 0.7, waist up 1.1, a whole person 1.8
@@ -84,7 +97,7 @@ export function shotSize(stage) {
 }
 
 export function cameraWords(stage) {
-  const c = stage.camera
+  const c = stage?.camera || DEFAULT_CAMERA
   return `${shotSize(stage)}, ${HEIGHTS[c.height] || HEIGHTS.eye}; the camera ${CAMERA_MOVES[c.move] || CAMERA_MOVES.static}`
 }
 

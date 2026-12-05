@@ -1,7 +1,7 @@
 // The staging board's words: screen sides, facing, distance, paths, shot size, and the 180-degree line check.
 //   node test/staging.mjs
 import assert from 'node:assert/strict'
-import { cameraWords, defaultStage, facingWords, isPrevis, needsPrevis, lineCheck, previsFrames, previsWords, project, shotSize, stagingWords } from '../src/service/staging.js'
+import { cameraWords, defaultStage, facingWords, hasStage, isPrevis, needsPrevis, normalizeStage, lineCheck, previsFrames, previsWords, project, shotSize, stagingWords } from '../src/service/staging.js'
 import { lintPrompt } from '../src/service/lint.js'
 import { systemPrompt } from '../src/service/prompter.js'
 
@@ -116,5 +116,17 @@ ok('a previs is a camera guide: the writer is told so, and a prompt that describ
   assert.ok(!lintPrompt(good, { mode: 'reference', seconds: 5, media }).some((f) => f.code === 'previs-look'), 'its own sentence is fine')
   const bad = good.replace('talk on a rooftop', 'stand like the dark grey mannequin')
   assert.ok(lintPrompt(bad, { mode: 'reference', seconds: 5, media }).some((f) => f.code === 'previs-look' && f.level === 'error'))
+})
+ok('metadata-only stage objects fall back safely without throwing on camera or lens', () => {
+  const meta = { frame: '16:9', locationId: 'loc-apartment', continuousTake: true }
+  assert.equal(hasStage(meta), false)
+  assert.equal(shotSize(meta), 'Wide shot')
+  assert.match(cameraWords(meta), /^Wide shot, at eye level; the camera holds a static shot$/)
+  assert.equal(stagingWords(meta), '')
+  assert.deepEqual(lineCheck(meta, two()), [])
+  const normalized = normalizeStage(meta, ['Tess', 'Theo'])
+  assert.equal(hasStage(normalized), true)
+  assert.equal(normalized.camera.lens, 'normal')
+  assert.equal(normalized.people.length, 2)
 })
 console.log(`${n} checks passed`)

@@ -608,7 +608,6 @@ select {
   --accent-ink-rgb: 16, 24, 40;
   --accent-deep-rgb: 18, 34, 62;
 }
-:root[data-accent='blue'] .hero-eye,
 :root[data-accent='blue'] .nav::before,
 :root[data-accent='blue'] .quick-art,
 :root[data-accent='blue'] .workflow-art,
@@ -631,7 +630,6 @@ select {
   --accent-ink-rgb: 26, 18, 40;
   --accent-deep-rgb: 40, 24, 66;
 }
-:root[data-accent='purple'] .hero-eye,
 :root[data-accent='purple'] .nav::before,
 :root[data-accent='purple'] .quick-art,
 :root[data-accent='purple'] .workflow-art,
@@ -654,7 +652,6 @@ select {
   --accent-ink-rgb: 38, 22, 14;
   --accent-deep-rgb: 64, 32, 14;
 }
-:root[data-accent='orange'] .hero-eye,
 :root[data-accent='orange'] .nav::before,
 :root[data-accent='orange'] .quick-art,
 :root[data-accent='orange'] .workflow-art,
@@ -681,7 +678,6 @@ select {
   --ink-2: #18181b;
   --ink-3: #222226;
 }
-:root[data-accent='mono'] .hero-eye,
 :root[data-accent='mono'] .nav::before,
 :root[data-accent='mono'] .quick-art,
 :root[data-accent='mono'] .workflow-art,

@@ -96,7 +96,7 @@ export function VoicesPage({ notify, characters, setCharacters, go }) {
   const [status, check] = useVoiceEngine()
   const [voices, setVoices] = useState(null)
   const [tab, setTab] = useState('design')
-  // the design form's words and takes live here, so the banner's quick bar and the form below share them
+  // the design form's words and takes live here, so the page's quick bar and the form below share them
   const d = useDesignVoice(notify)
   const load = () => V().list().then(setVoices, (err) => notify(err.message))
   useEffect(() => {

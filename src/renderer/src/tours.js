@@ -349,7 +349,7 @@ export const TOURS = {
   effects: {
     title: 'Effects',
     steps: [
-      { at: '.stage-drop', title: 'Start with a photo', text: 'Drop a photo on the banner, or pick one. One clear subject, well lit, works best.' },
+      { at: '.stage-drop', title: 'Start with a photo', text: 'Drop a photo on the control bar, or pick one. One clear subject, well lit, works best.' },
       { at: 'step:What happens', title: 'What happens', text: 'An effect from the gallery, a transformation that keeps the face, or a transition from one picture into another.' },
       { at: '.effect-gallery', title: 'The effect', text: 'Pick one. Each is its own trained look, from Cakeify to a 360° orbit.' },
       { at: 'step:Fine-tune', title: 'Fine-tune', text: 'Who is in the photo, extra direction, strength, shape and length. The defaults are a good first try.' },
@@ -418,7 +418,7 @@ export function spotTour({ where, spot, say }) {
   return { id: `spot:${where}`, title: TOURS[where].title, steps: [{ go: TOUR_PAGES[where], at: step.at, title: step.title, text: say || step.text }] }
 }
 
-// the page each banner art belongs to, when the page doesn't name its own tour
+// the page each art id belongs to, when the page doesn't name its own tour
 export const TOUR_FOR_ART = { create: 'create', shots: 'shots', projects: 'projects', edit: 'edits', characters: 'characters', audio: 'audio', voices: 'voices', lines: 'lines', music: 'music', sounds: 'sounds', effects: 'effects', workflows: 'workflows', sequences: 'sequences', shinobi: 'shinobi', replace: 'replace', sizzle: 'sizzle', rebuild: 'rebuild', loras: 'loras', library: 'library', settings: 'settings', cloud: 'cloud' }
 
 const SEEN = 'iv.toursSeen'
