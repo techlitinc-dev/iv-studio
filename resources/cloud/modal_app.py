@@ -45,7 +45,7 @@ IDLE = int(os.environ.get("IV_IDLE_SECONDS", "300"))
 models_vol = modal.Volume.from_name("iv-studio-models", create_if_missing=True)
 data_vol = modal.Volume.from_name("iv-studio-data", create_if_missing=True)
 
-comfy_cfg = CLOUD.get("comfyui", {"repo": "https://github.com/Comfy-Org/ComfyUI", "tag": "v0.44.1"})
+comfy_cfg = CLOUD.get("comfyui", {"repo": "https://github.com/Comfy-Org/ComfyUI", "tag": "v0.45.6"})
 torch_cfg = CLOUD.get("torch", {"index": "https://download.pytorch.org/whl/cu128", "packages": ["torch==2.11.0", "torchvision==0.26.0", "torchaudio==2.11.0"]})
 PACKS = ivcloud.cloud_packs(MANIFEST) if ivcloud else []
 voice_cfg = CLOUD.get("voice", {"index": "https://download.pytorch.org/whl/cu128", "packages": ["torch==2.9.1", "torchaudio==2.9.1", "torchcodec==0.9.1", "voxcpm==2.0.3"]})

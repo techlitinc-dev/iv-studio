@@ -23033,6 +23033,25 @@ h3.h-long {
 .scenebuilder-pickers { display: flex; gap: 12px; padding: 0 24px; }
 .scenebuilder-empty { padding: 24px; }
 .scenebuilder-main { display: grid; grid-template-columns: 285px 1fr; flex: 1; min-height: 0; }
+.director-findings { margin: 6px 12px 0; padding: 8px 12px; border: 1px solid var(--line, #2c3138); border-radius: 8px; background: rgba(20, 22, 27, 0.7); max-height: 180px; overflow: auto; }
+.director-findings ul { margin: 6px 0 2px; padding-left: 18px; display: grid; gap: 4px; }
+.director-findings li { font-size: 12px; }
+.director-page { overflow: auto; }
+.director-toolbar { display: flex; align-items: center; gap: 12px; padding: 8px 16px; }
+.director-toolbar select { margin-left: 6px; }
+.director-status { display: flex; align-items: center; gap: 10px; }
+.director-tree { display: grid; gap: 14px; padding: 4px 16px 16px; max-width: 980px; }
+.director-act { display: grid; gap: 8px; }
+.director-act-head { letter-spacing: 0.08em; }
+.director-scene { border: 1px solid var(--line); border-radius: 10px; background: var(--ink-1); padding: 10px 12px; display: grid; gap: 6px; }
+.director-scene-head { display: flex; align-items: baseline; gap: 10px; }
+.director-shot { display: flex; align-items: center; gap: 12px; padding: 6px 8px; border-radius: 8px; }
+.director-shot:hover { background: rgba(255, 255, 255, 0.03); }
+.director-shot-info { flex: 1; display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.director-shot-info .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.director-shot .media-actions { flex: none; display: flex; align-items: center; gap: 8px; }
+.director-foot { padding: 0 16px 18px; max-width: 980px; }
+.director-gl-error { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 40px; }
 .scenebuilder-main.with-hermes { grid-template-columns: 285px 1fr 300px; }
 .scenebuilder-side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--ink-1); }
 .scenebuilder-tabs { display: flex; border-bottom: 1px solid var(--line); flex: none; }

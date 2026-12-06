@@ -22,14 +22,21 @@ const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d)
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 const rid = () => Math.random().toString(36).slice(2, 8)
 
-// The page's files plus the doc's GLB models on a private port (module scripts don't load from file://).
-function serve(dir, glbs = []) {
+// The page's files plus the doc's GLB models and any built-in pose JSONs on a private port
+// (module scripts don't load from file://).
+function serve(dir, glbs = [], posesDir = null) {
   return new Promise((resolve) => {
     const srv = http.createServer((q, s) => {
       const url = decodeURIComponent(q.url.split('?')[0])
       const glb = url.match(/^\/glb\/(\d+)$/)
       if (glb && glbs[Number(glb[1])] && fs.existsSync(glbs[Number(glb[1])])) {
         return s.writeHead(200, { 'content-type': 'model/gltf-binary' }).end(fs.readFileSync(glbs[Number(glb[1])]))
+      }
+      const pose = url.match(/^\/pose\/([\w-]+)$/)
+      if (pose && posesDir) {
+        const file = path.join(posesDir, `a3d_pose_${pose[1]}.json`)
+        if (file.startsWith(posesDir) && fs.existsSync(file)) return s.writeHead(200, { 'content-type': 'application/json' }).end(fs.readFileSync(file))
+        return s.writeHead(404).end()
       }
       const f = path.join(dir, url)
       if (!f.startsWith(dir) || !fs.existsSync(f) || !fs.statSync(f).isFile()) return s.writeHead(404).end()
@@ -92,7 +99,7 @@ export function seedDoc(film, scene) {
 export function normalizeDoc(doc) {
   const d = { ...doc }
   d.stage = { kind: d.stage?.kind === 'outdoor' ? 'outdoor' : 'room', w: clamp(num(d.stage?.w, 14), 4, 200), d: clamp(num(d.stage?.d, 10), 4, 200), props: (Array.isArray(d.stage?.props) ? d.stage.props : []).slice(0, 60).map((p) => ({ id: p.id || rid(), name: String(p.name || 'prop').slice(0, 40), shape: p.shape === 'cylinder' ? 'cylinder' : 'box', x: num(p.x), z: num(p.z), w: clamp(num(p.w, 1), 0.1, 60), d: clamp(num(p.d, 1), 0.1, 60), h: clamp(num(p.h, 1), 0.1, 40), color: String(p.color || '#8a8f98').slice(0, 9) })) }
-  d.cast = (Array.isArray(d.cast) ? d.cast : []).slice(0, 12).map((c, i) => ({ id: c.id || rid(), name: String(c.name || `Person ${i + 1}`).slice(0, 40), color: String(c.color || CAST_COLORS[i % CAST_COLORS.length]).slice(0, 9), x: num(c.x), z: num(c.z), facing: num(c.facing), glb: typeof c.glb === 'string' && c.glb ? c.glb : null }))
+  d.cast = (Array.isArray(d.cast) ? d.cast : []).slice(0, 12).map((c, i) => ({ id: c.id || rid(), name: String(c.name || `Person ${i + 1}`).slice(0, 40), color: String(c.color || CAST_COLORS[i % CAST_COLORS.length]).slice(0, 9), x: num(c.x), z: num(c.z), facing: num(c.facing), glb: typeof c.glb === 'string' && c.glb ? c.glb : null, pose: typeof c.pose === 'string' && c.pose ? c.pose.slice(0, 60) : null }))
   const ids = new Set(d.cast.map((c) => c.id))
   const byName = new Map(d.cast.map((c) => [c.name.toLowerCase(), c.id]))
   d.moves = (Array.isArray(d.moves) ? d.moves : []).filter((m) => ids.has(m.who) || byName.has(String(m.who || '').toLowerCase())).slice(0, 24).map((m) => ({ who: ids.has(m.who) ? m.who : byName.get(String(m.who).toLowerCase()), keys: (Array.isArray(m.keys) ? m.keys : []).slice(0, 60).map((k) => ({ t: clamp(num(k.t), 0, MAX_SECONDS), x: num(k.x), z: num(k.z), ...(k.facing != null ? { facing: num(k.facing) } : {}) })).sort((a, b) => a.t - b.t) }))
@@ -102,16 +109,157 @@ export function normalizeDoc(doc) {
 
 export const docSeconds = (doc) => Math.max(1, ...(doc.cuts || []).map((c) => c.to), ...(doc.moves || []).flatMap((m) => m.keys.map((k) => k.t)))
 
+// ---------- builder_check: the scene measured before anything renders ----------
+// Pure geometry on the document — no renderer. Idea adapted from Topview 3D Builder's auto-check
+// (Apache 2.0): grounding, clipping, spacing, facing, framing and walk speed, each with a concrete fix.
+const FIGURE_RADIUS = 0.3 // a person's shoulder footprint on the stage
+const FIGURE_HEIGHT = 1.7
+const deg = (rad) => (rad * 180) / Math.PI
+const rad = (d) => (d * Math.PI) / 180
+const norm180 = (a) => ((a + 540) % 360) - 180
+
+// A camera key interpolated at time t (linear between keys, clamped at the ends).
+export function cameraAtTime(keys, t) {
+  if (!keys?.length) return { x: 0, y: 1.7, z: 6, lx: 0, ly: 1.1, lz: 0, fov: 42 }
+  const sorted = [...keys].sort((a, b) => a.t - b.t)
+  if (t <= sorted[0].t) return sorted[0]
+  if (t >= sorted[sorted.length - 1].t) return sorted[sorted.length - 1]
+  const b = sorted.find((k) => k.t >= t)
+  const a = sorted[sorted.indexOf(b) - 1]
+  const f = (t - a.t) / Math.max(0.0001, b.t - a.t)
+  const mix = (u, v) => u + (v - u) * f
+  return { x: mix(a.x, b.x), y: mix(a.y, b.y), z: mix(a.z, b.z), lx: mix(a.lx, b.lx), ly: mix(a.ly, b.ly), lz: mix(a.lz, b.lz), fov: mix(a.fov, b.fov) }
+}
+
+// Where a world point lands for a camera: in-frame and how much of the frame height a person fills.
+export function frameCheck(cam, point, { aspect = 16 / 9, height = FIGURE_HEIGHT } = {}) {
+  const f = [cam.lx - cam.x, cam.ly - cam.y, cam.lz - cam.z]
+  const fl = Math.hypot(...f) || 1
+  const fwd = f.map((v) => v / fl)
+  const right = [fwd[2], 0, -fwd[0]] // forward × up, flattened: stage cameras stay near level
+  const rl = Math.hypot(...right) || 1
+  const r = right.map((v) => v / rl)
+  const up = [r[1] * fwd[2] - r[2] * fwd[1], r[2] * fwd[0] - r[0] * fwd[2], r[0] * fwd[1] - r[1] * fwd[0]]
+  const v = [point[0] - cam.x, point[1] - cam.y, point[2] - cam.z]
+  const z = v[0] * fwd[0] + v[1] * fwd[1] + v[2] * fwd[2]
+  const x = v[0] * r[0] + v[1] * r[1] + v[2] * r[2]
+  const y = v[0] * up[0] + v[1] * up[1] + v[2] * up[2]
+  const vHalf = rad(cam.fov / 2)
+  const hHalf = Math.atan(Math.tan(vHalf) * aspect)
+  const inFrame = z > 0.15 && Math.abs(Math.atan2(x, z)) <= hHalf && Math.abs(Math.atan2(y, z)) <= vHalf
+  const fill = z > 0.15 ? Math.round((height / (2 * z * Math.tan(vHalf))) * 100) : 0
+  return { inFrame, fill: Math.max(0, fill), distance: Math.round(Math.hypot(...v) * 10) / 10 }
+}
+
+export function checkDoc(doc, { aspect = 16 / 9 } = {}) {
+  const findings = []
+  const add = (level, what, fix) => findings.push({ level, what, fix })
+  const stage = doc.stage || { w: 14, d: 10, props: [] }
+  const cast = doc.cast || []
+  const off = (x, z, margin = 0) => Math.abs(x) > stage.w / 2 + margin || Math.abs(z) > stage.d / 2 + margin
+
+  for (const c of cast) if (off(c.x, c.z)) add('error', `${c.name} stands off the stage (x ${c.x}, z ${c.z}; stage ${stage.w}×${stage.d}).`, `Move ${c.name} inside ±${stage.w / 2} × ±${stage.d / 2}, or widen the stage with builder_set_stage.`)
+  for (const p of stage.props || []) if (off(p.x, p.z, Math.max(p.w, p.d) / 2)) add('warn', `Prop "${p.name}" sticks out past the stage edge.`, 'Move it in with builder_add_prop (re-add) or shrink the stage bounds.')
+
+  // clipping: prop footprints against each other and against people
+  const props = stage.props || []
+  for (let i = 0; i < props.length; i++) {
+    for (let j = i + 1; j < props.length; j++) {
+      const a = props[i]
+      const b = props[j]
+      const ox = Math.min(a.x + a.w / 2, b.x + b.w / 2) - Math.max(a.x - a.w / 2, b.x - b.w / 2)
+      const oz = Math.min(a.z + a.d / 2, b.z + b.d / 2) - Math.max(a.z - a.d / 2, b.z - b.d / 2)
+      if (ox > 0.05 && oz > 0.05) add('warn', `Props "${a.name}" and "${b.name}" overlap by ${Math.round(Math.min(ox, oz) * 100)} cm.`, 'Move one of them so the footprints just touch.')
+    }
+  }
+  for (const c of cast) {
+    for (const p of props) {
+      const ox = Math.min(c.x + FIGURE_RADIUS, p.x + p.w / 2) - Math.max(c.x - FIGURE_RADIUS, p.x - p.w / 2)
+      const oz = Math.min(c.z + FIGURE_RADIUS, p.z + p.d / 2) - Math.max(c.z - FIGURE_RADIUS, p.z - p.d / 2)
+      if (ox > 0 && oz > 0 && p.h > 0.3) add('warn', `${c.name} stands inside prop "${p.name}".`, `Unless ${c.name} is meant to sit or stand on it, move them to x ${Math.round((p.x + (c.x >= p.x ? 1 : -1) * (p.w / 2 + FIGURE_RADIUS + 0.1)) * 10) / 10}.`)
+    }
+  }
+  for (let i = 0; i < cast.length; i++) {
+    for (let j = i + 1; j < cast.length; j++) {
+      const a = cast[i]
+      const b = cast[j]
+      const dist = Math.hypot(a.x - b.x, a.z - b.z)
+      if (dist < FIGURE_RADIUS * 2) add('error', `${a.name} and ${b.name} stand in the same spot (${Math.round(dist * 100)} cm apart).`, 'Keep at least 0.6 m between people unless they embrace.')
+      else if (dist < 4) {
+        // close pair: are they facing each other? facing 0 looks toward +z
+        const toB = deg(Math.atan2(b.x - a.x, b.z - a.z))
+        const toA = deg(Math.atan2(a.x - b.x, a.z - b.z))
+        if (Math.abs(norm180(a.facing - toB)) > 100 && Math.abs(norm180(b.facing - toA)) > 100) add('warn', `${a.name} and ${b.name} are ${Math.round(dist * 10) / 10} m apart but neither faces the other.`, `If they talk, set facing ≈ ${Math.round(toB)} for ${a.name} and ≈ ${Math.round(toA)} for ${b.name}.`)
+      }
+    }
+  }
+
+  // walk paths: on stage and at a human speed
+  const byId = new Map(cast.map((c) => [c.id, c]))
+  for (const m of doc.moves || []) {
+    const who = byId.get(m.who)
+    const name = who?.name || 'A figure'
+    for (const k of m.keys) if (off(k.x, k.z)) add('error', `${name}'s walk path leaves the stage at t=${k.t}s.`, 'Keep path keys inside the stage bounds.')
+    for (let i = 1; i < m.keys.length; i++) {
+      const a = m.keys[i - 1]
+      const b = m.keys[i]
+      const speed = Math.hypot(b.x - a.x, b.z - a.z) / Math.max(0.01, b.t - a.t)
+      if (speed > 2.2) add('warn', `${name} would slide ${Math.round(speed * 10) / 10} m/s between t=${a.t}s and t=${b.t}s (walking is about 1.2 m/s).`, 'Add time or bring the keys closer.')
+    }
+  }
+
+  // cuts: gaps, overlaps, and framing at each cut's start
+  const cuts = [...(doc.cuts || [])].sort((a, b) => a.from - b.from)
+  for (let i = 1; i < cuts.length; i++) {
+    if (cuts[i].from < cuts[i - 1].to - 0.01) add('warn', `Cuts ${cuts[i - 1].label} and ${cuts[i].label} overlap.`, 'Cut ranges should run end to end without overlap.')
+  }
+  const framing = []
+  for (const cut of cuts) {
+    const cam = cameraAtTime(cut.camera?.keys, cut.from)
+    const seen = []
+    for (const c of cast) {
+      const r = frameCheck(cam, [c.x, 1.2, c.z], { aspect })
+      if (r.inFrame) seen.push(`${c.name} ${r.fill}%`)
+      else if (cast.length === 1 || (doc.moves || []).some((m) => m.who === c.id && m.keys.some((k) => k.t >= cut.from && k.t <= cut.to))) add('warn', `${c.name} is out of frame for cut ${cut.label}.`, `Aim the camera at them (look-at near x ${c.x}, z ${c.z}) or move them into the shot.`)
+    }
+    framing.push({ cut: cut.label, from: cut.from, to: cut.to, inFrame: seen })
+    if (cast.length && !seen.length) add('warn', `Cut ${cut.label} frames none of the cast.`, 'Check the camera position and look-at, or the cast positions.')
+  }
+  return { ok: !findings.some((f) => f.level === 'error'), findings, framing, cast: cast.length, props: props.length, cuts: cuts.length }
+}
+
 export class SceneBuilder {
   // films: () => Productions (reads scenes, sets guidance); browser: () => Edge/Chrome; ffmpeg: the bundled one
   constructor({ dataDir, resourcesDir, films, browser, ffmpeg, onChange = () => {} }) {
     this.dir = path.join(dataDir, 'scene-builder')
     this.page = path.join(resourcesDir, 'scenebuilder')
+    this.assetsDir = path.join(resourcesDir, 'characters', 'scene3d')
     this.films = films
     this.browser = browser
     this.ffmpeg = ffmpeg
     this.onChange = onChange
     fs.mkdirSync(this.dir, { recursive: true })
+  }
+
+  // The bundled scene assets (Scene3D built-in assets © Topview, CC BY 4.0): rigged characters as
+  // ready glb paths for builder_place_character, and the pose ids a rigged body can hold.
+  assets() {
+    let characters = []
+    try {
+      const manifest = JSON.parse(fs.readFileSync(path.join(this.assetsDir, 'manifest.json'), 'utf8'))
+      characters = (manifest.assets || []).filter((a) => a.kind === 'character').map((a) => ({ id: a.id, name: a.name, glb: path.join(this.assetsDir, 'characters', path.basename(a.file || `${a.id}.glb`)) })).filter((c) => fs.existsSync(c.glb))
+    } catch {}
+    let poses = []
+    try {
+      poses = fs.readdirSync(path.join(this.assetsDir, 'poses')).filter((f) => f.endsWith('.json')).map((f) => f.replace(/^a3d_pose_/, '').replace(/\.json$/, '')).sort()
+    } catch {}
+    return { characters, poses }
+  }
+
+  poseFile(poseId) {
+    if (!/^[\w-]+$/.test(String(poseId || ''))) return null
+    const file = path.join(this.assetsDir, 'poses', `a3d_pose_${poseId}.json`)
+    return fs.existsSync(file) ? file : null
   }
 
   file(filmId, sceneId) {
@@ -170,12 +318,12 @@ export class SceneBuilder {
   }
 
   // Upsert by name: an existing figure moves, a new name joins the cast.
-  placeCharacter(filmId, sceneId, { name, x = 0, z = 0, facing = 0, color = null, glb = null }) {
+  placeCharacter(filmId, sceneId, { name, x = 0, z = 0, facing = 0, color = null, glb = null, pose = null }) {
     if (!String(name || '').trim()) throw new Error('A character needs a name.')
     return this.edit(filmId, sceneId, (d) => {
       const found = d.cast.find((c) => c.name.toLowerCase() === name.toLowerCase())
-      if (found) Object.assign(found, { x: num(x), z: num(z), facing: num(facing), ...(color ? { color } : {}), ...(glb !== null ? { glb } : {}) })
-      else d.cast.push({ id: rid(), name: String(name).trim(), color: color || CAST_COLORS[d.cast.length % CAST_COLORS.length], x: num(x), z: num(z), facing: num(facing), glb: glb || null })
+      if (found) Object.assign(found, { x: num(x), z: num(z), facing: num(facing), ...(color ? { color } : {}), ...(glb !== null ? { glb } : {}), ...(pose !== null ? { pose } : {}) })
+      else d.cast.push({ id: rid(), name: String(name).trim(), color: color || CAST_COLORS[d.cast.length % CAST_COLORS.length], x: num(x), z: num(z), facing: num(facing), glb: glb || null, pose: pose || null })
       return d
     })
   }
@@ -203,6 +351,11 @@ export class SceneBuilder {
     return this.edit(filmId, sceneId, (d) => ((d.cuts = cuts), d))
   }
 
+  // The scene measured before anything renders: grounding, clipping, spacing, facing, framing, walk speed.
+  check(filmId, sceneId) {
+    return checkDoc(this.get(filmId, sceneId))
+  }
+
   // ---------- render: the document drawn headless, joined with ffmpeg ----------
   // shotId: render only that cut (for its guidance video); null: the whole timeline. naturalMotion: figures
   // become soft dark silhouettes so the video model reads blocking and camera but invents the body motion.
@@ -218,7 +371,7 @@ export class SceneBuilder {
     const frames = Math.max(1, Math.round(seconds * FPS))
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-scenebuilder-'))
     const glbs = doc.cast.map((c) => c.glb)
-    const srv = await serve(this.page, glbs)
+    const srv = await serve(this.page, glbs, path.join(this.assetsDir, 'poses'))
     const proc = spawn(browser, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${path.join(work, 'profile')}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--ignore-gpu-blocklist', '--enable-webgl', `--window-size=${width},${height}`, 'about:blank'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
     // the DevTools port: the profile's DevToolsActivePort file, or the "DevTools listening on ws://…" line —
     // snap Chromium keeps its /tmp (and so the profile) private, where the file can't be seen

@@ -110,7 +110,7 @@ def main():
         ok(every["ff_ltx_2_5_video_vae_bf16"].get("gated") and every["flux2_unet"].get("gated") and not every["qwen21_unet"].get("gated"), "catalog: LTX and Flux files are gated, Qwen isn't")
         setup = ivcloud.setup_models(cloud, manifest)
         ok({m["id"] for m in setup} == {m["id"] for m in manifest["models"] if not m.get("optional")} | {"esrgan_x2"}, "setup downloads H3's required models and the 2x upscaler only")
-        ok(cloud["comfyui"]["tag"] == "v0.44.1" and all("==" in p for p in cloud["torch"]["packages"]), "cloud.json: ComfyUI v0.44.1 and an exactly pinned torch")
+        ok(cloud["comfyui"]["tag"] == "v0.45.6" and all("==" in p for p in cloud["torch"]["packages"]), "cloud.json: ComfyUI v0.45.6 and an exactly pinned torch")
         folders = {m["folder"].split("/")[0] for m in every.values()}
         yaml = (ROOT / "resources" / "cloud" / "extra_model_paths.yaml").read_text(encoding="utf-8")
         missing = [f for f in folders if f"  {f}:" not in yaml and f"{f}\n" not in yaml.split(": ", 1)[-1] and not (f == "SEEDVR2" and "seedvr2: SEEDVR2" in yaml)]

@@ -10,9 +10,10 @@
 # write scene-building code. --split saves each film scene as its own .blend.
 #
 # Headless (no --gui): each shot renders to out/shot_<label>.mp4, the whole scene
-# to out/previz_scene_<NN>.mp4 (color-only Workbench, H.264, burned-in timecode),
-# and out/previz.json lists what was made. With --gui only proof frames render:
-# the person gets the built scene to edit in Blender.
+# to out/previz_scene_<NN>.mp4 (color-only Workbench, H.264, burned-in timecode;
+# Cycles on the CPU when there is no OpenGL context), and out/previz.json lists
+# what was made. With --gui only proof frames render: the person gets the built
+# scene to edit in Blender.
 # Progress lines start with IVS so the app can follow along.
 import json
 import math
@@ -21,10 +22,10 @@ import sys
 import traceback
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Quaternion, Vector
 
 FPS = 24
-SIZES = {"16:9": (960, 540), "9:16": (540, 960), "1:1": (720, 720), "4:3": (880, 660), "3:4": (660, 880), "3:2": (900, 600), "2:3": (600, 900), "21:9": (1024, 440)}
+SIZES = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720), "4:3": (880, 660), "3:4": (660, 880), "3:2": (900, 600), "2:3": (600, 900), "21:9": (1024, 440)}
 LENS_MM = {"wide": 24, "normal": 35, "medium": 50, "close": 65, "long": 85}
 HEIGHTS = {"eye": 1.6, "low": 0.9, "high": 2.4}
 AIM_Z = {"eye": 1.3, "low": 1.5, "high": 0.9}
@@ -204,7 +205,11 @@ def scene_brief(film, scene_data, scene, shots, compose=None):
         lines.append(f"- {spec.get('name') or 'Curve'}: {len(spec.get('points') or [])} path points; {spec.get('purpose') or 'road / rail / line'}")
     for spec in compose.get("scatters") or []:
         lines.append(f"- {spec.get('name') or 'Scatter'}: {spec.get('count') or 0} linked {spec.get('shape') or 'cube'} instances; seed {spec.get('seed') or 1}")
-    if not any((objects, compose.get("terrains"), compose.get("curves"), compose.get("scatters"))):
+    for spec in compose.get("setPieces") or []:
+        lines.append(f"- {spec.get('name') or spec.get('kind')}: set piece ({spec.get('kind')}) at {spec.get('location') or [0, 0, 0]}; purpose: {spec.get('purpose') or 'set dressing'}")
+    for spec in compose.get("vehicles") or []:
+        lines.append(f"- {spec.get('name') or spec.get('kind')}: vehicle ({spec.get('kind')}) at {spec.get('location') or [0, 0, 0]}")
+    if not any((objects, compose.get("terrains"), compose.get("curves"), compose.get("scatters"), compose.get("setPieces"), compose.get("vehicles"))):
         lines.append("- Deterministic story-derived blockout; inspect the named IVS objects in the working scene.")
     lines.extend(["", "CHARACTERS — PLACEHOLDERS ONLY"])
     placeholders = compose.get("placeholders") or []
@@ -309,8 +314,41 @@ ROLE_COLORS = {
 }
 
 
+def limb_segment(root, collection, obj_name, joint, length, radius_top, radius_bottom, color, parent=None, parent_offset=None):
+    """A tapered limb whose object origin sits at its top joint, so rotating the object bends at the joint.
+    parent/parent_offset attach it into the chain (forearm to upper arm, shin to thigh)."""
+    bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=radius_bottom, radius2=radius_top, depth=length, location=(0, 0, 0))
+    obj = bpy.context.active_object
+    obj.name = f"{root.name}_{obj_name}"
+    obj.data.transform(Matrix.Translation((0, 0, -length / 2)))  # mesh hangs below the origin: the joint
+    move_to_collection(obj, collection)
+    obj.data.materials.append(grey_material(f"IVS {root.name} {obj_name}", color))
+    obj.color = color
+    if parent is not None:
+        obj.parent = parent
+        obj.location = parent_offset or (0, 0, -length)
+    else:
+        obj.parent = root
+        obj.location = joint
+    return obj
+
+
+def joint_ball(root, collection, obj_name, radius, color, parent, local):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=radius, location=(0, 0, 0))
+    obj = bpy.context.active_object
+    obj.name = f"{root.name}_{obj_name}"
+    move_to_collection(obj, collection)
+    obj.data.materials.append(grey_material(f"IVS {root.name} {obj_name}", color))
+    obj.color = color
+    obj.parent = parent
+    obj.location = local
+    return obj
+
+
 def add_mannequin(name, collection, role=None, color=None, height=1.8, label=False):
-    """A clearly labelled placeholder, never a generated human. Returns its parent root."""
+    """A segmented ball-joint mannequin (blank face, visible joints, posable limbs), never a generated
+    human. Limb origins sit at their joints: rotate _arm_* at the shoulder, _forearm_* at the elbow,
+    _leg_* at the hip, _shin_* at the knee. Returns the parent root; facing is +Y."""
     root = bpy.data.objects.new(f"P_{name}", None)
     root.empty_display_type = "PLAIN_AXES"
     root.empty_display_size = 0.3
@@ -322,7 +360,7 @@ def add_mannequin(name, collection, role=None, color=None, height=1.8, label=Fal
         body_color = (*body_color, 1.0)
     dark = tuple(v * 0.62 for v in body_color[:3]) + (1.0,)
 
-    def part(obj_name, add, part_color=None):
+    def part(obj_name, add, part_color=None, parent=None, local=None):
         add()
         obj = bpy.context.active_object
         obj.name = f"{root.name}_{obj_name}"
@@ -330,16 +368,35 @@ def add_mannequin(name, collection, role=None, color=None, height=1.8, label=Fal
         part_color = tuple(part_color or body_color)
         obj.data.materials.append(grey_material(f"IVS {root.name} {obj_name}", part_color))
         obj.color = part_color
-        obj.parent = root
+        obj.parent = parent or root
+        if local is not None:
+            obj.location = local
         return obj
 
-    part("torso", lambda: bpy.ops.mesh.primitive_cylinder_add(radius=0.17, depth=0.85, vertices=16, location=(0, 0, 0.95)))
-    part("head", lambda: bpy.ops.mesh.primitive_uv_sphere_add(radius=0.14, segments=16, ring_count=12, location=(0, 0, 1.55)))
-    part("nose", lambda: bpy.ops.mesh.primitive_cone_add(radius1=0.06, radius2=0.0, depth=0.18, vertices=10, location=(0, 0.17, 1.55), rotation=(math.radians(90), 0, 0)), DARK)
-    for side, x in (("L", -0.09), ("R", 0.09)):
-        part(f"leg_{side}", lambda x=x: bpy.ops.mesh.primitive_cylinder_add(radius=0.065, depth=0.65, vertices=10, location=(x, 0, 0.35)), dark)
-    for side, x, angle in (("L", -0.25, -12), ("R", 0.25, 12)):
-        part(f"arm_{side}", lambda x=x, angle=angle: bpy.ops.mesh.primitive_cylinder_add(radius=0.055, depth=0.7, vertices=10, location=(x, 0, 1.0), rotation=(0, math.radians(angle), 0)))
+    part("pelvis", lambda: bpy.ops.mesh.primitive_uv_sphere_add(segments=14, ring_count=10, radius=0.155, location=(0, 0, 0.98)), dark)
+    part("torso", lambda: bpy.ops.mesh.primitive_cone_add(vertices=14, radius1=0.14, radius2=0.175, depth=0.5, location=(0, 0, 1.24)))
+    part("neck", lambda: bpy.ops.mesh.primitive_cylinder_add(radius=0.05, depth=0.1, vertices=10, location=(0, 0, 1.52)), dark)
+    part("head", lambda: bpy.ops.mesh.primitive_uv_sphere_add(radius=0.135, segments=14, ring_count=10, location=(0, 0, 1.66)))
+    part("nose", lambda: bpy.ops.mesh.primitive_cone_add(radius1=0.05, radius2=0.0, depth=0.16, vertices=8, location=(0, 0.15, 1.66), rotation=(math.radians(90), 0, 0)), DARK)
+    for side, x in (("L", -0.10), ("R", 0.10)):
+        hip = (x, 0, 0.92)
+        thigh = limb_segment(root, collection, f"leg_{side}", hip, 0.44, 0.075, 0.06, dark)
+        joint_ball(root, collection, f"hip_{side}", 0.08, dark, root, hip)
+        joint_ball(root, collection, f"knee_{side}", 0.065, dark, thigh, (0, 0, -0.44))
+        shin = limb_segment(root, collection, f"shin_{side}", None, 0.40, 0.055, 0.045, dark, parent=thigh)
+        part(f"foot_{side}", lambda: bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0)), dark, parent=shin, local=(0, 0.06, -0.42))
+        foot = bpy.data.objects[f"{root.name}_foot_{side}"]
+        foot.scale = (0.09, 0.22, 0.05)
+    for side, x in (("L", -0.23), ("R", 0.23)):
+        shoulder = (x, 0, 1.42)
+        upper = limb_segment(root, collection, f"arm_{side}", shoulder, 0.30, 0.06, 0.05, body_color)
+        upper.rotation_euler = (0, math.radians(-10 if side == "L" else 10), 0)
+        joint_ball(root, collection, f"shoulder_{side}", 0.075, body_color, root, shoulder)
+        joint_ball(root, collection, f"elbow_{side}", 0.055, body_color, upper, (0, 0, -0.30))
+        forearm = limb_segment(root, collection, f"forearm_{side}", None, 0.28, 0.048, 0.042, body_color, parent=upper)
+        part(f"hand_{side}", lambda: bpy.ops.mesh.primitive_uv_sphere_add(segments=10, ring_count=8, radius=0.055, location=(0, 0, 0)), body_color, parent=forearm, local=(0, 0, -0.30))
+        hand = bpy.data.objects[f"{root.name}_hand_{side}"]
+        hand.scale = (0.8, 1.0, 1.25)
     if label:
         curve = bpy.data.curves.new(f"{root.name}_label", "FONT")
         curve.body = str(name)
@@ -420,28 +477,22 @@ def add_common_dressing(film, scene_data, collection, seed=0):
         box("Room_door", (door_x, 4.0, 1.1), (0.65, 0.16, 1.1), DARK)
         box("Room_window", (win_x, 4.0, 1.8), (1.0, 0.08, 0.65), (0.2, 0.36, 0.5, 1.0))
     if any(word in text for word in ("bus stop", "shelter", "bus station", "train station", "metro station")):
-        box("Shelter_back", (0, 2.2, 1.2), (2.8, 0.12, 1.2))
-        box("Shelter_roof", (0, 1.0, 2.5), (3.0, 1.5, 0.12))
-        box("Shelter_bench", (0, 1.6, 0.45), (1.8, 0.45, 0.12), DARK)
-        box("Stop_sign", (-2.3, 0.5, 1.4), (0.08, 0.08, 1.4), DARK)
+        created.append(compose_setpiece({"name": "Shelter", "kind": "bus-shelter", "location": [0, 1.0, 0]}, collection))
     if any(word in text for word in ("street", "city", "road", "alley")):
-        box("Street_road", (0, 0, 0.02), (3.2, 8.0, 0.02), DARK)
-        box("Street_left_building", (-5.0, 3.0, 2.5), (1.5, 3.0, 2.5))
-        box("Street_right_building", (5.0, 4.0, 3.5), (1.5, 3.0, 3.5))
+        created.append(compose_setpiece({"name": "Street", "kind": "road", "location": [0, 0, 0], "length": 16, "bollards": 4}, collection))
+        created.append(compose_setpiece({"name": "Building_left", "kind": "building", "location": [-6.4, 3.0, 0], "rotation": [0, 0, 90], "floors": 2 + seed % 3}, collection))
+        created.append(compose_setpiece({"name": "Building_right", "kind": "building", "location": [6.4, 4.0, 0], "rotation": [0, 0, -90], "floors": 3 + (seed >> 2) % 3}, collection))
+        created.append(compose_setpiece({"name": "Street_tree", "kind": "tree", "location": [-4.6, -2.0, 0], "seed": seed}, collection))
+        created.append(compose_setpiece({"name": "Street_lamp", "kind": "street-lamp", "location": [4.6, -1.0, 0], "rotation": [0, 0, 180]}, collection))
     if any(word in text for word in ("table", "desk", "workbench", "pottery")):
-        box("Work_table_top", (0, 0.8, 0.78), (1.1, 0.65, 0.08), DARK)
-        for x in (-0.85, 0.85):
-            for y in (0.35, 1.25):
-                box(f"Work_table_leg_{x}_{y}", (x, y, 0.38), (0.08, 0.08, 0.38), DARK)
+        created.append(compose_setpiece({"name": "Work_table", "kind": "table", "location": [0, 0.8, 0]}, collection))
     if "chair" in text:
-        box("Chair_seat", (-1.2, 0.2, 0.48), (0.45, 0.45, 0.08), DARK)
-        box("Chair_back", (-1.2, 0.58, 0.85), (0.45, 0.08, 0.45), DARK)
+        created.append(compose_setpiece({"name": "Chair", "kind": "chair", "location": [-1.2, 0.2, 0]}, collection))
     if "bed" in text:
         box("Bed_frame", (0, 0.8, 0.35), (1.1, 2.0, 0.25), DARK)
         box("Bed_pillow", (0, 2.1, 0.62), (0.7, 0.35, 0.12))
     if any(word in text for word in ("car", "vehicle", "bus")):
-        box("Vehicle_body", (2.5, 0.5, 0.65), (1.5, 3.0, 0.65))
-        box("Vehicle_cabin", (2.5, 0.7, 1.35), (1.25, 1.6, 0.55), (0.22, 0.3, 0.38, 1.0))
+        created.append(compose_vehicle({"name": "Vehicle", "kind": "bus" if "bus" in text else "car", "location": [2.5, 0.5, 0]}, collection))
     forest_words = ("forest", "pine", "woods", "trees")
     if not created and heading.startswith("int"):
         # a generic interior when the location names nothing we know: still a room, never empty ground
@@ -530,16 +581,7 @@ def compose_shape(spec, collection):
             strength = bsdf.inputs.get("Emission Strength")
             if strength:
                 strength.default_value = float(spec["emission"])
-    for keyframe in spec.get("keyframes") or []:
-        frame = int(keyframe.get("frame") or 1)
-        if keyframe.get("location") is not None:
-            key(obj, frame, location=tuple(float(v) for v in keyframe["location"]))
-        if keyframe.get("rotation") is not None:
-            key(obj, frame, rotation=tuple(math.radians(float(v)) for v in keyframe["rotation"]))
-        if keyframe.get("scale") is not None:
-            obj.scale = tuple(float(v) for v in keyframe["scale"])
-            obj.keyframe_insert("scale", frame=frame)
-    return obj
+    return obj  # static: spec keyframes are never animated
 
 
 def compose_curve(spec, collection):
@@ -562,23 +604,7 @@ def compose_curve(spec, collection):
     color = rgba(spec.get("color"), DARK)
     data.materials.append(grey_material(f"IVS {name}", color))
     obj.color = color
-    vehicle = spec.get("vehicle") or {}
-    if vehicle.get("object"):
-        target = bpy.data.objects.get(vehicle["object"]) or bpy.data.objects.get(f"P_{vehicle['object']}")
-        if target:
-            con = target.constraints.new("FOLLOW_PATH")
-            con.target = obj
-            con.use_fixed_location = True
-            con.use_curve_follow = True
-            con.forward_axis = "FORWARD_Y"
-            con.up_axis = "UP_Z"
-            start = int(vehicle.get("startFrame") or 1)
-            end = int(vehicle.get("endFrame") or start + 100)
-            con.offset_factor = float(vehicle.get("from") or 0)
-            con.keyframe_insert("offset_factor", frame=start)
-            con.offset_factor = float(vehicle.get("to") if vehicle.get("to") is not None else 1)
-            con.keyframe_insert("offset_factor", frame=end)
-    return obj
+    return obj  # static: a curve is a drawn path only; nothing follows it
 
 
 def compose_terrain(spec, collection):
@@ -661,56 +687,558 @@ def compose_scatter(spec, collection):
     return created
 
 
-def pose_placeholder(root, frame, pose, facing=None):
+GLASS = (0.52, 0.63, 0.72, 1.0)
+CONCRETE = (0.48, 0.48, 0.50, 1.0)
+ASPHALT = (0.30, 0.30, 0.33, 1.0)
+MARKING = (0.88, 0.88, 0.86, 1.0)
+FOLIAGE = (0.30, 0.44, 0.24, 1.0)
+TRUNK = (0.30, 0.24, 0.18, 1.0)
+CAUTION = (0.85, 0.70, 0.20, 1.0)
+
+
+def kit_root(spec, kind, collection):
+    """The one named, movable handle of a set piece or vehicle: every part is parented to it, so
+    transform_object, curve-follow and visibility windows act on the whole assembly at once."""
+    root = bpy.data.objects.new(str(spec.get("name") or kind), None)
+    root.empty_display_type = "CUBE"
+    root.empty_display_size = 0.25
+    root["ivs_kit"] = kind
+    collection.objects.link(root)
+    return root
+
+
+def kit_part(root, collection, obj_name, color, add):
+    add()
+    obj = bpy.context.active_object
+    obj.name = f"{root.name}_{obj_name}"
+    move_to_collection(obj, collection)
+    color = rgba(color, GREY)
+    obj.data.materials.append(grey_material(f"IVS {root.name} {obj_name}", color))  # per-part material: EEVEE reads materials, not object colors
+    obj.color = color
+    obj.parent = root  # parts are authored in the piece's local space; the root carries world placement
+    return obj
+
+
+def kit_box(root, collection, obj_name, location, dimensions, color):
+    obj = kit_part(root, collection, obj_name, color, lambda: bpy.ops.mesh.primitive_cube_add(size=1, location=location))
+    obj.scale = dimensions
+    return obj
+
+
+def kit_cylinder(root, collection, obj_name, location, radius, depth, color, rotation=(0, 0, 0), vertices=12):
+    return kit_part(root, collection, obj_name, color, lambda: bpy.ops.mesh.primitive_cylinder_add(vertices=vertices, radius=radius, depth=depth, location=location, rotation=rotation))
+
+
+def kit_tube(root, collection, obj_name, p1, p2, radius, color, vertices=10):
+    """A cylinder between two local points (frame tubes, arms, rails)."""
+    a, b = Vector(p1), Vector(p2)
+    direction = b - a
+    middle = (a + b) / 2
+    return kit_part(root, collection, obj_name, color, lambda: bpy.ops.mesh.primitive_cylinder_add(vertices=vertices, radius=radius, depth=direction.length, location=middle, rotation=direction.to_track_quat("Z", "Y").to_euler()))
+
+
+def kit_finish(root, spec):
+    root.location = tuple(float(v) for v in (spec.get("location") or [0, 0, 0]))
+    root.rotation_euler = tuple(math.radians(float(v)) for v in (spec.get("rotation") or [0, 0, 0]))
+    if spec.get("scale"):
+        scale = spec["scale"]
+        root.scale = tuple(float(v) for v in (scale if isinstance(scale, list) else [scale] * 3))
+    if spec.get("purpose"):
+        root["ivs_purpose"] = str(spec["purpose"])
+    return root
+
+
+def piece_bus_shelter(root, spec, collection):
+    width = float(spec.get("width") or 4.2)
+    depth = float(spec.get("depth") or 1.7)
+    height = float(spec.get("height") or 2.5)
+    color = rgba(spec.get("color"), CONCRETE)
+    for i, (x, y) in enumerate([(-width / 2 + 0.1, 0.1), (width / 2 - 0.1, 0.1), (-width / 2 + 0.1, depth - 0.1), (width / 2 - 0.1, depth - 0.1)]):
+        kit_cylinder(root, collection, f"post_{i}", (x, y, height / 2), 0.05, height, DARK)
+    kit_box(root, collection, "roof", (0, depth / 2, height + 0.05), (width + 0.4, depth + 0.5, 0.1), color)
+    kit_box(root, collection, "glass_back", (0, depth - 0.06, height / 2 + 0.15), (width - 0.3, 0.04, height - 0.7), GLASS)
+    kit_box(root, collection, "bench_seat", (0, depth - 0.5, 0.46), (width - 0.8, 0.42, 0.07), DARK)
+    for x in (-width / 2 + 0.6, width / 2 - 0.6):
+        kit_box(root, collection, f"bench_leg_{x}", (x, depth - 0.5, 0.22), (0.08, 0.36, 0.44), DARK)
+
+
+def piece_bench(root, spec, collection):
+    width = float(spec.get("width") or 1.8)
+    color = rgba(spec.get("color"), DARK)
+    kit_box(root, collection, "seat", (0, 0, 0.45), (width, 0.45, 0.07), color)
+    kit_box(root, collection, "back", (0, 0.20, 0.78), (width, 0.06, 0.42), color)
+    for x in (-width / 2 + 0.15, width / 2 - 0.15):
+        kit_box(root, collection, f"leg_{x}", (x, 0, 0.21), (0.08, 0.4, 0.42), color)
+
+
+def piece_building(root, spec, collection):
+    width = float(spec.get("width") or 6.0)
+    depth = float(spec.get("depth") or 6.0)
+    floors = max(1, int(spec.get("floors") or 3))
+    floor_height = float(spec.get("floorHeight") or 3.0)
+    height = floors * floor_height
+    body = rgba(spec.get("color"), (0.52, 0.53, 0.56, 1.0))
+    windows = rgba(spec.get("windowColor"), (0.22, 0.32, 0.42, 1.0))
+    kit_box(root, collection, "body", (0, 0, height / 2), (width, depth, height), body)
+    kit_box(root, collection, "roof_rim", (0, 0, height + 0.15), (width + 0.3, depth + 0.3, 0.3), DARK)
+    columns = max(2, int(width / 1.7))
+    for floor in range(floors):
+        z = floor * floor_height + floor_height * 0.55
+        for column in range(columns):
+            x = (column - (columns - 1) / 2) * (width - 1.2) / max(1, columns - 1) if columns > 1 else 0
+            kit_box(root, collection, f"window_{floor}_{column}", (x, -depth / 2 - 0.03, z), (0.9, 0.06, 1.3), windows)
+    kit_box(root, collection, "door", (0, -depth / 2 - 0.04, 1.05), (1.1, 0.08, 2.1), DARK)
+
+
+def piece_road(root, spec, collection):
+    length = float(spec.get("length") or 30)
+    lanes = max(1, int(spec.get("lanes") or 2))
+    width = float(spec.get("width") or lanes * 3.2)
+    kit_box(root, collection, "asphalt", (0, 0, 0.02), (width, length, 0.04), rgba(spec.get("color"), ASPHALT))
+    if spec.get("markings") is not False:
+        dashes = max(2, int(length / 3))
+        for i in range(dashes):
+            y = -length / 2 + (i + 0.5) * length / dashes
+            kit_box(root, collection, f"dash_{i}", (0, y, 0.045), (0.12, length / dashes * 0.45, 0.012), MARKING)
+        for x in (-width / 2 + 0.15, width / 2 - 0.15):
+            kit_box(root, collection, f"edge_{x}", (x, 0, 0.045), (0.1, length, 0.012), MARKING)
+    if spec.get("sidewalks") is not False:
+        for side, sign in (("left", -1), ("right", 1)):
+            x = sign * (width / 2 + 0.9)
+            kit_box(root, collection, f"sidewalk_{side}", (x, 0, 0.07), (1.8, length, 0.14), CONCRETE)
+    bollards = int(spec.get("bollards") or 0)
+    if bollards:
+        side = -1 if str(spec.get("bollardSide") or "left") == "left" else 1
+        x = side * (width / 2 + 0.25)
+        for i in range(bollards):
+            y = -length / 2 + (i + 0.5) * length / bollards
+            kit_cylinder(root, collection, f"bollard_{i}", (x, y, 0.45), 0.07, 0.9, DARK)
+            kit_cylinder(root, collection, f"bollard_band_{i}", (x, y, 0.78), 0.075, 0.12, CAUTION)
+
+
+def piece_tree(root, spec, collection):
+    import random
+
+    rng = random.Random(int(spec.get("seed") or 1))
+    height = float(spec.get("height") or 4.5)
+    foliage = rgba(spec.get("color"), FOLIAGE)
+    kit_cylinder(root, collection, "trunk", (0, 0, height * 0.25), 0.13, height * 0.5, TRUNK)
+    for i in range(4):
+        radius = rng.uniform(0.7, 1.1) * height / 4.5
+        offset = (rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5), height * 0.62 + i * height * 0.09)
+        tint = tuple(min(1.0, v * rng.uniform(0.85, 1.15)) for v in foliage[:3]) + (1.0,)
+        kit_part(root, collection, f"foliage_{i}", tint, lambda r=radius, o=offset: bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=r, location=o))
+
+
+def piece_street_lamp(root, spec, collection):
+    height = float(spec.get("height") or 4.6)
+    arm = float(spec.get("arm") or 1.1)
+    kit_cylinder(root, collection, "pole", (0, 0, height / 2), 0.06, height, DARK)
+    kit_tube(root, collection, "arm", (0, 0, height - 0.1), (0, -arm, height + 0.15), 0.045, DARK)
+    head = kit_box(root, collection, "head", (0, -arm, height + 0.1), (0.22, 0.55, 0.12), MARKING)
+    if spec.get("lit"):
+        mat = grey_material(f"IVS {root.name} lit head", MARKING).copy()
+        bsdf = mat.node_tree.nodes.get("Principled BSDF") if mat.use_nodes else None
+        if bsdf:
+            socket = bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission")
+            if socket:
+                socket.default_value = MARKING
+            bsdf.inputs["Emission Strength"].default_value = 2.0
+        head.data.materials.clear()
+        head.data.materials.append(mat)
+
+
+def piece_overpass(root, spec, collection):
+    length = float(spec.get("length") or 30)
+    width = float(spec.get("width") or 8)
+    height = float(spec.get("height") or 6)
+    kit_box(root, collection, "deck", (0, 0, height), (width, length, 0.7), CONCRETE)
+    for side, sign in (("left", -1), ("right", 1)):
+        kit_box(root, collection, f"rail_{side}", (sign * (width / 2 - 0.15), 0, height + 0.75), (0.15, length, 0.8), CONCRETE)
+    pillars = max(2, int(length / 9))
+    for i in range(pillars):
+        y = -length / 2 + (i + 0.5) * length / pillars
+        kit_box(root, collection, f"pillar_{i}", (0, y, height / 2), (1.3, 1.1, height), CONCRETE)
+
+
+def piece_table(root, spec, collection):
+    width = float(spec.get("width") or 1.6)
+    depth = float(spec.get("depth") or 0.9)
+    color = rgba(spec.get("color"), DARK)
+    kit_box(root, collection, "top", (0, 0, 0.76), (width, depth, 0.08), color)
+    for x in (-width / 2 + 0.12, width / 2 - 0.12):
+        for y in (-depth / 2 + 0.12, depth / 2 - 0.12):
+            kit_box(root, collection, f"leg_{x}_{y}", (x, y, 0.36), (0.08, 0.08, 0.72), color)
+
+
+def piece_chair(root, spec, collection):
+    color = rgba(spec.get("color"), DARK)
+    kit_box(root, collection, "seat", (0, 0, 0.46), (0.45, 0.45, 0.07), color)
+    kit_box(root, collection, "back", (0, 0.20, 0.82), (0.45, 0.06, 0.45), color)
+    for x in (-0.18, 0.18):
+        for y in (-0.18, 0.18):
+            kit_box(root, collection, f"leg_{x}_{y}", (x, y, 0.22), (0.06, 0.06, 0.44), color)
+
+
+SET_PIECES = {
+    "bus-shelter": piece_bus_shelter,
+    "bench": piece_bench,
+    "building": piece_building,
+    "road": piece_road,
+    "tree": piece_tree,
+    "street-lamp": piece_street_lamp,
+    "overpass": piece_overpass,
+    "table": piece_table,
+    "chair": piece_chair,
+}
+
+
+def compose_setpiece(spec, collection):
+    kind = str(spec.get("kind") or "").lower()
+    builder = SET_PIECES.get(kind)
+    if not builder:
+        raise ValueError(f"Unknown set piece kind {kind!r}; kinds: {', '.join(sorted(SET_PIECES))}")
+    root = kit_root(spec, kind, collection)
+    builder(root, spec, collection)
+    return kit_finish(root, spec)
+
+
+def wheel(root, collection, obj_name, location, radius, width, color=DARK):
+    return kit_cylinder(root, collection, obj_name, location, radius, width, color, rotation=(0, math.radians(90), 0), vertices=14)
+
+
+def vehicle_bus(root, spec, collection):
+    color = rgba(spec.get("color"), (0.62, 0.63, 0.66, 1.0))
+    kit_box(root, collection, "body", (0, 0, 1.55), (2.4, 8.0, 2.3), color)
+    kit_box(root, collection, "windows", (0, 0.3, 2.15), (2.44, 6.6, 0.75), GLASS)
+    kit_box(root, collection, "windshield", (0, -3.95, 1.95), (2.2, 0.12, 1.1), GLASS)
+    kit_box(root, collection, "sign", (0, -4.02, 2.75), (1.4, 0.06, 0.3), CAUTION)
+    for i, (x, y) in enumerate([(-1.05, -2.7), (1.05, -2.7), (-1.05, 2.7), (1.05, 2.7)]):
+        wheel(root, collection, f"wheel_{i}", (x, y, 0.45), 0.45, 0.3)
+
+
+def vehicle_car(root, spec, collection):
+    color = rgba(spec.get("color"), (0.55, 0.57, 0.62, 1.0))
+    kit_box(root, collection, "body", (0, 0, 0.62), (1.8, 4.2, 0.62), color)
+    kit_box(root, collection, "cabin", (0, 0.25, 1.18), (1.6, 2.1, 0.55), GLASS)
+    for i, (x, y) in enumerate([(-0.82, -1.35), (0.82, -1.35), (-0.82, 1.35), (0.82, 1.35)]):
+        wheel(root, collection, f"wheel_{i}", (x, y, 0.32), 0.32, 0.22)
+
+
+def vehicle_auto_rickshaw(root, spec, collection):
+    body = rgba(spec.get("color"), (0.20, 0.42, 0.28, 1.0))
+    canopy = rgba(spec.get("canopyColor"), CAUTION)
+    kit_box(root, collection, "body", (0, 0.15, 0.72), (1.3, 2.2, 0.85), body)
+    kit_box(root, collection, "canopy", (0, 0.35, 1.45), (1.35, 1.9, 0.75), canopy)
+    kit_box(root, collection, "windshield", (0, -0.92, 1.35), (1.1, 0.08, 0.7), GLASS)
+    kit_tube(root, collection, "handlebar", (-0.35, -0.75, 1.0), (0.35, -0.75, 1.0), 0.03, DARK)
+    wheel(root, collection, "wheel_front", (0, -0.95, 0.26), 0.26, 0.12)
+    for side, x in (("L", -0.62), ("R", 0.62)):
+        wheel(root, collection, f"wheel_{side}", (x, 0.75, 0.26), 0.26, 0.12)
+
+
+def vehicle_bike(root, spec, collection, motor=False):
+    color = rgba(spec.get("color"), (0.36, 0.38, 0.42, 1.0))
+    radius = 0.34 if not motor else 0.32
+    thick = 0.035 if not motor else 0.09
+    for name, y in (("front", 0.58), ("rear", -0.55)):
+        kit_part(root, collection, f"wheel_{name}", DARK, lambda y=y: bpy.ops.mesh.primitive_torus_add(major_radius=radius, minor_radius=thick, major_segments=16, minor_segments=6, location=(0, y, radius), rotation=(0, math.radians(90), 0)))
+    bb, seat_top, head_top = (0, -0.05, 0.42), (0, -0.32, 0.95), (0, 0.40, 0.98)
+    kit_tube(root, collection, "frame_down", bb, head_top, 0.03, color)
+    kit_tube(root, collection, "frame_top", seat_top, head_top, 0.03, color)
+    kit_tube(root, collection, "frame_seat", bb, seat_top, 0.03, color)
+    kit_tube(root, collection, "fork", head_top, (0, 0.58, radius), 0.025, color)
+    kit_tube(root, collection, "chainstay", bb, (0, -0.55, radius), 0.025, color)
+    kit_tube(root, collection, "handlebar", (-0.24, 0.40, 1.05), (0.24, 0.40, 1.05), 0.025, DARK)
+    kit_tube(root, collection, "stem", head_top, (0, 0.40, 1.05), 0.025, DARK)
+    kit_box(root, collection, "saddle", (0, -0.34, 1.0), (0.12, 0.28, 0.06), DARK)
+    if motor:
+        kit_box(root, collection, "tank", (0, 0.12, 0.88), (0.26, 0.5, 0.24), color)
+        kit_box(root, collection, "engine", (0, -0.05, 0.5), (0.3, 0.45, 0.3), DARK)
+        kit_box(root, collection, "seat", (0, -0.38, 0.95), (0.24, 0.6, 0.1), DARK)
+
+
+VEHICLES = {
+    "bus": vehicle_bus,
+    "car": vehicle_car,
+    "auto-rickshaw": vehicle_auto_rickshaw,
+    "bike": lambda root, spec, collection: vehicle_bike(root, spec, collection, motor=False),
+    "motorbike": lambda root, spec, collection: vehicle_bike(root, spec, collection, motor=True),
+}
+
+
+def compose_vehicle(spec, collection):
+    """A parametric vehicle assembly (forward is +Y), parked where the spec places it. Static:
+    keyframes in the spec are never animated."""
+    kind = str(spec.get("kind") or "").lower()
+    builder = VEHICLES.get(kind)
+    if not builder:
+        raise ValueError(f"Unknown vehicle kind {kind!r}; kinds: {', '.join(sorted(VEHICLES))}")
+    root = kit_root(spec, kind, collection)
+    builder(root, spec, collection)
+    return kit_finish(root, spec)
+
+
+def attach_prop(root, prop, collection):
+    """A small carried prop on a mannequin: backpack, shoulder bag, carried box, phone or cup.
+    Back/worn props ride the root; held props ride the right forearm so they follow the hand."""
+    kind = str((prop or {}).get("kind") or "backpack").lower()
+    color = rgba(prop.get("color"), DARK)
+    forearm = next((child for child in root.children_recursive if child.name.endswith("_forearm_R")), None)
+
+    def prop_part(obj_name, add, parent, local, scale=None):
+        add()
+        obj = bpy.context.active_object
+        obj.name = f"{root.name}_prop_{obj_name}"
+        move_to_collection(obj, collection)
+        obj.data.materials.append(grey_material(f"IVS {root.name} prop {kind}", color))
+        obj.color = color
+        obj.parent = parent
+        obj.location = local
+        if scale:
+            obj.scale = scale
+        return obj
+
+    if kind == "backpack":
+        prop_part("backpack", lambda: bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0)), root, (0, -0.22, 1.22), (0.30, 0.16, 0.42))
+        prop_part("backpack_roll", lambda: bpy.ops.mesh.primitive_cylinder_add(radius=0.07, depth=0.3, vertices=10, location=(0, 0, 0), rotation=(0, math.radians(90), 0)), root, (0, -0.22, 1.48))
+    elif kind == "bag" and forearm:
+        prop_part("bag", lambda: bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0)), forearm, (0, 0, -0.36), (0.26, 0.12, 0.24))
+    elif kind == "box":
+        prop_part("box", lambda: bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0)), root, (0, 0.32, 1.05), (0.36, 0.28, 0.24))
+    elif kind == "phone" and forearm:
+        prop_part("phone", lambda: bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0)), forearm, (0, 0.02, -0.33), (0.045, 0.09, 0.012))
+    elif kind == "cup" and forearm:
+        prop_part("cup", lambda: bpy.ops.mesh.primitive_cylinder_add(radius=0.045, depth=0.11, vertices=10, location=(0, 0, 0)), forearm, (0, 0.02, -0.36))
+    else:
+        log(f"WARN unknown or unusable prop kind: {kind}")
+
+
+# Joint angles per pose, degrees. X swings a limb forward (+) or back (-) around its joint; the arm's
+# resting outward tilt is kept so poses never snap the arms to the body. Facing is +Y.
+POSE_JOINTS = {
+    "stand": {},
+    "sit": {"leg_L": 85, "leg_R": 85, "shin_L": -85, "shin_R": -85, "arm_L": 22, "arm_R": 22, "forearm_L": 30, "forearm_R": 30},
+    "walk": {"arm_L": -25, "arm_R": 25, "forearm_L": 12, "forearm_R": 12, "leg_L": 22, "leg_R": -22, "shin_L": -8, "shin_R": -25},
+    "run": {"arm_L": -50, "arm_R": 50, "forearm_L": 60, "forearm_R": 60, "leg_L": 40, "leg_R": -40, "shin_L": -20, "shin_R": -70},
+    "point": {"arm_R": 90, "forearm_R": 5},
+    "carry": {"arm_L": 55, "arm_R": 55, "forearm_L": 40, "forearm_R": 40},
+    "crouch": {"leg_L": 95, "leg_R": 95, "shin_L": -115, "shin_R": -115, "arm_L": 25, "arm_R": 25},
+    "turn-away": {},
+}
+# Sitting and crouching drop the whole figure so the pelvis meets the seat, not the air.
+POSE_DROP = {"sit": 0.44, "crouch": 0.38}
+
+
+def pose_placeholder(root, pose, facing=None):
+    """Set the figure's one static pose: values are assigned, never keyframed."""
     pose = str(pose or "stand").lower()
-    arms = {side: next((child for child in root.children if child.name.endswith(f"_arm_{side}")), None) for side in ("L", "R")}
-    legs = {side: next((child for child in root.children if child.name.endswith(f"_leg_{side}")), None) for side in ("L", "R")}
-    for side, arm in arms.items():
-        if not arm:
+    joints = POSE_JOINTS.get(pose, {})
+    for part_name in ("arm_L", "arm_R", "forearm_L", "forearm_R", "leg_L", "leg_R", "shin_L", "shin_R"):
+        obj = next((child for child in root.children_recursive if child.name.endswith(f"_{part_name}")), None)
+        if not obj:
             continue
-        sign = -1 if side == "L" else 1
-        angles = {
-            "stand": (0, math.radians(sign * 12), 0),
-            "sit": (math.radians(-25), math.radians(sign * 12), 0),
-            "walk": (math.radians(sign * 28), 0, 0),
-            "run": (math.radians(sign * 58), 0, 0),
-            "point": (math.radians(-90) if side == "R" else 0, math.radians(sign * 12), 0),
-            "carry": (math.radians(-68), math.radians(sign * 18), 0),
-            "crouch": (math.radians(-35), 0, 0),
-            "turn-away": (0, math.radians(sign * 12), 0),
-        }
-        key(arm, frame, rotation=angles.get(pose, angles["stand"]))
-    for side, leg in legs.items():
-        if not leg:
-            continue
-        sign = -1 if side == "L" else 1
-        angle = 72 if pose == "sit" else 45 if pose == "crouch" else sign * (35 if pose == "run" else 22 if pose == "walk" else 0)
-        key(leg, frame, rotation=(math.radians(angle), 0, 0))
+        sign = -1 if part_name.endswith("_L") else 1
+        tilt = math.radians(sign * 10) if part_name.startswith("arm_") else 0
+        obj.rotation_euler = (math.radians(joints.get(part_name, 0)), tilt, 0)
+    drop = POSE_DROP.get(pose, 0.0)
+    if drop:
+        root.location = (root.location.x, root.location.y, max(0.0, root.location.z - drop))
     if facing is not None or pose == "turn-away":
         degrees = float(facing or 0) + (180 if pose == "turn-away" else 0)
-        key(root, frame, rotation=(0, 0, math.radians(-degrees)))
+        root.rotation_euler = (0, 0, math.radians(-degrees))
+
+
+def scene3d_dir():
+    return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "characters", "scene3d"))
+
+
+def resolve_character_model(model):
+    """A .glb path, or a built-in Scene3D character name/id (woman, man, child, youth — bundled from
+    Topview 3D Builder's assets, CC BY 4.0)."""
+    if os.path.exists(model):
+        return model
+    want = str(model).strip().lower()
+    want = {"woman": "female", "boy": "youth", "girl": "child", "kid": "child"}.get(want, want)
+    try:
+        with open(os.path.join(scene3d_dir(), "manifest.json"), encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        for asset in manifest.get("assets") or []:
+            if asset.get("kind") != "character":
+                continue
+            if want in (str(asset.get("id") or "").lower(), str(asset.get("name") or "").lower()):
+                file = os.path.join(scene3d_dir(), "characters", os.path.basename(asset.get("file") or f"{asset['id']}.glb"))
+                if os.path.exists(file):
+                    return file
+    except (OSError, ValueError):
+        pass
+    raise ValueError(f"Character model not found: {model} (a .glb path, or a built-in: woman, man, child, youth)")
+
+
+def apply_pose3d(arm, pose_id):
+    """A built-in pose (Scene3D built-in assets © Topview, CC BY 4.0) frozen onto the rig. The library
+    quaternions are WORLD-space deltas sampled in glTF's Y-up world: desired world = D * rest world,
+    parents before children, then each bone's basis = rest_local^-1 @ local. F conjugates the delta
+    into Blender's Z-up armature space. The hips offset lowers the whole model."""
+    file = os.path.join(scene3d_dir(), "poses", f"a3d_pose_{pose_id}.json")
+    if not os.path.exists(file):
+        log(f"WARN no built-in pose named {pose_id}")
+        return
+    with open(file, encoding="utf-8") as fh:
+        data = json.load(fh)
+
+    def key(name):
+        return "".join(ch for ch in str(name).lower() if ch.isalnum())
+
+    quats = {key(name): q for name, q in (data.get("bones") or {}).items()}
+    convert = Quaternion((math.sqrt(0.5), math.sqrt(0.5), 0, 0))  # +90 deg about X: glTF Y-up -> Blender Z-up
+    rest_world = {bone.name: bone.matrix_local.to_quaternion() for bone in arm.data.bones}
+    deltas = {}
+    for pb in arm.pose.bones:
+        q = quats.get(key(pb.name))
+        if q:
+            delta = Quaternion((float(q[3]), float(q[0]), float(q[1]), float(q[2])))
+            deltas[pb.name] = convert @ delta @ convert.inverted()
+    if not deltas:
+        log(f"WARN pose {pose_id} matched no bones on {arm.name}")
+        return
+
+    def depth(bone):
+        d = 0
+        while bone.parent:
+            bone = bone.parent
+            d += 1
+        return d
+
+    identity = Quaternion()
+    new_world = {}
+    for bone in sorted(arm.data.bones, key=depth):
+        parent = bone.parent
+        parent_world = new_world[parent.name] if parent else identity
+        rest_local = (rest_world[parent.name].inverted() @ rest_world[bone.name]) if parent else rest_world[bone.name]
+        world = (deltas[bone.name] @ rest_world[bone.name]) if bone.name in deltas else (parent_world @ rest_local)
+        new_world[bone.name] = world
+        local = parent_world.inverted() @ world if parent else world
+        pb = arm.pose.bones[bone.name]
+        pb.rotation_mode = "QUATERNION"
+        pb.rotation_quaternion = rest_local.inverted() @ local
+    hips = data.get("hips")
+    if hips:
+        arm.location = arm.location + Vector((float(hips[0]), -float(hips[2]), float(hips[1])))
+
+
+def import_model_placeholder(spec, root, collection):
+    """A rigged character model (e.g. a Mesh2Motion GLB export) as the placeholder's body: imported,
+    scaled to the spec height, feet grounded at the root. When spec.clip names one of the model's
+    animations, the pose is sampled from the middle of that clip and frozen — the scene never animates.
+    clay flattens every material to the role color so the figure reads as previz, not final cast."""
+    model = resolve_character_model(str(spec["model"]))
+    objects_before = set(bpy.data.objects)
+    actions_before = set(bpy.data.actions)
+    bpy.ops.import_scene.gltf(filepath=model)
+    imported = [obj for obj in bpy.data.objects if obj not in objects_before]
+    imported_actions = [action for action in bpy.data.actions if action not in actions_before]
+    for obj in imported:
+        move_to_collection(obj, collection)
+    armatures = [obj for obj in imported if obj.type == "ARMATURE"]
+    if armatures:
+        # exported scenes often drag along the author's cube, light and camera: with a rig present,
+        # keep only the rig and what it deforms
+        def rigged(obj):
+            return any(m.type == "ARMATURE" for m in getattr(obj, "modifiers", [])) or obj.parent in armatures
+
+        for obj in list(imported):
+            if obj.type in ("CAMERA", "LIGHT") or (obj.type == "MESH" and not rigged(obj)):
+                imported.remove(obj)
+                bpy.data.objects.remove(obj, do_unlink=True)
+    clip_name = str(spec.get("clip") or "")
+    if clip_name and armatures:
+        arm = armatures[0]
+        action = next((a for a in imported_actions if a.name == clip_name or a.name.split(".")[0] == clip_name), None)
+        if action is None:
+            log(f"WARN clip {clip_name} is not in {os.path.basename(model)}; keeping the rest pose")
+        else:
+            if not arm.animation_data:
+                arm.animation_data_create()
+            arm.animation_data.action = action
+            try:
+                if getattr(action, "slots", None):
+                    arm.animation_data.action_slot = action.slots[0]
+            except (AttributeError, TypeError):
+                pass
+            first, last = action.frame_range
+            bpy.context.scene.frame_set(int((first + last) / 2))
+            bpy.context.view_layer.update()
+            frozen = {pb.name: pb.matrix_basis.copy() for pb in arm.pose.bones}
+            arm.animation_data_clear()
+            for pb in arm.pose.bones:
+                if pb.name in frozen:
+                    pb.matrix_basis = frozen[pb.name]
+    if spec.get("pose3d") and armatures:
+        apply_pose3d(armatures[0], str(spec["pose3d"]))
+    for arm in armatures:
+        if arm.animation_data:
+            arm.animation_data_clear()
+    for action in imported_actions:
+        bpy.data.actions.remove(action)
+    if spec.get("clay"):
+        color = rgba(spec.get("color"), ROLE_COLORS.get(spec.get("role"), GREY))
+        for obj in imported:
+            if obj.type != "MESH":
+                continue
+            obj.data.materials.clear()
+            obj.data.materials.append(grey_material(f"IVS {root.name} clay", color))
+            obj.color = color
+    tops = [obj for obj in imported if obj.parent is None or obj.parent not in imported]
+    for obj in tops:
+        obj.parent = root
+    meshes = [obj for obj in imported if obj.type == "MESH"]
+    if meshes:
+        corners = [obj.matrix_world @ Vector(corner) for obj in meshes for corner in obj.bound_box]
+        min_z = min(point.z for point in corners)
+        height = max(0.01, max(point.z for point in corners) - min_z)
+        factor = float(spec.get("height") or 1.8) / height
+        root.scale = (factor, factor, factor)
+        for obj in tops:
+            obj.location.z -= min_z
+    root["ivs_model"] = model
+    return root
 
 
 def compose_placeholder(spec, collection):
+    """A static figure: one spot, one facing, one pose for the whole scene. paths and later pose
+    changes in the spec are ignored by design — previz scenes never animate characters."""
     name = str(spec.get("name") or "Extra")
+    if spec.get("model"):
+        root = bpy.data.objects.new(f"P_{name}", None)
+        root.empty_display_type = "PLAIN_AXES"
+        root.empty_display_size = 0.3
+        root["ivs_placeholder"] = True
+        root["ivs_role"] = spec.get("role") or "legacy"
+        collection.objects.link(root)
+        import_model_placeholder(spec, root, collection)
+        root.location = tuple(float(v) for v in (spec.get("location") or [0, 0, 0]))
+        root.rotation_euler = (0, 0, math.radians(-float(spec.get("facing") or 0)))
+        if spec.get("fromFrame") is not None or spec.get("toFrame") is not None:
+            visible_only(root, int(spec.get("fromFrame") or 1), int(spec.get("toFrame") or 1000000))
+        return root
     root = add_mannequin(name, collection, role=spec.get("role"), color=spec.get("color"), height=spec.get("height") or 1.8, label=spec.get("label") is not False)
     location = tuple(float(v) for v in (spec.get("location") or [0, 0, 0]))
     root.location = location
     root.rotation_euler = (0, 0, math.radians(-float(spec.get("facing") or 0)))
-    paths = spec.get("paths") or []
-    if not paths:
-        key(root, int(spec.get("fromFrame") or 1), location=location, rotation=root.rotation_euler)
-    for point in paths:
-        key(root, int(point.get("frame") or 1), location=tuple(float(v) for v in (point.get("location") or location)), rotation=(0, 0, math.radians(-float(point.get("facing") or 0))))
-    for item in spec.get("poses") or [{"frame": int(spec.get("fromFrame") or 1), "pose": spec.get("pose") or "stand"}]:
-        pose_placeholder(root, int(item.get("frame") or 1), item.get("pose"), item.get("facing"))
+    for prop in spec.get("props") or []:
+        attach_prop(root, prop, collection)
+    first = (spec.get("poses") or [{}])[0] or {}
+    facing = first.get("facing")
+    pose_placeholder(root, first.get("pose") or spec.get("pose"), facing)
     if spec.get("fromFrame") is not None or spec.get("toFrame") is not None:
         visible_only(root, int(spec.get("fromFrame") or 1), int(spec.get("toFrame") or 1000000))
     return root
 
 
 def compose_camera(spec, collection):
-    """Execute a free camera path with a separate animated look-at target."""
+    """A static camera: one position, one look-at, one lens for its whole shot. Keyframes in the spec
+    are not animated — only the first one (or location/lookAt) sets the framing."""
     name = str(spec.get("name") or "ComposeCam")
     data = bpy.data.cameras.new(name)
     data.lens = float(spec.get("lens") or 35)
@@ -724,21 +1252,18 @@ def compose_camera(spec, collection):
     con.track_axis = "TRACK_NEGATIVE_Z"
     con.up_axis = "UP_Y"
     keyframes = spec.get("keyframes") or []
-    if not keyframes:
-        keyframes = [{"frame": int(spec.get("startFrame") or 1), "location": spec.get("location") or [0, -5, 2], "lookAt": spec.get("lookAt") or [0, 0, 1], "lens": data.lens}]
-    for keyframe in keyframes:
-        frame = int(keyframe.get("frame") or 1)
-        key(cam, frame, location=tuple(float(v) for v in (keyframe.get("location") or spec.get("location") or [0, -5, 2])))
-        key(aim, frame, location=tuple(float(v) for v in (keyframe.get("lookAt") or spec.get("lookAt") or [0, 0, 1])))
-        if keyframe.get("lens") is not None:
-            data.lens = float(keyframe["lens"])
-            data.keyframe_insert("lens", frame=frame)
+    first = keyframes[0] if keyframes else {}
+    cam.location = tuple(float(v) for v in (first.get("location") or spec.get("location") or [0, -5, 2]))
+    aim.location = tuple(float(v) for v in (first.get("lookAt") or spec.get("lookAt") or [0, 0, 1]))
+    if first.get("lens") is not None:
+        data.lens = float(first["lens"])
     focus_name = spec.get("focusObject")
     focus = bpy.data.objects.get(focus_name) or bpy.data.objects.get(f"P_{focus_name}") if focus_name else None
-    data.dof.use_dof = bool(focus or spec.get("focusDistance"))
+    # Depth of field is the cinematic default: focused on the named subject, else the look-at target.
+    data.dof.use_dof = spec.get("dof") is not False
     data.dof.focus_object = focus or aim
     data.dof.focus_distance = float(spec.get("focusDistance") or 5)
-    data.dof.aperture_fstop = float(spec.get("fStop") or 5.6)
+    data.dof.aperture_fstop = float(spec.get("fStop") or 4.0)
     cam["ivs_compose"] = True
     for target, source in (("ivs_shot_id", "shotId"), ("ivs_beat_id", "beatId"), ("ivs_label", "label")):
         cam[target] = str(spec.get(source) or "")
@@ -776,17 +1301,17 @@ def build_compose(scene_data, compose, collection):
     elif preset == "GOLDEN":
         env = {"skyColor": [0.65, 0.36, 0.18, 1], "skyStrength": 0.65, "sunEnergy": 2.2, "sunRotation": [72, 0, 35], "sunColor": [1.0, 0.58, 0.28], **env}
     if env.get("ground") is not False:
-        ground = compose_shape({"name": "Ground", "shape": "plane", "scale": [float(env.get("groundSize") or 60)] * 3, "color": env.get("groundColor") or [0.42, 0.42, 0.45, 1]}, collection)
+        ground = compose_shape({"name": "Ground", "shape": "plane", "scale": [float(env.get("groundSize") or 60)] * 3, "color": env.get("groundColor") or [0.50, 0.50, 0.52, 1]}, collection)
         created.append(ground)
     world = bpy.context.scene.world or bpy.data.worlds.new("IVS_World")
     bpy.context.scene.world = world
     world.use_nodes = True
-    sky = rgba(env.get("skyColor"), (0.12, 0.15, 0.20, 1.0))
+    sky = rgba(env.get("skyColor"), (0.52, 0.63, 0.76, 1.0))
     world.color = sky[:3]
     bg = world.node_tree.nodes.get("Background")
     if bg:
         bg.inputs["Color"].default_value = sky
-        bg.inputs["Strength"].default_value = float(env.get("skyStrength") or 0.8)
+        bg.inputs["Strength"].default_value = float(env.get("skyStrength") or 0.7)
     if env.get("sun") is not False:
         sun_data = bpy.data.lights.new("Sun", "SUN")
         sun_data.energy = float(env.get("sunEnergy") or 3.0)
@@ -807,6 +1332,10 @@ def build_compose(scene_data, compose, collection):
         created.append(compose_terrain(spec, collection))
     for spec in compose.get("scatters") or []:
         created.extend(compose_scatter(spec, collection))
+    for spec in compose.get("setPieces") or []:
+        created.append(compose_setpiece(spec, collection))
+    for spec in compose.get("vehicles") or []:
+        created.append(compose_vehicle(spec, collection))
     for spec in compose.get("placeholders") or []:
         created.append(compose_placeholder(spec, collection))
     cameras = [compose_camera({**spec, "index": i}, collection) for i, spec in enumerate(compose.get("cameras") or [])]
@@ -902,7 +1431,7 @@ def add_set_dressing(film, scene_data, collection):
 
 
 def add_butterfly(label, shot, collection, start, end):
-    """A small animated story-critical prop when the action calls for a butterfly."""
+    """A small story-critical prop when the action calls for a butterfly. Static, like everything else."""
     root = bpy.data.objects.new(f"Butterfly_{label}", None)
     root.empty_display_size = 0.12
     collection.objects.link(root)
@@ -916,13 +1445,7 @@ def add_butterfly(label, shot, collection, start, end):
         wing.data.materials.append(grey_material("IVS Butterfly blue", blue))
         wing.color = blue
         move_to_collection(wing, collection)
-    action = str(shot.get("action") or "").lower()
-    if "lifts" in action or "follows" in action:
-        first, last = (0.55, 0, 1.15), (2.5, 0.25, 1.65)
-    else:
-        first, last = (1.3, 0.2, 1.7), (0.55, 0, 1.15)
-    key(root, start, location=first)
-    key(root, end, location=last)
+    root.location = (1.3, 0.2, 1.7)
     visible_only(root, start, end)
     return root
 
@@ -961,27 +1484,11 @@ def key(obj, frame, location=None, rotation=None):
 
 
 def animate_person(root, person, shot, start, end, movement=True):
+    """Static staging: the figure stands at its mark for the whole shot. Written movement and
+    action gestures are never animated — the scene stays a still blocking."""
     x, y = float(person.get("x") or 0), float(person.get("y") or 0)
-    facing = math.radians(-float(person.get("facing") or 0))
-    if movement:
-        key(root, start, location=(x, y, 0), rotation=(0, 0, facing))
-        to = person.get("to")
-        if to:
-            key(root, end, location=(float(to.get("x") or x), float(to.get("y") or y), 0), rotation=(0, 0, facing))
-    action = str(shot.get("action") or "").lower()
-    arms = {side: next((child for child in root.children if child.name.endswith(f"_arm_{side}")), None) for side in ("L", "R")}
-    if "left" in action and ("hand" in action or "arm" in action) and ("extend" in action or "outstretched" in action):
-        arm = arms["L"]
-        if arm:
-            key(arm, start, location=arm.location, rotation=arm.rotation_euler)
-            key(arm, end, location=(-0.12, 0.35, 1.2), rotation=(math.radians(-90), 0, 0))
-    if "arms" in action and ("open" in action or "spread" in action):
-        for side, arm in arms.items():
-            if not arm:
-                continue
-            sign = -1 if side == "L" else 1
-            key(arm, start, location=arm.location, rotation=arm.rotation_euler)
-            key(arm, end, location=(sign * 0.45, 0, 1.25), rotation=(0, math.radians(sign * 90), 0))
+    root.location = (x, y, 0)
+    root.rotation_euler = (0, 0, math.radians(-float(person.get("facing") or 0)))
 
 
 def visible_only(obj, start, end):
@@ -994,11 +1501,6 @@ def visible_only(obj, start, end):
             target.keyframe_insert(attr, frame=start)
             setattr(target, attr, True)
             target.keyframe_insert(attr, frame=end + 1)
-
-
-def rotate_z(v, angle):
-    c, s = math.cos(angle), math.sin(angle)
-    return Vector((v.x * c - v.y * s, v.x * s + v.y * c, 0))
 
 
 def build_camera(name, cam_spec, stage, collection, start, end):
@@ -1021,40 +1523,11 @@ def build_camera(name, cam_spec, stage, collection, start, end):
     con.target = aim
     con.track_axis = "TRACK_NEGATIVE_Z"
     con.up_axis = "UP_Y"
+    data.dof.use_dof = True
+    data.dof.focus_object = aim
+    data.dof.aperture_fstop = 5.6
 
-    move = spec.get("move") or "static"
-    frames = max(1, end - start)
-    flat = Vector((pos.x - target.x, pos.y - target.y, 0))
-    direction = flat.normalized() if flat.length else Vector((0, -1, 0))
-    if move in ("push", "pull"):
-        factor = 0.78 if move == "push" else 1.3
-        key(cam, start, location=pos)
-        key(cam, end, location=Vector((target.x, target.y, height)) + direction * (flat.length or 3) * factor)
-    elif move in ("arc-left", "arc-right"):
-        sign = 1 if move == "arc-left" else -1
-        rot = rotate_z(flat, math.radians(32) * sign)
-        key(cam, start, location=pos)
-        key(cam, end, location=(target.x + rot.x, target.y + rot.y, height))
-    elif move in ("track-left", "track-right", "pan-left", "pan-right"):
-        side = Vector((-direction.y, direction.x, 0))  # the camera's left on the floor
-        sign = 1 if move.endswith("left") else -1
-        if move.startswith("track"):
-            key(cam, start, location=pos)
-            key(cam, end, location=pos + side * 1.6 * sign)
-        else:
-            key(aim, start, location=(target.x, target.y, aim_z))
-            key(aim, end, location=(target.x + side.x * 0.9 * sign, target.y + side.y * 0.9 * sign, aim_z))
-    elif move == "handheld":
-        import random
-
-        rng = random.Random(name)
-        steps = max(2, frames // 12)
-        for i in range(steps + 1):
-            f = start + int(frames * i / steps)
-            wobble = Vector((rng.uniform(-0.06, 0.06), rng.uniform(-0.06, 0.06), rng.uniform(-0.04, 0.04)))
-            key(cam, f, location=pos + wobble)
-    else:
-        key(cam, start, location=pos)
+    cam.location = pos  # static framing: camera moves are never animated in previz
     return cam
 
 
@@ -1131,10 +1604,18 @@ def configure_render(scene, aspect):
     scene.render.resolution_y = h
     scene.render.fps = FPS
     scene.render.engine = "BLENDER_WORKBENCH"
+    try:
+        scene.view_settings.view_transform = "Standard"  # AgX/Filmic wash the clay colors out to pastel
+    except (AttributeError, TypeError):
+        pass
     scene.display.shading.light = "STUDIO"
     scene.display.shading.color_type = "OBJECT"
     scene.display.shading.show_cavity = True
     scene.display.shading.cavity_type = "WORLD"
+    try:
+        scene.display.shading.show_shadows = True
+    except (AttributeError, TypeError):
+        pass
     # Blender 5.x: video is a media type (FFMPEG is then implicit); 4.x: FFMPEG is the file format
     try:
         scene.render.image_settings.media_type = "VIDEO"
@@ -1160,6 +1641,21 @@ def cycles_fallback(scene):
         bg.inputs["Color"].default_value = (0.55, 0.55, 0.58, 1.0)
         bg.inputs["Strength"].default_value = 0.7
     log("WARN no OpenGL context for Workbench — rendering with Cycles (CPU) instead")
+
+
+def render_with_fallback(scene, **kwargs):
+    """Render with Workbench; when it has no OpenGL context, fall back to CPU Cycles and retry.
+    Both keep the greybox look."""
+    while True:
+        try:
+            bpy.ops.render.render(**kwargs)
+            return
+        except Exception as err:
+            if scene.render.engine == "BLENDER_WORKBENCH":
+                log(f"WARN Workbench render failed ({err})")
+                cycles_fallback(scene)
+            else:
+                raise
 
 
 def add_sketch(shot, label, index, collection):
@@ -1624,11 +2120,10 @@ def remove_slates(scene, objects):
         bpy.data.objects.remove(obj, do_unlink=True)
 
 
-def render_shots(bundle, scene, shots, manifest):
+def render_shots(bundle, scene, shots, manifest, film=None):
     out_dir = os.path.join(bundle, "out")
     os.makedirs(out_dir, exist_ok=True)
     total = len(shots)
-    fell_back = False
     use_sequencer = scene.render.use_sequencer
     scene.render.use_sequencer = False  # the working scene renders the 3D previz; the VSE is reference only
     slates = install_slates(scene, shots)
@@ -1639,15 +2134,7 @@ def render_shots(bundle, scene, shots, manifest):
         name = f"shot_{entry['label'].replace('.', '_')}"
         scene.render.filepath = os.path.join(out_dir, f"{name}.mp4")
         log(f"SHOT {i + 1}/{total} {entry['label']} ({entry['end'] - entry['start'] + 1} frames)")
-        try:
-            bpy.ops.render.render(animation=True)
-        except Exception as err:
-            if fell_back or scene.render.engine != "BLENDER_WORKBENCH":
-                raise
-            log(f"WARN Workbench render failed ({err})")
-            cycles_fallback(scene)
-            fell_back = True
-            bpy.ops.render.render(animation=True)
+        render_with_fallback(scene, animation=True)
         path = scene.render.filepath
         if not os.path.exists(path):  # Blender adds the extension itself when it's missing
             found = [f for f in os.listdir(out_dir) if f.startswith(name) and f.endswith(".mp4")]
@@ -1673,7 +2160,7 @@ def render_shots(bundle, scene, shots, manifest):
     scene.render.use_sequencer = use_sequencer
 
 
-def render_scene_previz(bundle, scene, shots, manifest, number):
+def render_scene_previz(bundle, scene, shots, manifest, number, film=None):
     """One continuous color-only scene movie in addition to the exact per-shot guidance clips."""
     if not shots:
         return None
@@ -1686,14 +2173,7 @@ def render_scene_previz(bundle, scene, shots, manifest, number):
     slates = install_slates(scene, shots)
     scene.render.filepath = os.path.join(out_dir, f"previz_scene_{number:02d}.mp4")
     log(f"SCENE_RENDER {number} ({scene.frame_end - scene.frame_start + 1} frames)")
-    try:
-        bpy.ops.render.render(animation=True)
-    except Exception as err:
-        if scene.render.engine != "BLENDER_WORKBENCH":
-            raise
-        log(f"WARN Workbench scene render failed ({err})")
-        cycles_fallback(scene)
-        bpy.ops.render.render(animation=True)
+    render_with_fallback(scene, animation=True)
     remove_slates(scene, slates)
     path = scene.render.filepath
     if os.path.exists(path):
@@ -1731,14 +2211,7 @@ def render_proof(scene, shots, out_dir, number):
                 scene.camera = marker.camera
         scene.render.filepath = path
         try:
-            try:
-                bpy.ops.render.render(write_still=True)
-            except Exception as err:
-                if scene.render.engine != "BLENDER_WORKBENCH":
-                    raise
-                log(f"WARN Workbench preview failed ({err})")
-                cycles_fallback(scene)
-                bpy.ops.render.render(write_still=True)
+            render_with_fallback(scene, write_still=True)
             if os.path.exists(path):
                 primary = primary or path
                 log(f"PROOF {path}")
@@ -1873,8 +2346,8 @@ def main():
                     render_proof(scene, shots, out_dir, number)
                 log(f"WROTE {path}")
                 if not gui:
-                    render_shots(bundle, scene, shots, manifest)
-                    render_scene_previz(bundle, scene, shots, manifest, number)
+                    render_shots(bundle, scene, shots, manifest, film)
+                    render_scene_previz(bundle, scene, shots, manifest, number, film)
             except Exception as exc:
                 log(f"ERROR scene file {number} could not be written: {exc}")
                 traceback.print_exc()
@@ -1912,7 +2385,7 @@ def main():
         log(f"GUI ready: the film is one timeline, shot cameras on the markers. Render (Ctrl+F12) writes {scene.render.filepath}")
         return
     manifest = {"app": "iv-studio", "film": {"id": film.get("id"), "name": film.get("name")}, "fps": FPS, "shots": []}
-    render_shots(bundle, scene, shots, manifest)
+    render_shots(bundle, scene, shots, manifest, film)
     out_dir = os.path.join(bundle, "out")
     with open(os.path.join(out_dir, "previz.json"), "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=1, ensure_ascii=False)

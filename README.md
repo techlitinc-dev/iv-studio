@@ -1246,7 +1246,7 @@ Music, Sounds, Cut out, Reframe, Replace (Swap people and Change the scene, on V
 and photos, Retake in the editor, the SeedVR2 finish and Enhance, and Voices (Lines, **Speak it**, and Whisper
 reading lines back). Finals use a 2× AI upscale (Real-ESRGAN)
 and RIFE frame interpolation (48, 72 or 120 fps), or SeedVR2, in place of DLSS 5, which needs an NVIDIA card on
-Windows. The cloud runs ComfyUI v0.44.1 with an exactly pinned torch, and takes its node packs from the same
+Windows. The cloud runs ComfyUI v0.45.6 with an exactly pinned torch, and takes its node packs from the same
 pinned list Setup installs on a PC.
 
 **Models on first use.** Setup puts only H3's models in your cloud storage. Everything else brings its own

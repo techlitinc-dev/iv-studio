@@ -1,8 +1,14 @@
 # 3D worlds (HY-World 2.0 / WorldMirror)
 
 `world_from_image.json` is the ComfyUI API workflow the Worlds service (`src/service/worlds.js`) queues on the
-person's own cloud: a picture in, a 3D world out. Setup is fully automatic — the first `generate()` does it all,
-riding the cloud's existing machinery:
+person's own cloud — step 2 of two. Step 1 repaints the location's detailed picture as a clean greybox previz
+frame (MiniMax H3 Image's edit, built by `previzGraph` in `worlds.js` with `PREVIZ_PROMPT`, at its 4 MP floor and
+the input's shape; the checkpoint and VAE are models.json catalog entries, downloaded the first time the step
+names them, and the Qwen3-VL 32B text encoder is H3 video's own, already on the volume wherever H3 renders).
+WorldMirror reconstructs simple matte geometry well and photographic detail badly, so it always receives the
+previz picture, never the raw one (`generate({ previz: false })` skips the repaint for a picture that is already
+a clay render). The previz is kept as `iv_world_previz_<name>.png` in the data folder's `worlds/`. Setup is
+fully automatic — the first `generate()` does it all, riding the cloud's existing machinery:
 
 - **Node pack** — `AHEKOT/ComfyUI_HYWorld2` (WorldMirror V2 nodes, commit-pinned) is a `node_packs` entry in
   `resources/models.json`, marked `"cloudOnly": true` (a PC never installs it). The pod's boot
@@ -31,7 +37,7 @@ for hero locations. `kernel` (default 5) can go up if sparse splats leave gaps i
 `SplatToMesh`.
 
 **Still to verify on the first spike run** (the node names and inputs above are taken from the pack's and
-ComfyUI v0.44.1's source, not guessed, but both are fast-moving): that the boot's `install.py` gsplat build
+ComfyUI v0.45.6's source, not guessed, but both are fast-moving): that the boot's `install.py` gsplat build
 succeeds on the pod image, that ComfyUI's PLY parser accepts the pack's gaussian PLY (both are standard 3DGS
 PLY; a mismatch shows as an `IVSplatFromFile` error), and that the render's real output matches the
 deterministic names the collect step expects.

@@ -4,6 +4,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js'
 
 export const keyLerp = (keys, t, fields) => {
   if (!keys?.length) return null
@@ -163,12 +164,51 @@ export function createViewport(container) {
   }
 }
 
-const glbCache = new Map() // path -> Promise<THREE.Group template>
+const glbCache = new Map() // `${path}|${pose}` -> Promise<THREE.Group template>
 
-export async function loadModel(file, readModel) {
-  if (!glbCache.has(file)) {
+// A built-in pose (Scene3D built-in assets © Topview, CC BY 4.0): the library quats are world-space
+// deltas — desired world = D * rest world, parents before children, root yaw at identity while sampling.
+export function applyPose3d(root, data) {
+  if (!data?.bones) return
+  const norm = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '')
+  const byNorm = new Map()
+  root.traverse((o) => {
+    if (o.name && !byNorm.has(norm(o.name))) byNorm.set(norm(o.name), o)
+  })
+  const assigned = new Map()
+  for (const [name, q] of Object.entries(data.bones)) {
+    const bone = byNorm.get(norm(name))
+    if (bone && !assigned.has(bone)) assigned.set(bone, q)
+  }
+  if (!assigned.size) return
+  root.updateMatrixWorld(true)
+  const restWorld = new Map()
+  root.traverse((o) => restWorld.set(o, o.getWorldQuaternion(new THREE.Quaternion())))
+  const delta = new THREE.Quaternion()
+  const desired = new THREE.Quaternion()
+  const parentQ = new THREE.Quaternion()
+  const applyOne = (obj) => {
+    const q = assigned.get(obj)
+    if (q) {
+      delta.set(q[0], q[1], q[2], q[3])
+      desired.copy(delta).multiply(restWorld.get(obj))
+      if (obj.parent) {
+        obj.parent.getWorldQuaternion(parentQ)
+        obj.quaternion.copy(parentQ.invert().multiply(desired))
+      } else obj.quaternion.copy(desired)
+      obj.updateWorldMatrix(true, false)
+    }
+    for (const child of obj.children) applyOne(child)
+  }
+  applyOne(root)
+  if (Array.isArray(data.hips)) root.position.add(new THREE.Vector3(data.hips[0], data.hips[1], data.hips[2]).multiplyScalar(root.scale.x))
+}
+
+export async function loadModel(file, readModel, { pose = null, readPose = null } = {}) {
+  const cacheKey = `${file}|${pose || ''}`
+  if (!glbCache.has(cacheKey)) {
     glbCache.set(
-      file,
+      cacheKey,
       readModel(file).then(async (buf) => {
         const loader = new GLTFLoader()
         const gltf = await loader.parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '')
@@ -177,15 +217,19 @@ export async function loadModel(file, readModel) {
         const scale = size.y > 0.01 ? 1.7 / size.y : 1
         gltf.scene.scale.setScalar(scale)
         gltf.scene.position.y = -box.min.y * scale
+        if (pose && readPose) {
+          const data = await readPose(pose).catch(() => null)
+          if (data) applyPose3d(gltf.scene, data)
+        }
         return { template: gltf.scene, animations: gltf.animations || [] }
       }).catch(() => null)
     )
   }
-  return glbCache.get(file)
+  return glbCache.get(cacheKey)
 }
 
 // Rebuild the content group from the document. figures: Map(castId -> { group, mixer, clipDuration }).
-export async function buildContent(vp, doc, { readModel } = {}) {
+export async function buildContent(vp, doc, { readModel, readPose } = {}) {
   vp.content.clear()
   const s = doc.stage || {}
   const room = s.kind !== 'outdoor'
@@ -220,18 +264,22 @@ export async function buildContent(vp, doc, { readModel } = {}) {
     const entry = { group, mixer: null, clipDuration: 0 }
     figures.set(cast.id, entry)
     if (cast.glb && readModel) {
-      const model = await loadModel(cast.glb, readModel)
+      const model = await loadModel(cast.glb, readModel, { pose: cast.pose, readPose })
       if (model?.template) {
-        const clone = model.template.clone(true)
+        const clone = cloneSkinned(model.template)
         clone.position.y = model.template.position.y
         clone.scale.copy(model.template.scale)
+        clone.quaternion.copy(model.template.quaternion)
         group.add(clone)
         for (const child of group.children.slice(0, 3)) child.visible = false
-        if (model.animations.length) {
-          entry.mixer = new THREE.AnimationMixer(clone)
-          const action = entry.mixer.clipAction(model.animations.find((c) => /walk|run|move/i.test(c.name)) || model.animations[0])
-          action.play()
-          entry.clipDuration = action.getClip().duration
+        if (model.animations.length && !cast.pose) {
+          const clip = model.animations.find((c) => /walk|run|move/i.test(c.name))
+          if (clip) {
+            entry.mixer = new THREE.AnimationMixer(clone)
+            const action = entry.mixer.clipAction(clip)
+            action.play()
+            entry.clipDuration = clip.duration
+          }
         }
       }
     }

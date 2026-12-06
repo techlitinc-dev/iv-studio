@@ -131,6 +131,32 @@ whole). Follow it whenever you write, stage or revise a scene yourself:
 `write_prompt` and the storyboard already follow these rules: Claude Code and Codex get the whole method, the
 local writer a short version.
 
+## Blocking a film scene in 3D (Director / Topview 3D Builder)
+
+The Director page opens a film scene in Topview 3D Builder (topview-3d-cli, local). A fresh project is
+built from the shots automatically: the cast as named built-in characters (woman, man, child, youth) in
+their spots with a standing pose, one story camera per shot, and a bird's-eye layout camera. You drive the
+same project through the `director_*` tools, speaking the CLI's JSON contract:
+
+1. `director_open` (filmId, sceneId, shotId) — build (if fresh) and open Studio in the person's browser.
+   With shotId, the previz video the person exports in Studio attaches itself as that shot's H3 guidance.
+2. `director_document` — the scene outline (node ids, kinds, names, cameras). Read before editing.
+3. `director_node_batch` — 1-64 JSON changes, all-or-nothing: `add_library` (kind characters/props,
+   libraryId, name, position {x,z}, rotation {y}), `add_primitive`, `add_camera` (presetId from
+   `director_cameras`, view {mode world, position {x,y,z}, target {x,y,z}}, fov), `update`, `delete`.
+   Metres; x right, z toward the default camera; rotation.y is facing in degrees.
+4. `director_pose` — one of the 121 static poses (`director_poses` lists them by category). Stills, not
+   motion.
+5. `director_evaluate` — framing, grounding and penetration checks without rendering; pass `changes` to
+   test a plan first. Then `director_render` — PNG frames; look at the contact sheet with `grab_frame`
+   and fix what you see before handing back.
+
+Stage people like a director: facing matters more than position (two people talking face each other, 1-2 m
+apart); keep silhouettes readable from the shot camera; keep the camera on one side of the line between
+two speakers. The in-app Scene Builder tools (`builder_*`, with `builder_check`) remain for quick
+blocking without the browser, and the Blender scene design tools for detailed sets — every path ends as
+the shot's guidance video.
+
 ## Writing H3 prompts
 
 MiniMax publishes its own guide to H3 prompts: `get_guide` with topic `h3-prompts` returns it. Read it before

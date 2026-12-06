@@ -73,8 +73,51 @@ function label(text, color) {
   return sprite
 }
 
-function figure(cast, index) {
-  const group = new THREE.Group()
+async function applyPose(root, group, poseId) {
+  const res = await fetch(`/pose/${encodeURIComponent(poseId)}`)
+  if (!res.ok) return
+  const data = await res.json()
+  const norm = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '')
+  const byNorm = new Map()
+  root.traverse((o) => {
+    if (o.name && !byNorm.has(norm(o.name))) byNorm.set(norm(o.name), o)
+  })
+  const assigned = new Map()
+  for (const [name, q] of Object.entries(data.bones || {})) {
+    const bone = byNorm.get(norm(name))
+    if (bone && !assigned.has(bone)) assigned.set(bone, q)
+  }
+  if (!assigned.size) return
+  // The library quats are world-space deltas (D): desired world = D * rest world, sampled with the
+  // root at identity orientation (D does not commute with a facing yaw), parents before children.
+  const savedYaw = group.rotation.y
+  group.rotation.y = 0
+  group.updateMatrixWorld(true)
+  const restWorld = new Map()
+  root.traverse((o) => restWorld.set(o, o.getWorldQuaternion(new THREE.Quaternion())))
+  const delta = new THREE.Quaternion()
+  const desired = new THREE.Quaternion()
+  const parentQ = new THREE.Quaternion()
+  const applyOne = (obj) => {
+    const q = assigned.get(obj)
+    if (q) {
+      delta.set(q[0], q[1], q[2], q[3])
+      desired.copy(delta).multiply(restWorld.get(obj))
+      if (obj.parent) {
+        obj.parent.getWorldQuaternion(parentQ)
+        obj.quaternion.copy(parentQ.invert().multiply(desired))
+      } else obj.quaternion.copy(desired)
+      obj.updateWorldMatrix(true, false)
+    }
+    for (const child of obj.children) applyOne(child)
+  }
+  applyOne(root)
+  group.rotation.y = savedYaw
+  group.updateMatrixWorld(true)
+  if (Array.isArray(data.hips)) root.position.add(new THREE.Vector3(data.hips[0], data.hips[1], data.hips[2]).multiplyScalar(root.scale.x))
+}
+
+function figure(cast, index) {  const group = new THREE.Group()
   const color = natural ? 0x23262c : new THREE.Color(cast.color || '#e8734a')
   const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.85 })
   const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.95, 6, 16), mat)
@@ -166,12 +209,16 @@ window.setup = async ({ doc: d, from = 0, width, height, naturalMotion }) => {
         f.group.add(gltf.scene)
         gltf.scene.position.y = floorY
         for (const child of f.group.children.slice(0, 3)) child.visible = false // the mannequin under the model
-        if (gltf.animations?.length) {
-          f.mixer = new THREE.AnimationMixer(gltf.scene)
-          const action = f.mixer.clipAction(gltf.animations.find((c) => /walk|run|move/i.test(c.name)) || gltf.animations[0])
-          action.play()
-          f.clipDuration = action.getClip().duration
+        if (gltf.animations?.length && !f.cast.pose) {
+          const clip = gltf.animations.find((c) => /walk|run|move/i.test(c.name))
+          if (clip) {
+            f.mixer = new THREE.AnimationMixer(gltf.scene)
+            const action = f.mixer.clipAction(clip)
+            action.play()
+            f.clipDuration = clip.duration
+          }
         }
+        if (f.cast.pose) await applyPose(gltf.scene, f.group, f.cast.pose)
       } catch {
         /* a model that won't load stays a figure */
       }

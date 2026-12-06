@@ -124,7 +124,7 @@ export default function Environments({ notify, go }) {
       <p className="lede">
         Turn each location of your film into a real 3D world.
         <span className="lede-small dim">
-          A world is a GLB mesh made from the location’s storyboard picture on your cloud GPU (HY-World 2.0). One world serves every shot in that location — generate once, then tell the Blender agent to import it and stage scenes inside it. The first world also installs the pack and models on your cloud (30–60 minutes, once); later worlds take 3–5 minutes each.
+          A world is a GLB mesh made from the location’s storyboard picture on your cloud GPU, in two steps: the picture is first repainted as a clean greybox previz (simple matte geometry reconstructs far better than photographic detail), then HY-World 2.0 turns the previz into the mesh. One world serves every shot in that location — generate once, then tell the Blender agent to import it and stage scenes inside it. The first world also installs the pack and models on your cloud (30–60 minutes, once); later worlds take a few minutes each.
         </span>
       </p>
       {blocked && (

@@ -187,8 +187,8 @@ export class BlenderDesigns {
       aspect,
       designRevision: (old?.designRevision || 0) + 1,
       createdAt: now(),
-      environment: { ground: true, groundSize: 60, groundColor: [0.42, 0.42, 0.45, 1], skyColor: [0.12, 0.15, 0.2, 1], skyStrength: 0.8, sunEnergy: 3, sunRotation: [50, 0, 30], timeOfDay: 'DAY' },
-      objects: [], curves: [], terrains: [], scatters: [], placeholders: [], crowds: [], cameras: [], beats: [], audio: [], textStrips: [], textBlocks: [],
+      environment: { ground: true, groundSize: 60, groundColor: [0.5, 0.5, 0.52, 1], skyColor: [0.52, 0.63, 0.76, 1], skyStrength: 1, sunEnergy: 3, sunRotation: [50, 0, 30], timeOfDay: 'DAY' },
+      objects: [], curves: [], terrains: [], scatters: [], setPieces: [], vehicles: [], placeholders: [], crowds: [], cameras: [], beats: [], audio: [], textStrips: [], textBlocks: [],
       brief,
       ...context
     }
@@ -215,7 +215,7 @@ export class BlenderDesigns {
   }
 
   named(design, name) {
-    for (const key of ['objects', 'curves', 'terrains', 'scatters', 'placeholders']) {
+    for (const key of ['objects', 'curves', 'terrains', 'scatters', 'setPieces', 'vehicles', 'placeholders']) {
       const item = (design[key] || []).find((entry) => entry.name === name || `P_${entry.name}` === name)
       if (item) return { item, collection: key }
     }
@@ -262,9 +262,11 @@ export class BlenderDesigns {
     return this.update(id, (design) => {
       const person = (design.placeholders || []).find((item) => item.name === name || `P_${item.name}` === name)
       if (!person) throw new Error(`No placeholder named ${name}.`)
-      person.paths ||= []
-      const frames = new Set(points.map((point) => Number(point.frame)))
-      person.paths = [...person.paths.filter((item) => !frames.has(Number(item.frame))), ...copy(points)].sort((a, b) => a.frame - b.frame)
+      // Static scene: the first point becomes the placeholder's one spot; paths are never animated.
+      const first = copy(points[0] || {})
+      if (first.location) person.location = vec(first.location)
+      if (first.facing !== undefined) person.facing = Number(first.facing) || 0
+      person.paths = []
       return { design, placeholder: person }
     })
   }
@@ -387,9 +389,9 @@ export class BlenderDesigns {
       id: `asset_${randomUUID().slice(0, 10)}`,
       name, description, createdAt: now(), sourceDesignId: designId,
       environment: copy(design.environment),
-      objects: [], curves: [], terrains: [], scatters: [], placeholders: []
+      objects: [], curves: [], terrains: [], scatters: [], setPieces: [], vehicles: [], placeholders: []
     }
-    for (const key of ['objects', 'curves', 'terrains', 'scatters', 'placeholders']) asset[key] = copy((design[key] || []).filter((item) => !picked || picked.has(item.name)))
+    for (const key of ['objects', 'curves', 'terrains', 'scatters', 'setPieces', 'vehicles', 'placeholders']) asset[key] = copy((design[key] || []).filter((item) => !picked || picked.has(item.name)))
     return this.write(asset, true)
   }
 
@@ -405,7 +407,7 @@ export class BlenderDesigns {
       let added = 0
       design.assetUses ||= []
       if (!design.assetUses.some((use) => use.assetId === assetId && use.prefix === prefix)) design.assetUses.push({ assetId, offset: copy(offset), prefix })
-      for (const key of ['objects', 'curves', 'terrains', 'scatters', 'placeholders']) {
+      for (const key of ['objects', 'curves', 'terrains', 'scatters', 'setPieces', 'vehicles', 'placeholders']) {
         for (const original of asset[key] || []) {
           const item = copy(original)
           item.name = `${prefix}${item.name}`

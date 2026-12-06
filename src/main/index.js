@@ -77,6 +77,7 @@ import { SoftMouth } from '../service/softmouth'
 import { Reviewer } from '../service/review'
 import { Previs } from '../service/previs'
 import { SceneBuilder } from '../service/scenebuilder'
+import { Director } from '../service/director'
 import { findFizgig, LOCAL_TRAIN, RUNPOD_TRAIN_GPUS, SCENES, TALKS, TRAIN_DEFAULTS, TRAIN_GPUS, Trainings } from '../service/training'
 import { Shinobi } from '../service/shinobi'
 import { CharacterCatalog } from '../service/characters'
@@ -177,6 +178,10 @@ const INCOGNITO = !!readSettings(BASE).incognito
 const DATA = INCOGNITO ? incognitoDir(BASE) : BASE
 let ivWorkspace
 let pendingWorkspaceArgs = process.argv
+// The Director's 3D stage (and 3D Rigging) need WebGL: on PCs with a blocked or missing GPU driver,
+// let Chromium draw it in software instead of showing a black viewport.
+app.commandLine.appendSwitch('ignore-gpu-blocklist')
+app.commandLine.appendSwitch('enable-unsafe-swiftshader')
 app.on('open-url',(event,url)=>{event.preventDefault();pendingWorkspaceArgs=[url];ivWorkspace?.capture([url])})
 // Downloads and exports: Videos\Techlit Studio, or a folder inside the Incognito data
 const videosDir = () => videosFolderOf(readSettings(BASE), { incognito: INCOGNITO, dataDir: DATA, videos: app.getPath('videos') })
@@ -3831,6 +3836,21 @@ app.whenReady().then(() => {
   handle('scenebuilder:get', (filmId, sceneId) => sceneBuilder.get(filmId, sceneId))
   handle('scenebuilder:save', (filmId, sceneId, doc) => sceneBuilder.save(filmId, sceneId, doc))
   handle('scenebuilder:reset', (filmId, sceneId) => sceneBuilder.reset(filmId, sceneId))
+  handle('scenebuilder:check', (filmId, sceneId) => sceneBuilder.check(filmId, sceneId))
+  handle('scenebuilder:assets', () => sceneBuilder.assets())
+  handle('scenebuilder:pose', (poseId) => {
+    const file = sceneBuilder.poseFile(poseId)
+    return file ? JSON.parse(fs.readFileSync(file, 'utf8')) : null
+  })
+  const director = new Director({ dataDir: DATA, resourcesDir: resourcesDir(path.join(app.getAppPath(), 'resources')), films: () => productions, open: (url) => shell.openExternal(url), onChange: (e) => send('director:changed', e) })
+  // Topview 3D Builder comes along with the app's setup: install it in the background when missing
+  // (the Director page shows the steps; a failure there leaves its Install button as the retry).
+  director.status().then((s) => (s.installed ? null : director.install())).catch(() => {})
+  handle('director:status', () => director.status())
+  handle('director:install', () => director.install())
+  handle('director:direct', (filmId, sceneId, shotId) => director.direct(filmId, sceneId, shotId))
+  handle('director:attach', (filmId, shotId, file) => director.attach(filmId, shotId, file))
+  handle('director:stop', (shotId) => director.stopWatching(shotId))
   handle('scenebuilder:render', (filmId, sceneId, opts) => sceneBuilder.render(filmId, sceneId, opts))
   handle('scenebuilder:attach', (filmId, sceneId, shotId, opts) => sceneBuilder.attach(filmId, sceneId, shotId, opts))
   handle('scenebuilder:readModel', (file) => {

@@ -452,7 +452,8 @@ contextBridge.exposeInMainWorld('ivstudio', {
   review: { take: call('review:take') },
   previs: { make: call('previs:make') },
   // Scene Builder: the in-app 3D previz of a film scene (src/service/scenebuilder.js)
-  sceneBuilder: { get: call('scenebuilder:get'), save: call('scenebuilder:save'), reset: call('scenebuilder:reset'), render: call('scenebuilder:render'), attach: call('scenebuilder:attach'), readModel: call('scenebuilder:readModel'), hermes: call('scenebuilder:hermes'), onChanged: on('scenebuilder:changed') },
+  sceneBuilder: { get: call('scenebuilder:get'), save: call('scenebuilder:save'), reset: call('scenebuilder:reset'), check: call('scenebuilder:check'), assets: call('scenebuilder:assets'), pose: call('scenebuilder:pose'), render: call('scenebuilder:render'), attach: call('scenebuilder:attach'), readModel: call('scenebuilder:readModel'), hermes: call('scenebuilder:hermes'), onChanged: on('scenebuilder:changed') },
+  director: { status: call('director:status'), install: call('director:install'), direct: call('director:direct'), attach: call('director:attach'), stop: call('director:stop'), onChanged: on('director:changed') },
   // The Blender page (src/service/blender.js): export ready-to-open .blend scenes or a bundle, build/render
   // the previz in Blender (headless or its GUI), and import the renders back as runs
   blender: { status: call('blender:status'), chooseExe: call('blender:chooseExe'), export: call('blender:export'), exportBlend: call('blender:exportBlend'), build: call('blender:build'), openGui: call('blender:openGui'), runs: call('blender:runs'), sync: call('blender:sync'), import: call('blender:import'), deleteRun: call('blender:deleteRun'), attachGuidance: call('blender:attachGuidance'), onProgress: on('blender:progress'), onChanged: on('blender:changed') },

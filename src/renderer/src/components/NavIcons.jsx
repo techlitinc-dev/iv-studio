@@ -40,7 +40,7 @@ const P = {
       <path d="M3.5 16.5l4.5-4 4 3.5 3.5-3 5 4.5" />
     </>
   ),
-  scenebuilder: (
+  director: (
     <>
       <path d="M3.5 5h17v11h-17z" />
       <path d="M3.5 8.5l3-3M8 8.5l3-3M12.5 8.5l3-3M17 8.5l3-3" />

@@ -5,7 +5,15 @@
 > being a prompt guess and becomes a reusable asset.
 
 **The flow in one line:**
-environment image → RunPod + ComfyUI + HY-World 2.0 (WorldMirror) → splat → mesh GLB in `worlds/` → agent imports it into Blender → characters, cameras, animation as usual → render previz → H3.
+environment image → **greybox previz repaint** (MiniMax H3 Image edit) → RunPod + ComfyUI + HY-World 2.0 (WorldMirror) → splat → mesh GLB in `worlds/` → agent imports it into Blender → characters, cameras, animation as usual → render previz → H3.
+
+**Every world renders in two steps, automatically.** WorldMirror reconstructs
+simple matte geometry well and photographic detail badly (textures, signs and
+clutter come back as melted noise), so step 1 repaints the detailed environment
+image as a clean greybox previz frame — untextured clay render, mannequin
+people, low-poly plants, same framing — and step 2 reconstructs the *previz*
+into the 3D scene. The previz picture is kept in `worlds/` as
+`iv_world_previz_<name>.png` so you can see exactly what the reconstruction saw.
 
 **Setup is fully automatic.** The first world you generate installs everything
 on your cloud — the node pack, its gsplat build and the WorldMirror 2.0 models —
@@ -44,12 +52,16 @@ The first `generate()` call does all of this by itself:
    `tencent/HY-World-2.0` on Hugging Face) into ComfyUI's models folder on your
    network volume, the first time a world renders. The files being there is the
    marker — every later pod and render skips it.
-4. **Renders your world** and downloads it into the app's `worlds/` folder.
+4. **Renders your world** in two steps — the picture is repainted as a greybox
+   previz (MiniMax H3 Image's edit; its checkpoint and VAE download from the
+   catalog the first time, ~22 GB once — its text encoder is H3 video's own,
+   already on the volume), then the previz goes through WorldMirror — and
+   downloads the mesh into the app's `worlds/` folder.
 
 Budget **30–60 minutes** for this first call (mostly the one-time CUDA build);
 progress shows on the Cloud page and in the app's log. Every later world is
-just steps 1 (a few minutes if the pod was off) and 4 — roughly **3–5 minutes**
-of GPU time each.
+just steps 1 (a few minutes if the pod was off) and 4 — roughly **4–6 minutes**
+of GPU time each (the previz repaint plus the reconstruction).
 
 Check where setup stands at any time:
 
@@ -66,10 +78,9 @@ For each environment in your film (kitchen, street, office…):
 
 1. Generate or pick the **storyboard environment frame** — the wide establishing
    view works best.
-2. *(Recommended)* run it through a **low-poly / flat-color style pass** with
-   your usual image generator. Flat-color inputs give cleaner reconstructions
-   and hide artifacts. Keep one consistent style prompt across all environments
-   so the film's previz looks uniform.
+2. Nothing else: the **greybox style pass is automatic** (step 1 of every
+   generate). If you already have a clay/greybox render of the location, pass
+   `previz: false` to skip the repaint and reconstruct it directly.
 3. Name images after the environment: `kitchen.png`, `street-night.png`.
 
 **Tips**
@@ -94,9 +105,11 @@ const off = window.ivstudio.worlds.onProgress(p => console.log(p))
 const world = await window.ivstudio.worlds.generate({
   imagePath: '/path/to/kitchen.png',
   name: 'kitchen'
+  // previz: false  // only if the picture is already a greybox/clay render
 })
 off()
-// → { name: 'kitchen', file: '<data>/worlds/iv_world_mesh_kitchen_<id>_00001_.glb', status: 'success', … }
+// → { name: 'kitchen', file: '<data>/worlds/iv_world_mesh_kitchen_<id>_00001_.glb',
+//     previzImage: '<data>/worlds/iv_world_previz_kitchen_<id>.png', status: 'success', … }
 ```
 
 - The pod wakes on demand and idles off afterwards — no manual pod management.

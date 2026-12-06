@@ -33,7 +33,7 @@ import Previz from './components/Previz'
 import Blender from './components/Blender'
 import BlenderMcpDashboard from './components/BlenderMcpDashboard'
 import Environments from './components/Environments'
-import SceneBuilderPage from './components/SceneBuilder'
+import DirectorPage from './components/Director'
 import OvernightQueue from './components/OvernightQueue'
 import StoryExplorer from './components/StoryExplorer'
 import StoryBuilder from './components/StoryBuilder'
@@ -74,7 +74,7 @@ const SECTIONS = {
     ['home', 'Dashboard'],
     ['create', 'Create'],
     ['previz', 'Previz'],
-    ['scenebuilder', 'Scene Builder'],
+    ['director', 'Director'],
     ['animator', '3D Rigging'],
     ['blender', 'Blender'],
     ['blender-mcp', 'Blender MCP'],
@@ -775,7 +775,7 @@ export default function App() {
         {page === 'blender' && <Blender {...ctx} />}
         {page === 'blender-mcp' && <BlenderMcpDashboard {...ctx} />}
         {page === 'environments' && <Environments {...ctx} />}
-        {page === 'scenebuilder' && <SceneBuilderPage {...ctx} />}
+        {page === 'director' && <DirectorPage {...ctx} />}
         {page === 'queue' && <OvernightQueue {...ctx} />}
         {page === 'story' && <StoryExplorer {...ctx} />}
         {page === 'shinobi' && <ShinobiList {...ctx} />}
