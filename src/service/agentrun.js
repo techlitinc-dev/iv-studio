@@ -307,7 +307,8 @@ export function startAgentRun({ engine, exe, idea, mcp, model = '', agentName = 
     fs.writeFileSync(promptFile, systemPrompt)
     args = claudeArgs({ mcpConfigFile, promptFile, model })
   } else if (engine === 'codex') args = codexArgs({ mcp: server, dir, model })
-  else throw new Error(`Unknown agent "${engine}".`)
+  // hermes runs over ACP (hermesTurn below) and takes no CLI args
+  else if (engine !== 'hermes') throw new Error(`Unknown agent "${engine}".`)
 
   const state = { engine, name: agentName || AGENT_NAMES[engine], idea, status: 'running', steps: [], say: null, startedAt: new Date().toISOString(), endedAt: null, jobs: [] }
   const changed = () => onChange(JSON.parse(JSON.stringify(state)))

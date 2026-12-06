@@ -45,6 +45,7 @@ import { Cutouts } from '../service/cutout'
 import { Reframes } from '../service/reframe'
 import { offeredFx, CLIP_FX, FreefieldApps } from '../service/freefield'
 import { ClayPreviz } from '../service/claypreviz'
+import { Worlds } from '../service/worlds'
 import { Blender } from '../service/blender'
 import { BlenderMcp } from '../service/blenderMcp'
 import { Storyboards } from '../service/storyboard'
@@ -75,6 +76,7 @@ import { Describer } from '../service/describe'
 import { SoftMouth } from '../service/softmouth'
 import { Reviewer } from '../service/review'
 import { Previs } from '../service/previs'
+import { SceneBuilder } from '../service/scenebuilder'
 import { findFizgig, LOCAL_TRAIN, RUNPOD_TRAIN_GPUS, SCENES, TALKS, TRAIN_DEFAULTS, TRAIN_GPUS, Trainings } from '../service/training'
 import { Shinobi } from '../service/shinobi'
 import { CharacterCatalog } from '../service/characters'
@@ -914,6 +916,23 @@ app.whenReady().then(() => {
     await voices.release()
     return claypreviz.realism({ ...opts, onProgress: (j) => send('claypreviz:progress', { status: j.status, progress: j.progress }) })
   })
+  // 3D worlds (worlds.js): a picture becomes a 3D world by HY-World 2.0 on the person's own cloud (RunPod).
+  // wake brings the pod up on this version's packs (freshPod replaces a stale pod, so its boot installs the
+  // HY-World pack); the first generate's model download rides the cloud's own ask/progress flow.
+  const worlds = new Worlds({
+    dataDir: DATA,
+    resourcesDir: resourcesDir(path.join(app.getAppPath(), 'resources')),
+    studio: () => studio,
+    wake: () => ((readSettings(BASE).cloudProvider || 'modal') === 'runpod' ? freshPod({ create: true }) : null),
+    stampOk: () => (readSettings(BASE).runpod?.podStamp || null) === cloudStamp()
+  })
+  handle('worlds:status', () => worlds.status())
+  handle('worlds:list', () => worlds.list())
+  handle('worlds:delete', (id) => worlds.remove(id))
+  handle('worlds:generate', async (opts) => {
+    await voices.release()
+    return worlds.generate({ ...opts, onProgress: (j) => send('worlds:progress', { status: j.status, progress: j.progress }) })
+  })
   // Reframe: a shot or picture in a new frame shape, with what lies beyond its edges drawn (H3 / Qwen outpaint).
   const reframes = new Reframes({ dataDir: DATA, studio: () => studio, edits, images: () => images })
   handle('reframes:make', async (opts) => {
@@ -1450,6 +1469,7 @@ app.whenReady().then(() => {
     dataDir: DATA,
     blender: blenderMcpProcess,
     films: () => productions,
+    designerReady: () => !!findHermes(),
     onChange: (operation) => send('blender-mcp:changed', operation),
     onPower: (active) => {
       if (active && blenderAwake === null) blenderAwake = powerSaveBlocker.start('prevent-app-suspension')
@@ -1463,11 +1483,13 @@ app.whenReady().then(() => {
   handle('blender-mcp:cancel', (id) => blenderMcp.cancel(id))
   handle('blender-mcp:resume', (id, opts) => blenderMcp.resume(id, opts))
   handle('blender-mcp:import', (id) => blenderMcp.importRenders(id))
+  handle('blender-mcp:render-scene', (id, sceneId) => blenderMcp.renderScene(id, sceneId))
+  handle('blender-mcp:delete', (id) => blenderMcp.remove(id))
   handle('blender-mcp:report', (id) => blenderMcp.get(id).report)
   handle('blender-mcp:open-report', (id) => { const report = blenderMcp.get(id).report; return report?.html ? shell.openPath(report.html) : '' })
   handle('blender-mcp:folders', () => ({ exports: blenderMcpProcess.exportsDir, operations: blenderMcp.dir, reports: blenderMcp.reportsDir, designs: blenderMcp.designs.dir, assets: blenderMcp.designs.assetsDir, manualExports: blender.exportsDir }))
   let blenderHermes = null
-  const BLENDER_TOOL_RULES = `You are Hermes, the scene designer inside Techlit Studio. Build Blender previz only through iv-studio MCP structured JSON tools. Never write Python, scripts, scene-design files or code of any kind. Inspect get_film and get_storyboard first. The supplied filmId, sceneIds and shotIds are authoritative; never substitute another scene or build the whole film for a scene-specific request. For each scene call begin_scene, then design a detailed location with set_environment, create_terrain, create_objects, create_curve and scatter_objects as appropriate. Use create_placeholder only for named characters in the story; a character-less scene must contain no figures. Placeholders need role colors, labels, poses and timed walk paths. Give every shot/beat an explicit camera with create_camera, set_camera_preset or frame_subject, then call set_beat with exact inclusive local frames. Add dialogue, music, ambience and SFX with add_audio_strip when supplied, and direction with add_text_strip. Write a detailed SCENE_BRIEF with story context, location, set inventory, characters, camera plan, beats, audio and continuity. Preserve recurring locations using list_scene_assets, save_scene_asset and append_scene_asset. Never approve storyboards, start final AI video renders, delete files or spend money unless explicitly asked.`
+  const BLENDER_TOOL_RULES = `You are Hermes, the scene designer inside Techlit Studio. Build Blender previz only through iv-studio MCP structured JSON tools. Never write Python, scripts, scene-design files or code of any kind. Tool discipline: call exactly ONE tool per turn, always with the tool's own name and every required argument filled in — never batch several calls into one, never send a call without a name. begin_scene returns a designId: keep it and pass that exact designId to every design tool (set_environment, create_terrain, create_objects, create_curve, scatter_objects, create_placeholder, create_camera, set_camera_preset, frame_subject, set_beat, add_audio_strip, add_text_strip, write_text_block). If a call is rejected for missing arguments, read the schema in the error and immediately call the same tool again with every required field. Inspect get_film and get_storyboard first. The supplied filmId, sceneIds and shotIds are authoritative; never substitute another scene or build the whole film for a scene-specific request. For each scene call begin_scene, then design a detailed location with set_environment, create_terrain, create_objects, create_curve and scatter_objects as appropriate. Use create_placeholder only for named characters in the story; a character-less scene must contain no figures. Placeholders need role colors, labels, poses and timed walk paths. Give every shot/beat an explicit camera with create_camera, set_camera_preset or frame_subject, then call set_beat with exact inclusive local frames. Add dialogue, music, ambience and SFX with add_audio_strip when supplied, and direction with add_text_strip. Write a detailed SCENE_BRIEF with story context, location, set inventory, characters, camera plan, beats, audio and continuity. Preserve recurring locations using list_scene_assets, save_scene_asset and append_scene_asset. Never approve storyboards, start final AI video renders, delete files or spend money unless explicitly asked.`
   const BLENDER_HERMES_PROMPT = `${BLENDER_TOOL_RULES} For this interactive build, finish the design with write_text_block, call save_blend (render only when requested), poll get_blender_build until complete, then validate_scene and render_preview for start/middle/end review. If validation fails, make targeted JSON design revisions and save a new revision; never overwrite user-edited files. Finish with the operation id, design id, .blend files, previews and warnings.`
   const BLENDER_QUEUE_PROMPT = `${BLENDER_TOOL_RULES} You are designing exactly one scene in an unattended serial queue. The desktop process will save, validate and render it after your turn. Do NOT call save_blend, render_scene, build_blender_scene, queue_overnight, cancel or resume tools. Finish only after begin_scene and all environment, object, placeholder, camera, beat, audio and SCENE_BRIEF design calls are complete. Return the designId and a short scene inventory.`
   const runBlenderHermes = (idea, systemPrompt, onDone = null) => {
@@ -1500,6 +1522,12 @@ app.whenReady().then(() => {
   handle('blender-mcp:hermes-stop', () => {
     blenderHermes?.stop()
     return blenderHermes?.state() || null
+  })
+  // Scene Builder's Hermes: the same agent runner, with the sb document tools instead of the Blender ones
+  const SCENE_BUILDER_RULES = `You are Hermes, the previz designer inside Techlit Studio's Scene Builder. You block one film scene on a simple 3D stage — figures, walk paths, keyed cameras and cuts — using only these iv-studio MCP tools: get_scene_builder, builder_set_stage, builder_add_prop, builder_place_character, builder_set_path, builder_set_camera, builder_set_cuts. Never write Python, scripts or files. Tool discipline: call exactly ONE tool per turn, always with the tool's own name and every required argument; never batch calls. Start with get_scene_builder for the supplied filmId and sceneId: it returns the document — the cast, the cuts (one per shot, with from/to seconds) and each cut's camera. The supplied filmId and sceneId are authoritative; never touch another scene. Coordinates: meters, x across the stage, z toward the default camera (positive z is nearer the viewer), y up; the stage is centered on 0,0 and the document's stage.w/stage.d give its size. Place every named character with builder_place_character (x, z, facing degrees; 0 faces +z). Give moving characters timed walk paths with builder_set_path (keys of {t, x, z} in seconds inside the scene timeline; 2-4 keys per move, walking speed about 1.2 m/s). Build the set with builder_add_prop (beds, tables, trees, cars as boxes or cylinders with w/d/h) and builder_set_stage (kind room or outdoor, w/d). Give every cut a camera with builder_set_camera (keys of {t, x, y, z, lx, ly, lz, fov}; eye height y is 1.7, look at the subject's chest ly 1.1; keep keys inside the cut's from/to; a moving camera gets a key at the cut's start and end, a static one a single key). Frame the blocking: the camera should see the characters the shot is about. Never render or attach unless asked: the person reviews the scene on the page and exports from there. Finish with a one-line summary of what you placed.`
+  handle('scenebuilder:hermes', (idea, context = {}) => {
+    const requestContext = context.filmId ? `\n\nAuthoritative request context (use these exact IDs): ${JSON.stringify({ filmId: context.filmId, sceneId: context.sceneId })}` : ''
+    return runBlenderHermes(String(idea || '').trim(), `${SCENE_BUILDER_RULES}${requestContext}`).state()
   })
   handle('features:list', () => features.list())
   handle('features:get', (id) => features.get(id))
@@ -2293,14 +2321,15 @@ app.whenReady().then(() => {
   })
   // RunPod: downloads and uploads go through the running pod's gate, onto the network volume, which ComfyUI sees at
   // once. A pod from an older Techlit Studio is replaced first: it doesn't have the routes or the new model folders.
-  const freshPod = async () => {
+  // create: start a pod when none is running (3D worlds' first generate), not only wake one that's booting.
+  const freshPod = async ({ create = false } = {}) => {
     const r = readSettings(BASE).runpod || {}
     if (r.podStamp !== cloudStamp() && r.url) {
       send('cloud:log', 'Restarting the cloud GPU with this version of Techlit Studio…')
       await runpod.stopAll()
       saveRunpod({ url: null, podId: null })
     }
-    const url = await wakeRunpod()
+    const url = await wakeRunpod({ create })
     if (studio?.comfy?.prep && studio.comfy.token) studio.comfy.url = url
     return url
   }
@@ -3796,6 +3825,18 @@ app.whenReady().then(() => {
   // a staging board in motion: a grey previs clip for <Video n> (Edge or Chrome draws it, about 3 s)
   const previs = new Previs({ resourcesDir: resourcesDir(path.join(app.getAppPath(), 'resources')), dataDir: DATA, browser: () => shinobi.browser(), ffmpeg: edits.ffmpeg })
   handle('previs:make', (opts) => previs.make(opts))
+  // Scene Builder: the in-app 3D previz of one film scene (stage, cast, paths, keyed cameras). The page edits
+  // the document; render draws it headless like the previs; attach makes a cut the shot's guidance video.
+  const sceneBuilder = new SceneBuilder({ dataDir: DATA, resourcesDir: resourcesDir(path.join(app.getAppPath(), 'resources')), films: () => productions, browser: () => shinobi.browser(), ffmpeg: edits.ffmpeg, onChange: (e) => send('scenebuilder:changed', e) })
+  handle('scenebuilder:get', (filmId, sceneId) => sceneBuilder.get(filmId, sceneId))
+  handle('scenebuilder:save', (filmId, sceneId, doc) => sceneBuilder.save(filmId, sceneId, doc))
+  handle('scenebuilder:reset', (filmId, sceneId) => sceneBuilder.reset(filmId, sceneId))
+  handle('scenebuilder:render', (filmId, sceneId, opts) => sceneBuilder.render(filmId, sceneId, opts))
+  handle('scenebuilder:attach', (filmId, sceneId, shotId, opts) => sceneBuilder.attach(filmId, sceneId, shotId, opts))
+  handle('scenebuilder:readModel', (file) => {
+    if (!/\.glb$/i.test(file || '') || !fs.existsSync(file)) throw new Error('Pick a .glb model.')
+    return fs.readFileSync(file)
+  })
   handle('render:enhance', async (opts) => {
     await freeVoices()
     const job = await studio.enhanceFinal(opts)
@@ -3896,7 +3937,8 @@ app.whenReady().then(() => {
       video: [{ name: 'Videos', extensions: ['mp4', 'mov', 'webm', 'mkv'] }],
       audio: [{ name: 'Audio', extensions: ['wav', 'mp3', 'flac', 'm4a', 'ogg'] }],
       // the chat's paperclip: anything it can pass on (agentchat.js attachmentOf)
-      chat: [{ name: 'Pictures, videos, sound and scripts', extensions: ATTACH_EXTENSIONS }]
+      chat: [{ name: 'Pictures, videos, sound and scripts', extensions: ATTACH_EXTENSIONS }],
+      model: [{ name: '3D models', extensions: ['glb'] }]
     }[kind]
     const r = await dialog.showOpenDialog(win, { properties: ['openFile', ...(kind === 'picture' || kind === 'chat' ? ['multiSelections'] : [])], filters })
     return r.canceled ? [] : r.filePaths

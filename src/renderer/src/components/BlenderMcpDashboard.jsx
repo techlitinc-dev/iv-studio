@@ -7,16 +7,16 @@ const P = () => window.ivstudio.productions
 const LIVE = ['running', 'cancelling']
 const STATUS = { pending: 'Pending', designing: 'Designing', building: 'Building', validating: 'Validating', rendering: 'Rendering', importing: 'Importing', ready: 'Ready', attached: 'Attached', error: 'Failed', paused: 'Paused', cancelled: 'Cancelled' }
 const formatStatus = (s) => s?.replaceAll('_', ' ') || 'idle'
+// the model behind Hermes sometimes sends a tool call without its name or required arguments — a model slip,
+// not a broken scene; retries hand the error back as feedback and template mode avoids the model entirely
+const MODEL_SLIP = /requires a 'name'|missing required argument|finished without creating a scene design/i
 
 export default function BlenderMcpDashboard({ notify, go }) {
   const [films, setFilms] = useState([])
   const [filmId, setFilmId] = useState('')
   const [production, setProduction] = useState(null)
-  const [selected, setSelected] = useState(() => new Set())
   const [actId, setActId] = useState('')
-  const [sceneQuery, setSceneQuery] = useState('')
-  const [sceneBuildStatus, setSceneBuildStatus] = useState('')
-  const [page, setPage] = useState(0)
+  const [scenePick, setScenePick] = useState('all')
   const [mode, setMode] = useState('template-designed')
   const [takes, setTakes] = useState(false)
   const [render, setRender] = useState(false)
@@ -29,6 +29,9 @@ export default function BlenderMcpDashboard({ notify, go }) {
   const [operationStatus, setOperationStatus] = useState('')
   const [folders, setFolders] = useState(null)
   const [busy, setBusy] = useState('')
+  const [renderingScene, setRenderingScene] = useState('')
+  const [opFilm, setOpFilm] = useState(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [idea, setIdea] = useState('')
   const [hermes, setHermes] = useState({ installed: false, run: null })
 
@@ -53,13 +56,15 @@ export default function BlenderMcpDashboard({ notify, go }) {
 
   useEffect(() => {
     setProduction(null)
-    setSelected(new Set())
     setActId('')
-    setPage(0)
+    setScenePick('all')
     if (!filmId) return
     P().get(filmId).then((film) => {
       setProduction(film)
-      setSelected(new Set(film.scenes.map((sc) => sc.id)))
+      const firstAct = film.acts?.[0]?.id || ''
+      setActId(firstAct)
+      const firstScene = (film.scenes || []).find((sc) => !firstAct || sc.actId === firstAct)
+      setScenePick(firstScene?.id || 'all')
     }, (err) => notify(err.message))
   }, [filmId])
 
@@ -74,14 +79,29 @@ export default function BlenderMcpDashboard({ notify, go }) {
     return () => ((live = false), clearInterval(timer))
   }, [operationId, operation?.status])
 
-  const scenes = useMemo(() => {
-    const needle = sceneQuery.trim().toLowerCase()
-    const statusFor = (sceneId) => operations.some((op) => op.scenes?.some((scene) => scene.id === sceneId && ['ready', 'attached'].includes(scene.status))) ? 'built' : 'unbuilt'
-    return (production?.scenes || []).filter((sc) => (!actId || sc.actId === actId) && (!needle || `${sc.heading} ${sc.location} ${sc.animatorNotes}`.toLowerCase().includes(needle)) && (!sceneBuildStatus || statusFor(sc.id) === sceneBuildStatus))
-  }, [production, actId, sceneQuery, sceneBuildStatus, operations])
-  const pages = Math.max(1, Math.ceil(scenes.length / 50))
-  const visible = scenes.slice(page * 50, page * 50 + 50)
+  useEffect(() => {
+    setOpFilm(null)
+    if (!operation?.filmId) return
+    let live = true
+    P().get(operation.filmId).then((film) => live && setOpFilm(film), () => {})
+    return () => (live = false)
+  }, [operation?.filmId])
+
+  const statusFor = (sceneId) => (operations.some((op) => op.scenes?.some((scene) => scene.id === sceneId && ['ready', 'attached'].includes(scene.status))) ? 'built' : 'unbuilt')
+  const actScenes = useMemo(() => (production?.scenes || []).filter((sc) => !actId || sc.actId === actId), [production, actId])
+  const selected = useMemo(() => (scenePick === 'all' ? new Set(actScenes.map((sc) => sc.id)) : new Set(actScenes.some((sc) => sc.id === scenePick) ? [scenePick] : [])), [actScenes, scenePick])
+  const pickedScene = scenePick === 'all' ? null : actScenes.find((sc) => sc.id === scenePick) || null
   const running = operation && LIVE.includes(operation.status)
+  const anyRunning = operations.some((op) => LIVE.includes(op.status))
+  const opGroups = useMemo(() => {
+    const groups = new Map()
+    for (const op of operations) {
+      if (!groups.has(op.filmName)) groups.set(op.filmName, [])
+      groups.get(op.filmName).push(op)
+    }
+    return [...groups.entries()]
+  }, [operations])
+  const opLabel = (op) => `${new Date(op.createdAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · ${op.completed}/${op.total} · ${formatStatus(op.status)}`
   const failedScenes = operation?.scenes.filter((s) => ['error', 'paused', 'cancelled', 'pending'].includes(s.status)) || []
   const operationScenes = useMemo(() => {
     const needle = operationQuery.trim().toLowerCase()
@@ -92,16 +112,31 @@ export default function BlenderMcpDashboard({ notify, go }) {
   useEffect(() => setOperationPage(0), [operationId, operationQuery, operationStatus])
   useEffect(() => setOperationPage((page) => Math.min(page, operationPages - 1)), [operationPages])
 
-  function toggle(id) {
-    setSelected((current) => {
-      const next = new Set(current)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+  function pickAct(id) {
+    setActId(id)
+    const firstScene = (production?.scenes || []).find((sc) => !id || sc.actId === id)
+    setScenePick(firstScene?.id || 'all')
   }
   function selectOperation(id) {
+    setConfirmDelete(false)
     setOperationId(id)
+  }
+  async function deleteOperation() {
+    if (!confirmDelete) {
+      setConfirmDelete(true)
+      setTimeout(() => setConfirmDelete(false), 4000)
+      return
+    }
+    setConfirmDelete(false)
+    try {
+      const remaining = await B().delete(operationId)
+      setOperations(remaining)
+      setOperation(null)
+      setOperationId(remaining[0]?.id || null)
+      notify('Operation record deleted. Its .blend files and renders stay on disk.', 'info')
+    } catch (err) {
+      notify(err.message)
+    }
   }
   async function start(overnight = false) {
     if (!selected.size) return notify('Pick at least one scene.')
@@ -121,6 +156,29 @@ export default function BlenderMcpDashboard({ notify, go }) {
     setBusy('resume')
     try {
       setOperation(await B().resume(operationId))
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setBusy('')
+    }
+  }
+  async function retryScene(sceneId) {
+    setBusy('resume')
+    try {
+      setOperation(await B().resume(operationId, { sceneIds: [sceneId] }))
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setBusy('')
+    }
+  }
+  async function retrySceneAsTemplate(sceneId) {
+    setBusy('resume')
+    try {
+      const next = await B().start(operation.filmId, { sceneIds: [sceneId], takes: !!operation.takes, render: !!operation.render, includeStoryboard: operation.includeStoryboard !== false, mode: 'template-designed' })
+      setOperation(next)
+      setOperationId(next.id)
+      notify('Rebuilding that scene as a template (no Hermes) in a new operation.', 'info')
     } catch (err) {
       notify(err.message)
     } finally {
@@ -151,6 +209,38 @@ export default function BlenderMcpDashboard({ notify, go }) {
       setBusy('')
     }
   }
+  async function renderScene(sceneId) {
+    setRenderingScene(sceneId)
+    try {
+      const next = await B().renderScene(operationId, sceneId)
+      setOperation(next)
+      const scene = next.scenes.find((s) => s.id === sceneId)
+      notify(`Scene rendered${scene?.attached?.length ? `; ${scene.attached.length} clip${scene.attached.length === 1 ? '' : 's'} attached as guidance` : ''}.`, 'info')
+    } catch (err) {
+      notify(err.message)
+      setOperation(await B().get(operationId).catch(() => operation))
+    } finally {
+      setRenderingScene('')
+    }
+  }
+  async function attachRender(shotId) {
+    const file = await window.ivstudio.rebuild.pickVideo()
+    if (!file) return
+    try {
+      const film = await P().setGuidance(operation.filmId, shotId, file)
+      setOpFilm(film)
+      notify(`Attached ${file.split(/[\\/]/).pop()} as the shot's guidance video: Open in Create and Film it send it as <Video 1> and H3 follows its camera move and blocking.`, 'info')
+    } catch (err) {
+      notify(err.message)
+    }
+  }
+  async function clearGuidance(shotId) {
+    try {
+      setOpFilm(await P().setGuidance(operation.filmId, shotId, null))
+    } catch (err) {
+      notify(err.message)
+    }
+  }
   async function askHermes() {
     const text = idea.trim() || `Build scene files for ${production?.name || 'this film'}: ${selected.size} selected scenes. Do not render AI videos.`
     setBusy('hermes')
@@ -174,35 +264,42 @@ export default function BlenderMcpDashboard({ notify, go }) {
           <div className="blender-panel-head"><span className="mono small dim">NEW BUILD</span><span className="small dim">Serial scene queue</span></div>
           <div className="blender-mcp-form">
             <label>Film<select value={filmId} onChange={(e) => setFilmId(e.target.value)} disabled={!!busy}>{films.map((f) => <option key={f.id} value={f.id}>{f.name} · {f.scenes} scenes</option>)}</select></label>
-            <label>Act<select value={actId} onChange={(e) => { setActId(e.target.value); setPage(0) }}><option value="">All acts</option>{(production?.acts || []).map((act, i) => <option key={act.id} value={act.id}>{act.title || `Act ${i + 1}`}</option>)}</select></label>
-            <label>Search scenes<input type="search" value={sceneQuery} onChange={(e) => { setSceneQuery(e.target.value); setPage(0) }} placeholder="Heading, location or direction" /></label>
-            <label>Build status<select value={sceneBuildStatus} onChange={(e) => { setSceneBuildStatus(e.target.value); setPage(0) }}><option value="">Built and unbuilt</option><option value="unbuilt">Unbuilt only</option><option value="built">Built only</option></select></label>
+            <label>Act<select value={actId} onChange={(e) => pickAct(e.target.value)}>{(production?.acts || []).map((act, i) => <option key={act.id} value={act.id}>{act.title || `Act ${i + 1}`}</option>)}{!production?.acts?.length && <option value="">Act 1</option>}</select></label>
+            <label>Scene<select value={scenePick} onChange={(e) => setScenePick(e.target.value)}>
+              <option value="all">All scenes in this act ({actScenes.length})</option>
+              {actScenes.map((sc) => <option key={sc.id} value={sc.id}>{`S${String((production?.scenes || []).indexOf(sc) + 1).padStart(2, '0')} · ${sc.heading || sc.location || 'Untitled scene'}${statusFor(sc.id) === 'built' ? ' · built' : ''}`}</option>)}
+            </select></label>
             <label>Design mode<select value={mode} onChange={(e) => setMode(e.target.value)}><option value="template-designed">Template-designed · fast bulk</option><option value="agent-designed">Agent-designed · Hermes per scene</option></select></label>
+            {mode === 'agent-designed' && !hermes.installed && <p className="small pink">Agent-designed mode needs Hermes — install it in Settings → Agents, or switch to Template-designed. Building now would fail every scene.</p>}
             <div className="blender-mcp-checks">
               <label><input type="checkbox" checked={takes} onChange={(e) => setTakes(e.target.checked)} /> Include linked takes</label>
               <label><input type="checkbox" checked={includeStoryboard} onChange={(e) => setIncludeStoryboard(e.target.checked)} /> Include approved beats</label>
-              <label><input type="checkbox" checked={render} onChange={(e) => setRender(e.target.checked)} /> Render and attach shots</label>
+              <label title="Off (the default): only the 3D Blender scene is built — render it yourself in Blender and attach the video per shot in the operation below, or render a scene later with its Render in Blender button."><input type="checkbox" checked={render} onChange={(e) => setRender(e.target.checked)} /> Render and attach shots</label>
             </div>
-            <div className="blender-mcp-selection"><strong>{selected.size.toLocaleString()} scenes selected</strong><span className="small dim">{scenes.length.toLocaleString()} matching scenes</span><button className="link-btn small" onClick={() => setSelected(new Set(scenes.map((sc) => sc.id)))}>Select filtered</button><button className="link-btn small" onClick={() => setSelected(new Set())}>Clear</button></div>
-            <div className="blender-mcp-scene-list">
-              {visible.map((sc, i) => (
-                <article key={sc.id} className={`blender-mcp-scene-choice ${selected.has(sc.id) ? 'selected' : ''}`}>
-                  <label><input type="checkbox" checked={selected.has(sc.id)} onChange={() => toggle(sc.id)} /><span className="mono">S{String(scenes.indexOf(sc) + 1).padStart(2, '0')}</span><span>{sc.heading || `Scene ${i + 1}`}</span><span className="dim small">{sc.shots.length} shots · {sc.shots.reduce((total, sh) => total + (Number(sh.seconds) || 0), 0)}s</span></label>
-                  <details><summary className="small dim">Scene and shot details</summary><div className="blender-mcp-scene-facts small"><p><strong>Location:</strong> {sc.location || 'Not specified'} · <strong>Time:</strong> {sc.time || 'Not specified'} · <strong>Act:</strong> {(production?.acts || []).find((act) => act.id === sc.actId)?.title || 'Unassigned'}</p>{sc.animatorNotes && <p><strong>Direction:</strong> {sc.animatorNotes}</p>}{sc.shots.map((sh, j) => <div key={sh.id} className="blender-mcp-shot-fact"><strong>{scenes.indexOf(sc) + 1}.{j + 1} · {sh.action || 'Untitled shot'}</strong><span>{sh.seconds}s · {sh.camera || 'No camera note'}</span>{sh.staging && <span>Blocking: {sh.staging}</span>}{sh.line && <span>{sh.speaker || 'Speaker'}: “{sh.line}”</span>}{sh.ends && <span>Ends: {sh.ends}</span>}</div>)}</div></details>
-                </article>
-              ))}
-            </div>
-            <div className="blender-pagination"><button className="btn btn-small" disabled={!page} onClick={() => setPage((p) => p - 1)}>Previous</button><span className="mono small dim">Page {page + 1} / {pages}</span><button className="btn btn-small" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next</button></div>
-            <div className="media-actions"><button className="btn btn-primary" disabled={!!busy || !selected.size} onClick={() => start(false)}>{busy === 'build' ? 'Starting…' : 'Build selected scenes'}</button><button className="btn" disabled={!!busy || !selected.size} onClick={() => start(true)}>{busy === 'overnight' ? 'Queueing…' : 'Queue overnight'}</button></div>
+            {pickedScene && (
+              <details className="blender-mcp-scene-choice selected"><summary className="small dim">{pickedScene.heading || pickedScene.location || 'Scene'} · {pickedScene.shots.length} shots · {pickedScene.shots.reduce((total, sh) => total + (Number(sh.seconds) || 0), 0)}s — scene and shot details</summary><div className="blender-mcp-scene-facts small"><p><strong>Location:</strong> {pickedScene.location || 'Not specified'} · <strong>Time:</strong> {pickedScene.time || 'Not specified'} · <strong>Act:</strong> {(production?.acts || []).find((act) => act.id === pickedScene.actId)?.title || 'Unassigned'}</p>{pickedScene.animatorNotes && <p><strong>Direction:</strong> {pickedScene.animatorNotes}</p>}{pickedScene.shots.map((sh, j) => <div key={sh.id} className="blender-mcp-shot-fact"><strong>{j + 1} · {sh.action || 'Untitled shot'}</strong><span>{sh.seconds}s · {sh.camera || 'No camera note'}</span>{sh.staging && <span>Blocking: {sh.staging}</span>}{sh.line && <span>{sh.speaker || 'Speaker'}: “{sh.line}”</span>}{sh.ends && <span>Ends: {sh.ends}</span>}</div>)}</div></details>
+            )}
+            <div className="blender-mcp-selection"><strong>{selected.size.toLocaleString()} scene{selected.size === 1 ? '' : 's'} selected</strong><span className="small dim">{scenePick === 'all' ? 'the whole act' : 'from the Scene dropdown'}</span></div>
+            <div className="media-actions"><button className="btn btn-primary" disabled={!!busy || !selected.size || anyRunning || (mode === 'agent-designed' && !hermes.installed)} onClick={() => start(false)}>{busy === 'build' ? 'Starting…' : selected.size === 1 ? 'Build this scene' : 'Build selected scenes'}</button><button className="btn" disabled={!!busy || !selected.size || anyRunning || (mode === 'agent-designed' && !hermes.installed)} onClick={() => start(true)}>{busy === 'overnight' ? 'Queueing…' : 'Queue overnight'}</button></div>
+            {anyRunning && <p className="small dim">A build queue is running — follow it under Operations. Building again unlocks when it finishes or is cancelled.</p>}
             <p className="small dim">Overnight renders and attaches previz, keeps the PC awake, resumes failed scenes independently, and leaves a contact-sheet report.</p>
           </div>
         </section>
 
         <section className="blender-mcp-card blender-mcp-operation">
-          <div className="blender-panel-head"><span className="mono small dim">OPERATIONS</span><select value={operationId || ''} onChange={(e) => selectOperation(e.target.value)}><option value="">Choose an operation</option>{operations.map((op) => <option key={op.id} value={op.id}>{op.filmName} · {op.completed}/{op.total} · {formatStatus(op.status)}</option>)}</select></div>
+          <div className="blender-panel-head"><span className="mono small dim">OPERATIONS</span><select value={operationId || ''} onChange={(e) => selectOperation(e.target.value)}><option value="">Choose an operation</option>{opGroups.map(([filmName, ops]) => <optgroup key={filmName} label={filmName}>{ops.map((op) => <option key={op.id} value={op.id}>{opLabel(op)}</option>)}</optgroup>)}</select>{operation && !running && <button className={`btn btn-small ${confirmDelete ? 'btn-danger' : ''}`} disabled={!!busy} title="Delete this operation's record and report. The exported .blend files and renders stay on disk; attached guidance videos keep working." onClick={deleteOperation}>{confirmDelete ? 'Really delete?' : 'Delete record'}</button>}</div>
           {operation ? (
             <div className="blender-mcp-operation-body">
               <div className="blender-mcp-operation-title"><div><span className={`blender-mcp-status ${operation.status}`}>{formatStatus(operation.status)}</span><h3>{operation.filmName}</h3><p className="small dim">{operation.id} · {operation.mode || 'template-designed'} · {operation.completed}/{operation.total} ready · {operation.failed} failed</p></div><div className="media-actions">{running && <button className="btn btn-small" onClick={() => B().cancel(operationId)}>Cancel queue</button>}{!running && failedScenes.length > 0 && <button className="btn btn-small btn-primary" disabled={!!busy} onClick={resume}>{busy === 'resume' ? 'Resuming…' : 'Resume failed / pending'}</button>}{!running && <button className="btn btn-small" disabled={!!busy} onClick={validateScenes}>{busy === 'validate' ? 'Validating…' : 'Validate scenes'}</button>}{!running && <button className="btn btn-small" disabled={!!busy} onClick={importRenders}>Import existing renders</button>}</div></div>
+              {!running && failedScenes.length > 0 && (
+                <div className="blender-mcp-failed-banner">
+                  <div><strong>{failedScenes.length} of {operation.total} scene{failedScenes.length === 1 ? '' : 's'} failed</strong><span className="small dim">The {operation.completed} that succeeded stay untouched. A retry hands the scene's previous error back to the designer as feedback.</span></div>
+                  <div className="media-actions">
+                    <button className="btn btn-small btn-primary" disabled={!!busy} onClick={resume}>{busy === 'resume' ? 'Retrying…' : `Retry ${failedScenes.length === 1 ? 'it' : 'all failed'}`}</button>
+                    {operation.mode === 'agent-designed' && <button className="btn btn-small" disabled={!!busy || failedScenes.length !== 1} title={failedScenes.length === 1 ? 'Rebuild the failed scene with the fast template designer instead of Hermes' : 'Use the per-scene Retry as template buttons below'} onClick={() => retrySceneAsTemplate(failedScenes[0].id)}>Retry as template</button>}
+                  </div>
+                </div>
+              )}
               {operation.report && <section className="blender-mcp-report"><div className="blender-panel-head"><span className="mono small">MORNING CONTACT SHEET</span><button className="btn btn-small" onClick={() => B().openReport(operation.id)}>Open full report</button></div><div className="blender-mcp-report-grid">{operation.scenes.filter((scene) => scene.proof).slice(0, 12).map((scene) => <figure key={scene.id}><img src={fileUrl(scene.proof)} alt={`Scene ${scene.number} previz`} loading="lazy" /><figcaption>S{String(scene.number).padStart(2, '0')} · {scene.status}</figcaption></figure>)}</div><p className="small dim">{operation.report.successful} ready · {operation.report.failed} failed · successful scenes are preserved on retry.</p></section>}
               <div className="blender-mcp-operation-filters"><input type="search" value={operationQuery} onChange={(e) => setOperationQuery(e.target.value)} placeholder="Filter by scene, heading or ID" aria-label="Filter built scenes" /><select value={operationStatus} onChange={(e) => setOperationStatus(e.target.value)} aria-label="Filter built scenes by status"><option value="">All statuses</option>{Object.entries(STATUS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select><span className="small dim">{operationScenes.length.toLocaleString()} of {(operation.scenes.length || 0).toLocaleString()} scenes</span></div>
               <div className="blender-mcp-scene-operations">
@@ -211,12 +308,46 @@ export default function BlenderMcpDashboard({ notify, go }) {
                     <div><span className="mono">S{String(scene.number).padStart(2, '0')}</span><strong>{scene.heading}</strong><span className={`blender-mcp-status ${scene.status}`}>{STATUS[scene.status] || scene.status}</span></div>
                     {scene.progress && <p className="small dim">{scene.progress.kind || 'working'} {scene.progress.i && scene.progress.total ? `${scene.progress.i}/${scene.progress.total}` : ''} {scene.progress.label || ''}</p>}
                     {scene.error && <pre className="blender-mcp-error">{scene.error}</pre>}
+                    {MODEL_SLIP.test(scene.error || '') && <p className="small dim">The model behind Hermes sent an incomplete tool call — a model slip, not a broken scene. Retry hands the error back as feedback; if it keeps happening, retry as template or pick another Hermes model in Settings.</p>}
+                    {scene.previousError && scene.previousError !== scene.error && <details className="small dim blender-mcp-previous-error"><summary>Previous error (sent to the designer as feedback on retry)</summary><pre className="blender-mcp-error">{scene.previousError}</pre></details>}
+                    {!running && ['error', 'paused', 'cancelled'].includes(scene.status) && (
+                      <div className="media-actions blender-mcp-scene-retry">
+                        <button className="btn btn-small btn-primary" disabled={!!busy} onClick={() => retryScene(scene.id)}>{busy === 'resume' ? 'Retrying…' : 'Retry this scene'}</button>
+                        {operation.mode === 'agent-designed' && <button className="btn btn-small" disabled={!!busy} title="Rebuild just this scene with the fast template designer instead of Hermes" onClick={() => retrySceneAsTemplate(scene.id)}>Retry as template</button>}
+                      </div>
+                    )}
                     {scene.warnings?.length > 0 && <p className="small pink">{scene.warnings.join(', ')}</p>}
                     <div className="blender-mcp-scene-files">
                       {scene.blendFiles?.map((file) => <button key={file} className="link-btn small" onClick={() => window.ivstudio.files.reveal({ path: file })}>{file.split(/[\\/]/).pop()}</button>)}
+                      {scene.blendFiles?.length > 0 && <button className="link-btn small" title="Open the scene's .blend in Blender to work on or render it by hand" onClick={() => window.ivstudio.files.open(scene.blendFiles[0])}>Open in Blender</button>}
                       {scene.dir && <button className="link-btn small" onClick={() => window.ivstudio.files.reveal({ path: scene.dir })}>Open scene folder</button>}
                       {scene.renders?.map((render) => <button key={render.file} className="link-btn small" onClick={() => window.ivstudio.files.reveal({ path: render.file })}>Show render</button>)}
+                      {scene.dir && !scene.renders?.length && !running && !['rendering', 'importing'].includes(scene.status) && (
+                        <button className="link-btn small" disabled={!!renderingScene} onClick={() => renderScene(scene.id)} title="Render this built scene's shots in Blender and attach matching clips as guidance videos. Leave it unrendered if you render by hand — then attach your video per shot below.">{renderingScene === scene.id ? 'Rendering…' : 'Render in Blender'}</button>
+                      )}
                     </div>
+                    {(() => {
+                      const opScene = opFilm?.scenes?.find((s) => s.id === scene.id)
+                      if (!opScene?.shots?.length) return null
+                      const guided = opScene.shots.filter((sh) => sh.guidance).length
+                      return (
+                        <details className="blender-mcp-attach">
+                          <summary className="small dim">Manual render → shot guidance{guided ? ` · ${guided} of ${opScene.shots.length} attached` : ' · none attached'}</summary>
+                          <div className="blender-mcp-attach-shots">
+                            {opScene.shots.map((sh, j) => (
+                              <div key={sh.id} className="blender-mcp-attach-shot small">
+                                <span>{j + 1} · {sh.action || 'Untitled shot'}</span>
+                                {sh.guidance ? (
+                                  <span className="dim">{sh.guidance.split(/[\\/]/).pop()} <button className="link-btn small" onClick={() => clearGuidance(sh.id)}>Clear</button></span>
+                                ) : (
+                                  <button className="link-btn small" onClick={() => attachRender(sh.id)} title="Pick a video you rendered yourself (from any folder): it becomes this shot's guidance video — Open in Create and Film it send it as <Video 1> and H3 follows its camera move and blocking">Choose video…</button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )
+                    })()}
                     {scene.proof && <details className="blender-mcp-proof"><summary className="small">Preview and validation</summary><div className="blender-mcp-review-frames">{(scene.proofs?.length ? scene.proofs : [scene.proof]).map((proof) => <img key={proof} src={fileUrl(proof)} alt={`Preview of ${scene.heading}`} loading="lazy" />)}</div>{scene.validation && <div className="small blender-mcp-validation"><p><strong>{scene.validation.working.objects.length} objects · {scene.validation.working.cameras.length} cameras · {scene.validation.working.people.length} character placeholders · {scene.validation.working.strips.length} working VSE strips</strong></p><p>Frames {scene.validation.working.frameStart}–{scene.validation.working.frameEnd} at {scene.validation.working.fps} fps · {scene.validation.working.shotCount} shots</p>{scene.validation.references.map((reference) => <p key={reference.name}>{reference.name}: frames {reference.frameStart}–{reference.frameEnd} · {reference.strips.length} reference strips</p>)}{scene.validation.working.sceneBrief && <details><summary>SCENE_BRIEF · story, set, camera, audio and continuity</summary><pre>{scene.validation.working.sceneBrief}</pre></details>}{scene.validation.working.sceneGuide && <details><summary>Technical scene guide</summary><pre>{scene.validation.working.sceneGuide}</pre></details>}</div>}</details>}
                   </article>
                 ))}
@@ -231,7 +362,7 @@ export default function BlenderMcpDashboard({ notify, go }) {
           <div className="blender-mcp-hermes-body">
             <textarea rows={4} value={idea} onChange={(e) => setIdea(e.target.value)} placeholder="e.g. Build the bus stop scenes without rendering, then tell me which scene failed and resume only that one." />
             <div className="media-actions"><button className="btn btn-primary" disabled={!hermes.installed || busy === 'hermes' || hermes.run?.status === 'running'} onClick={askHermes}>{hermes.run?.status === 'running' ? 'Hermes is working…' : 'Ask Hermes to build'}</button>{hermes.run?.status === 'running' && <button className="btn btn-small" onClick={() => B().stopHermes()}>Stop Hermes</button>}</div>
-            {hermes.run && <div className="blender-mcp-hermes-run"><strong>{hermes.run.name} · {hermes.run.status}</strong>{hermes.run.say && <p className="small">{hermes.run.say}</p>}<ol>{(hermes.run.steps || []).slice(-8).map((step, i) => <li key={`${step.id || step.tool}-${i}`} className={step.error ? 'pink' : ''}>{step.label || step.tool}{step.error ? ` · ${step.error}` : ''}</li>)}</ol></div>}
+            {hermes.run && <div className="blender-mcp-hermes-run"><strong>{hermes.run.name} · {hermes.run.status}</strong>{hermes.run.say && <p className="small">{hermes.run.say}</p>}<ol>{(hermes.run.steps || []).slice(-8).map((step, i) => <li key={`${step.id || step.tool}-${i}`} className={step.error ? 'pink' : ''}>{step.label || step.tool}{step.error ? ` · ${step.error}` : ''}</li>)}</ol>{(hermes.run.steps || []).some((step) => MODEL_SLIP.test(step.error || '')) && <p className="small dim">The model sent an incomplete tool call — a model slip, not a broken setup. Asking again usually gets past it; Template-designed mode avoids the model entirely.</p>}</div>}
           </div>
         </section>
 

@@ -103,5 +103,22 @@ assert.notEqual(manual.exportsDir, remote.exportsDir)
 assert.equal(remote.exportsDir, path.join(dir, 'blender', 'mcp-exports'))
 console.log('ok  manual and MCP exports use separate folder trees')
 
+// agent-designed mode fails fast at queue time when Hermes isn't there, instead of erroring every scene
+const guarded = new BlenderMcp({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ivs-mcp-guard-')), blender, films: () => films, designer: () => {}, designerReady: () => false })
+assert.throws(() => guarded.start('film1', { mode: 'agent-designed' }), /needs Hermes/)
+guarded.start('film1', { mode: 'template-designed' })
+await wait(guarded, guarded.list()[0].id, ['completed', 'completed_with_errors'])
+console.log('ok  agent-designed mode without Hermes fails at queue time, not per scene')
+
+// deleting an operation removes its record and report; the exports on disk stay
+const keptDir = restarted.get(cancelling.id).scenes.find((s) => s.dir)?.dir
+if (keptDir) fs.mkdirSync(keptDir, { recursive: true })
+const remaining = restarted.remove(cancelling.id)
+assert.equal(remaining.some((op) => op.id === cancelling.id), false)
+assert.equal(fs.existsSync(path.join(dir, 'blender', 'mcp-operations', `${cancelling.id}.json`)), false)
+assert.equal(!keptDir || fs.existsSync(keptDir), true)
+assert.throws(() => restarted.get(cancelling.id), /No Blender MCP operation/i)
+console.log('ok  deleting an operation removes its record and keeps exports on disk')
+
 fs.rmSync(dir, { recursive: true, force: true })
-console.log('\n7 checks passed')
+console.log('\n9 checks passed')

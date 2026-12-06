@@ -451,6 +451,8 @@ contextBridge.exposeInMainWorld('ivstudio', {
   rank: { job: call('rank:job'), learn: call('rank:learn'), clean: call('rank:clean') },
   review: { take: call('review:take') },
   previs: { make: call('previs:make') },
+  // Scene Builder: the in-app 3D previz of a film scene (src/service/scenebuilder.js)
+  sceneBuilder: { get: call('scenebuilder:get'), save: call('scenebuilder:save'), reset: call('scenebuilder:reset'), render: call('scenebuilder:render'), attach: call('scenebuilder:attach'), readModel: call('scenebuilder:readModel'), hermes: call('scenebuilder:hermes'), onChanged: on('scenebuilder:changed') },
   // The Blender page (src/service/blender.js): export ready-to-open .blend scenes or a bundle, build/render
   // the previz in Blender (headless or its GUI), and import the renders back as runs
   blender: { status: call('blender:status'), chooseExe: call('blender:chooseExe'), export: call('blender:export'), exportBlend: call('blender:exportBlend'), build: call('blender:build'), openGui: call('blender:openGui'), runs: call('blender:runs'), sync: call('blender:sync'), import: call('blender:import'), deleteRun: call('blender:deleteRun'), attachGuidance: call('blender:attachGuidance'), onProgress: on('blender:progress'), onChanged: on('blender:changed') },
@@ -462,6 +464,8 @@ contextBridge.exposeInMainWorld('ivstudio', {
     cancel: call('blender-mcp:cancel'),
     resume: call('blender-mcp:resume'),
     import: call('blender-mcp:import'),
+    renderScene: call('blender-mcp:render-scene'),
+    delete: call('blender-mcp:delete'),
     folders: call('blender-mcp:folders'),
     report: call('blender-mcp:report'),
     openReport: call('blender-mcp:open-report'),
@@ -473,6 +477,8 @@ contextBridge.exposeInMainWorld('ivstudio', {
   },
   // Workflows → Previz (src/service/claypreviz.js): LTX clay takes, then one made real by H3
   claypreviz: { status: call('claypreviz:status'), runs: call('claypreviz:runs'), deleteRun: call('claypreviz:deleteRun'), take: call('claypreviz:take'), realism: call('claypreviz:realism'), write: call('claypreviz:write'), onProgress: on('claypreviz:progress') },
+  // 3D worlds (src/service/worlds.js): a picture to a GLB world on the person's own cloud (HY-World 2.0)
+  worlds: { status: call('worlds:status'), list: call('worlds:list'), delete: call('worlds:delete'), generate: call('worlds:generate'), onProgress: on('worlds:progress') },
   // The overnight render queue (src/service/renderqueue.js)
   renderQueue: { pending: call('renderqueue:pending'), start: call('renderqueue:start'), cancel: call('renderqueue:cancel'), state: call('renderqueue:state'), resume: call('renderqueue:resume'), retry: call('renderqueue:retry'), onState: on('renderqueue:state') },
   // Create's last setup and saved templates (src/service/createmem.js)

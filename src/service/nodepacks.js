@@ -11,9 +11,10 @@ import { isLocalUrl } from './comfylauncher.js'
 // ComfyUI already has these, built for its own CUDA; a pack's requirements must never replace them.
 const KEEP = /^(torch|torchvision|torchaudio|xformers|triton|triton-windows)\b/i
 
-// Which packs this ComfyUI needs: the ones with any node it doesn't have, leaving out packs for the other OS.
+// Which packs this ComfyUI needs: the ones with any node it doesn't have, leaving out packs for the other OS
+// and cloud-only ones (the pod installs those itself at boot; a PC never needs them).
 export function missingPacks(manifest, objectInfo, { linux = false } = {}) {
-  return manifest.node_packs.filter((p) => !(linux && p.windowsOnly) && !(!linux && p.linuxOnly) && p.classes.some((c) => !objectInfo[c]))
+  return manifest.node_packs.filter((p) => !p.cloudOnly && !(linux && p.windowsOnly) && !(!linux && p.linuxOnly) && p.classes.some((c) => !objectInfo[c]))
 }
 
 // A pack that also needs files its own script downloads (DLSS 5's VE_CLI.exe runtime): is that runtime there?

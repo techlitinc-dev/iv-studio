@@ -1,0 +1,63 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "__IMAGE__"
+    }
+  },
+  "2": {
+    "class_type": "VNCCS_LoadWorldMirrorV2Model",
+    "inputs": {
+      "device": "cuda",
+      "precision": "bf16"
+    }
+  },
+  "3": {
+    "class_type": "VNCCS_WorldMirrorV2_3D",
+    "inputs": {
+      "model": ["2", 0],
+      "images": ["1", 0],
+      "use_gsplat": true,
+      "target_size": 952,
+      "offload_scheme": "none",
+      "low_vram_mode": false,
+      "confidence_percentile": 10.0,
+      "apply_sky_mask": true,
+      "filter_edges": true,
+      "voxel_prune_splats": true
+    }
+  },
+  "4": {
+    "class_type": "VNCCS_SavePLY",
+    "inputs": {
+      "ply_data": ["3", 0],
+      "filename": "iv_world___NAME__"
+    }
+  },
+  "5": {
+    "class_type": "IVSplatFromFile",
+    "inputs": {
+      "file": ["4", 0]
+    }
+  },
+  "6": {
+    "class_type": "SplatToMesh",
+    "inputs": {
+      "splat": ["5", 0],
+      "resolution": 384,
+      "kernel": 5,
+      "smooth": 0,
+      "level": 0.4,
+      "min_component": 500,
+      "min_opacity": 0.02,
+      "color_sharpen": 2.0
+    }
+  },
+  "7": {
+    "class_type": "SaveGLB",
+    "inputs": {
+      "mesh": ["6", 0],
+      "filename_prefix": "iv_world_mesh___NAME__"
+    }
+  }
+}

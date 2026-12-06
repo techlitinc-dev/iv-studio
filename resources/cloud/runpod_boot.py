@@ -114,13 +114,17 @@ def install():
         sh(f"git clone --depth 1 --branch {comfy['tag']} {comfy['repo']} {COMFY}")
         status("installing", f"ComfyUI {comfy['tag']}: its requirements", percent=55)
         sh(f"grep -viE '^[[:space:]]*(torch|torchvision|torchaudio)([^A-Za-z0-9_.-]|$)' {COMFY}/requirements.txt > /tmp/comfy-req.txt && uv pip install --python {PY} -r /tmp/comfy-req.txt")
-        cmds = ivcloud.pack_commands(PACKS, str(COMFY / "custom_nodes"), f"uv pip install --python {PY}")
+        cmds = ivcloud.pack_commands(PACKS, str(COMFY / "custom_nodes"), f"uv pip install --python {PY}", python=str(PY))
         downloaded = [p for p in PACKS if not p.get("bundled")]
         for i, p in enumerate(downloaded):
-            # packs are the last stretch of the install: 60% → 100% across them
-            status("installing", f"node pack {i + 1} of {len(downloaded)}: {p['dir']}", percent=60 + round(((i + 1) / len(downloaded)) * 40) if downloaded else None)
-            sh(cmds[2 * i])
-            sh(cmds[2 * i + 1])
+            # packs are the last stretch of the install: 60% → 100% across them. The percent counts packs DONE
+            # (not the one starting), or the last pack would sit at a fake 100% through its long post step —
+            # HY-World 2.0's gsplat CUDA build, 20–45 minutes of compiling with nothing else to report.
+            note = " — building its CUDA extension, 20–45 minutes" if p.get("post") else ""
+            status("installing", f"node pack {i + 1} of {len(downloaded)}: {p['dir']}{note}", percent=60 + round((i / len(downloaded)) * 40) if downloaded else None)
+            sh(cmds[2 * i], timeout=5400)
+            sh(cmds[2 * i + 1], timeout=5400)
+        status("installing", "node packs done", percent=100)
         (W / "stamp").write_text(stamp())
     finally:
         lock.unlink(missing_ok=True)

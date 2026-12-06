@@ -83,6 +83,22 @@ check('state: repeated get_job folds into one step', st.steps.length === 2 && st
 // a run with the stand-in agent
 const stub = path.join(here, 'fixtures', 'agent-stub.cmd')
 const mcp = { command: 'node', args: ['x'], env: { ELECTRON_RUN_AS_NODE: '1' } }
+// hermes runs over ACP (no CLI args): startAgentRun must take the engine instead of throwing "Unknown agent"
+let hermesThrew = null
+try {
+  const hrun = startAgentRun({ engine: 'hermes', exe: path.join(os.tmpdir(), 'no-such-hermes-exe'), idea: 'x', mcp, onChange: () => {} })
+  hrun.stop()
+} catch (e) {
+  hermesThrew = e.message
+}
+check('hermes: startAgentRun takes the hermes engine (ACP, no CLI args)', !/Unknown agent/.test(hermesThrew || ''), hermesThrew)
+let unknownThrew = null
+try {
+  startAgentRun({ engine: 'not-an-agent', exe: 'x', idea: 'x', mcp })
+} catch (e) {
+  unknownThrew = e.message
+}
+check('unknown engines still refused', /Unknown agent/.test(unknownThrew || ''), unknownThrew)
 const runTo = (mode, { stopAfterMs = null } = {}) =>
   new Promise((resolve) => {
     process.env.AGENT_STUB_MODE = mode

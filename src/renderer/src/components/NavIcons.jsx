@@ -33,6 +33,22 @@ const P = {
       <path d="M4 8l8 4.5L20 8M12 12.5v8M8 5.8l8 4.5M18 17l3 3M6 17l-3 3" />
     </>
   ),
+  environments: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="1.5" />
+      <circle cx="9" cy="9.5" r="1.8" />
+      <path d="M3.5 16.5l4.5-4 4 3.5 3.5-3 5 4.5" />
+    </>
+  ),
+  scenebuilder: (
+    <>
+      <path d="M3.5 5h17v11h-17z" />
+      <path d="M3.5 8.5l3-3M8 8.5l3-3M12.5 8.5l3-3M17 8.5l3-3" />
+      <circle cx="9" cy="12.5" r="1.6" />
+      <path d="M13 16l4.5-4.5M14.5 11.5h3v3" />
+      <path d="M7 19.5h10" />
+    </>
+  ),
   library: (
     <>
       <rect x="3.5" y="5" width="17" height="14" rx="1.5" />

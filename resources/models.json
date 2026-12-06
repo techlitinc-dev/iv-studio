@@ -1700,11 +1700,12 @@
       "classes": [
         "IVLatentCache",
         "IVShotList",
-        "IVFreeMemory"
+        "IVFreeMemory",
+        "IVSplatFromFile"
       ],
       "dir": "ComfyUI-IV-Studio",
       "bundled": "comfy-nodes/ComfyUI-IV-Studio",
-      "version": 3,
+      "version": 4,
       "url": "https://github.com/hollisorg/iv-studio/tree/main/resources/comfy-nodes/ComfyUI-IV-Studio",
       "for": "Shots"
     },
@@ -1909,6 +1910,21 @@
       "git": "https://github.com/facok/comfyui-SelfLift",
       "commit": "835c3cf7919410f71f414688f049c6ca497789d0",
       "for": "Shots"
+    },
+    {
+      "label": "HY-World 2.0 (WorldMirror 3D)",
+      "classes": [
+        "VNCCS_LoadWorldMirrorV2Model",
+        "VNCCS_WorldMirrorV2_3D",
+        "VNCCS_SavePLY"
+      ],
+      "url": "https://github.com/AHEKOT/ComfyUI_HYWorld2",
+      "dir": "ComfyUI_HYWorld2",
+      "git": "https://github.com/AHEKOT/ComfyUI_HYWorld2",
+      "commit": "a80b011c5a1af0e0f358659c7446822d43cb7d05",
+      "cloudOnly": true,
+      "post": "{python} install.py",
+      "for": "3D worlds"
     }
   ]
 }

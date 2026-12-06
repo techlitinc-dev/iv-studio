@@ -10,7 +10,7 @@ const hashFile = (file) => createHash('sha256').update(fs.readFileSync(file)).di
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 
 export class BlenderMcp {
-  constructor({ dataDir, blender, films, onChange = () => {}, designer = null, onPower = () => {} }) {
+  constructor({ dataDir, blender, films, onChange = () => {}, designer = null, designerReady = null, onPower = () => {} }) {
     this.dir = path.join(dataDir, 'blender', 'mcp-operations')
     this.reportsDir = path.join(dataDir, 'blender', 'mcp-reports')
     this.notesDir = path.join(dataDir, 'blender', 'production-notes')
@@ -18,6 +18,7 @@ export class BlenderMcp {
     this.films = films
     this.onChange = onChange
     this.designer = designer
+    this.designerReady = designerReady
     this.onPower = onPower
     this.active = new Map()
     this.operations = new Map()
@@ -121,8 +122,20 @@ export class BlenderMcp {
       .map(copy)
   }
 
+  // Deletes the operation's record and report. The exported .blends and renders stay on disk: attached
+  // guidance videos keep working, and the scene folders can still be opened or rendered by hand.
+  remove(id) {
+    if (this.active.has(id)) throw new Error('Cancel the build before deleting its record.')
+    this.get(id)
+    this.operations.delete(id)
+    fs.rmSync(this.file(id), { force: true })
+    fs.rmSync(path.join(this.reportsDir, id), { recursive: true, force: true })
+    return this.list()
+  }
+
   start(filmId, { sceneIds = null, shotIds = null, takes = false, render = false, includeStoryboard = true, mode = 'template-designed', overnight = false, designs = null } = {}) {
     if (this.active.size) throw new Error('A Blender MCP build is already running. Wait for it or cancel it first.')
+    if (mode === 'agent-designed' && !(this.designerReady ? this.designerReady() : this.designer)) throw new Error('Agent-designed mode needs Hermes. Install it in Settings → Agents, or use template-designed mode.')
     this.reloadOperations()
     const film = this.films().get(filmId)
     const pickedShots = shotIds?.length ? new Set(shotIds) : null
@@ -356,6 +369,7 @@ export class BlenderMcp {
   resume(id, { sceneIds = null } = {}) {
     if (this.active.size) throw new Error('A Blender MCP build is already running. Wait for it or cancel it first.')
     const operation = this.get(id)
+    if (operation.mode === 'agent-designed' && !(this.designerReady ? this.designerReady() : this.designer)) throw new Error('Agent-designed mode needs Hermes. Install it in Settings → Agents, or retry the scenes as templates instead.')
     const todo = operation.scenes.filter((s) => ['pending', 'error', 'paused', 'cancelled'].includes(s.status) && (!sceneIds?.length || sceneIds.includes(s.id)))
     if (!todo.length) throw new Error('No failed or paused scenes need rebuilding.')
     operation.status = 'running'
@@ -414,6 +428,41 @@ export class BlenderMcp {
     return { attached, missed }
   }
 
+  // Render one already-built scene on its own (the build queue leaves rendering off by default: most scenes
+  // are rendered by hand in Blender, or not at all). Matches the queue's render step: build the .blend's
+  // shots, then attach any renders that match a shot as its guidance video.
+  async renderScene(id, sceneId) {
+    const operation = this.get(id)
+    if (this.active.has(id)) throw new Error('This operation is still running its queue.')
+    const scene = operation.scenes.find((s) => s.id === sceneId)
+    if (!scene) throw new Error('No such scene in this operation.')
+    if (!scene.dir || !scene.blendFiles?.length) throw new Error('Build the scene first: there is no .blend to render.')
+    scene.status = 'rendering'
+    scene.error = null
+    this.write(operation)
+    try {
+      const built = await this.blender.build(scene.dir, { onProgress: (p) => { scene.progress = p; this.write(operation) } })
+      scene.renders = (built.added || []).filter((r) => r.bundle === scene.dir)
+      scene.progress = null
+      scene.status = 'importing'
+      this.write(operation)
+      const attached = this.blender.attachGuidance(operation.filmId, scene.dir)
+      scene.attached = attached.attached || []
+      scene.warnings = [...(scene.warnings || []), ...(attached.missed || [])]
+      scene.status = 'attached'
+      this.write(operation)
+    } catch (error) {
+      scene.status = 'error'
+      scene.error = error.message
+      scene.progress = null
+      this.write(operation)
+      throw error
+    }
+    operation.report = this.writeReport(operation)
+    this.write(operation)
+    return this.get(id)
+  }
+
   saveDesign(designId, { render = false, takes = false, includeStoryboard = true } = {}) {
     const design = this.designs.get(designId)
     return this.start(design.filmId, { sceneIds: [design.sceneId], designs: { [design.sceneId]: design }, render, takes, includeStoryboard, mode: 'design-ready' })
@@ -441,6 +490,11 @@ export class BlenderMcp {
     }
     if (designId) return this.latestFileForDesign(designId)
     throw new Error('Supply designId, operationId or file.')
+  }
+
+  // A generated world (worlds.js) into Blender, grounded so characters and cameras stage reliably.
+  importWorld({ file, saveAs = null } = {}) {
+    return this.blender.importWorld(file, { saveAs })
   }
 
   async readTextBlock({ name, ...source }) {

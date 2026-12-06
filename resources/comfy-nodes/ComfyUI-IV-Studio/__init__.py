@@ -218,5 +218,38 @@ class IVFreeMemory:
         return (value,)
 
 
-NODE_CLASS_MAPPINGS = {"IVLatentCache": IVLatentCache, "IVShotList": IVShotList, "IVFreeMemory": IVFreeMemory}
-NODE_DISPLAY_NAME_MAPPINGS = {"IVLatentCache": "IV Latent Cache", "IVShotList": "IV Shot List", "IVFreeMemory": "IV Free Memory"}
+class IVSplatFromFile:
+    """Loads a gaussian splat saved earlier in the same graph (VNCCS_SavePLY's gaussian PLY, or any
+    .ply/.splat/.ksplat/.spz) as ComfyUI's own SPLAT type, so the built-in splat nodes (SplatToMesh,
+    RenderSplat...) can use it. The HY-World 2.0 pack's splats are its own VNCCS_SPLAT type, which the core
+    nodes don't accept; its SavePLY file is the bridge. Parsing is ComfyUI's own (comfy_extras), imported
+    lazily so this pack still loads on a ComfyUI without the splat nodes (they're only used in the cloud).
+    `file` takes an absolute path (what VNCCS_SavePLY returns) or an annotated one ("name [output]")."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"file": ("STRING", {"default": ""})}}
+
+    RETURN_TYPES = ("SPLAT",)
+    RETURN_NAMES = ("splat",)
+    FUNCTION = "load"
+    CATEGORY = "IV Studio"
+
+    def load(self, file):
+        import numpy as np
+        from comfy_api.latest import Types
+        from comfy_extras import nodes_gaussian_splat as gs
+
+        path = file if os.path.exists(file) else folder_paths.get_annotated_filepath(file)
+        if not os.path.exists(path):
+            raise ValueError(f"IV Splat From File: no splat file at {file}")
+        with open(path, "rb") as fh:
+            data = fh.read()
+        fmt = gs._detect_splat_format(data)
+        xyz, scale, rot, opacity, sh = gs._GAUSSIAN_PARSERS[fmt](data)
+        t = lambda a: torch.from_numpy(np.ascontiguousarray(a)).float()
+        return (Types.SPLAT(t(xyz)[None], t(scale)[None], t(rot)[None], t(opacity).reshape(1, -1, 1), t(sh)[None]),)
+
+
+NODE_CLASS_MAPPINGS = {"IVLatentCache": IVLatentCache, "IVShotList": IVShotList, "IVFreeMemory": IVFreeMemory, "IVSplatFromFile": IVSplatFromFile}
+NODE_DISPLAY_NAME_MAPPINGS = {"IVLatentCache": "IV Latent Cache", "IVShotList": "IV Shot List", "IVFreeMemory": "IV Free Memory", "IVSplatFromFile": "IV Splat From File"}

@@ -33,9 +33,11 @@ def cloud_packs(manifest):
     return [p for p in manifest.get("node_packs", []) if not p.get("windowsOnly") and p.get("cloud") is not False]
 
 
-def pack_commands(packs, custom_nodes, pip):
+def pack_commands(packs, custom_nodes, pip, python=None):
     """Shell commands that install each downloaded pack into custom_nodes (bundled packs are copied by the caller).
-    pip: the command that installs a requirements file, e.g. "uv pip install --system"."""
+    pip: the command that installs a requirements file, e.g. "uv pip install --system". python: the environment's
+    interpreter, for a pack's "post" step (e.g. HY-World 2.0's install.py, which builds its gsplat fork); without
+    it the step is skipped. Always two commands per pack: the caller indexes them in pairs."""
     cmds = []
     for p in packs:
         if p.get("bundled"):
@@ -47,9 +49,10 @@ def pack_commands(packs, custom_nodes, pip):
             # registry archives are usually zips whatever their extension says; try zip, then tar
             cmds.append(f"rm -rf '{dest}' && mkdir -p '{dest}' && curl -fsSL {p['registry']} -o /tmp/pack && (unzip -q -o /tmp/pack -d '{dest}' || tar -xzf /tmp/pack -C '{dest}') && rm /tmp/pack")
         # the requirements without the torch family (see requirements_without_torch)
-        cmds.append(
-            f"if [ -f '{dest}/requirements.txt' ]; then grep -viE '^[[:space:]]*(torch|torchvision|torchaudio|xformers|triton)([^A-Za-z0-9_.-]|$)' '{dest}/requirements.txt' > /tmp/req.txt || true; {pip} -r /tmp/req.txt; fi"
-        )
+        req = f"if [ -f '{dest}/requirements.txt' ]; then grep -viE '^[[:space:]]*(torch|torchvision|torchaudio|xformers|triton)([^A-Za-z0-9_.-]|$)' '{dest}/requirements.txt' > /tmp/req.txt || true; {pip} -r /tmp/req.txt; fi"
+        if p.get("post") and python:
+            req += f" && cd '{dest}' && {p['post'].replace('{python}', python)}"
+        cmds.append(req)
     return cmds
 
 

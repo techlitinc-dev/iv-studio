@@ -376,6 +376,23 @@ export class Blender {
     return { ...result, proof: fs.existsSync(proof) ? proof : null, proofs }
   }
 
+  // A generated world (worlds.js: a GLB, or WorldMirror's gaussian-splat PLY) into an empty Blender scene,
+  // grounded (import_world.py): lowest Z on 0, XY centred at the origin. saveAs also writes the grounded scene
+  // as a .blend. Returns the script's report.
+  async importWorld(file, { saveAs = null } = {}) {
+    const exe = await this.exe()
+    if (!exe) throw new Error('Blender is required to import a world.')
+    if (!fs.existsSync(file)) throw new Error(`That world file isn’t on this PC: ${file}`)
+    const script = path.join(path.dirname(this.script), 'import_world.py')
+    if (!fs.existsSync(script)) throw new Error('The Blender world-import script is missing from this install.')
+    const args = ['-b', '--factory-startup', '--python', script, '--', file]
+    if (saveAs) args.push('--save', saveAs)
+    const { stdout, stderr } = await this.exec(exe, args, { timeout: 600000, windowsHide: true, maxBuffer: 32 * 1024 * 1024 })
+    const match = /^IVS_WORLD\s+(\{.*\})\s*$/m.exec(String(stdout || ''))
+    if (!match) throw new Error(`Blender did not return a world report.${stderr ? `\n${String(stderr).slice(-1000)}` : ''}`)
+    return JSON.parse(match[1])
+  }
+
   cancelBuild() {
     if (!this.building) return false
     this.building.child?.kill()
