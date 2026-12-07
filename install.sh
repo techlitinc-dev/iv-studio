@@ -4,11 +4,13 @@
 # Usage:
 #   ./install.sh             install from ./dist (a .deb when one is there, else the AppImage)
 #   ./install.sh --appimage  install the AppImage even when a .deb exists
-#   ./install.sh --uninstall remove what this script installed (AppImage route only)
+#   ./install.sh --uninstall remove what this script installed
 #
 # The app is the whole system: ComfyUI, the node packs and the AI models install themselves on
-# first launch (Settings → Setup), and updates arrive through the app. This script only places
-# the app and the OS libraries Electron needs.
+# first launch (Settings → Setup), and updates arrive through the app. This script places the app
+# plus the few OS pieces the app itself can't fetch: Electron's libraries (the .deb declares them;
+# AppImages need libfuse2), and Python with the venv module for the offline workflow designer
+# (Workflows → "Design a workflow — free, on this PC").
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,17 +50,36 @@ if [ "${1:-}" = "--appimage" ]; then DEB=""; fi
 if [ -z "${DEB:-}" ] && [ -z "${APPIMAGE:-}" ]; then die "no installer found in $SCRIPT_DIR/dist — run 'npm run dist:linux' (or download a release) first."; fi
 command -v sudo >/dev/null || say "note: sudo not found; installing just for this user"
 
+# --- OS dependencies (apt systems only; other distros get a note) ------------
+# python3-venv: the offline workflow designer builds its own Python env on first
+# use. libfuse2: AppImages don't start without it (Ubuntu 22.04+ ships libfuse3 only).
+apt_install() {
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
+}
+if command -v apt-get >/dev/null; then
+  PKGS=()
+  python3 -c 'import venv' 2>/dev/null || PKGS+=(python3 python3-venv)
+  if [ -z "${DEB:-}" ] && ! ldconfig -p 2>/dev/null | grep -q libfuse; then PKGS+=(libfuse2); fi
+  if [ "${#PKGS[@]}" -gt 0 ]; then
+    say "Installing OS dependencies: ${PKGS[*]}"
+    apt_install "${PKGS[@]}" || say "couldn't install: ${PKGS[*]} — the app installs, but the offline workflow designer (or the AppImage) may not start until you install them."
+  fi
+else
+  say "note: on non-apt systems this script can't fetch dependencies:"
+  [ -n "${DEB:-}" ] || say "  - AppImages need FUSE 2 (fuse2 package) if the app won't start"
+  say "  - the offline workflow designer needs Python 3 with the venv module"
+fi
+
 # --- .deb route: apt resolves every runtime dependency itself ----------------
 if [ -n "${DEB:-}" ] && command -v apt-get >/dev/null; then
   say "Installing $(basename "$DEB") with apt…"
-  sudo apt-get update -qq
-  sudo apt-get install -y "$DEB"
+  apt_install "$DEB"
   install_done "techlit-studio"
 fi
 
 # --- AppImage route ------------------------------------------------------------
 [ -n "${APPIMAGE:-}" ] || die "no .deb and no AppImage; run 'npm run dist:linux' first"
-command -v apt-get >/dev/null || say "note: this script auto-installs dependencies on apt systems; on other distros, install fuse if the app won't start"
 
 # where it lands: system-wide with sudo, otherwise the user's home
 if command -v sudo >/dev/null; then
@@ -79,16 +100,6 @@ $SUDO mkdir -p "$OPT"
 $SUDO cp "$APPIMAGE" "$OPT/$DESKTOP_ID.AppImage"
 $SUDO chmod +x "$OPT/$DESKTOP_ID.AppImage"
 $SUDO ln -sf "$OPT/$DESKTOP_ID.AppImage" "$BIN/$DESKTOP_ID"
-
-# Electron on Linux needs libfuse2 for AppImages (Ubuntu 22.04+ ships without it)
-if ! ldconfig -p 2>/dev/null | grep -q libfuse; then
-  say "Installing libfuse2 (AppImages need it)…"
-  if command -v apt-get >/dev/null; then
-    (sudo apt-get update -qq && sudo apt-get install -y libfuse2) || say "couldn't install libfuse2 automatically — if the app won't start: sudo apt-get install libfuse2"
-  elif command -v dnf >/dev/null; then sudo dnf install -y fuse || true
-  elif command -v pacman >/dev/null; then sudo pacman -S --noconfirm fuse2 || true
-  fi
-fi
 
 # desktop entry with the app's icon
 ICON="$OPT/icon.png"
