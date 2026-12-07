@@ -3,23 +3,27 @@ import Stage from './Stage'
 import { WORKFLOWS } from '../workflows'
 
 // Design mode (src/service/designcomfy.js): a local, CPU-only ComfyUI — every node the cloud has, no
-// models, no GPU. Design the graph here free; run it on the pod unchanged.
+// models, no GPU. Design the graph here free; run it on the pod unchanged. Renders nothing when the
+// running app predates the design:* handlers (an old build serving a new page).
 function DesignOffline({ notify }) {
+  const api = window.ivstudio.designComfy
   const [st, setSt] = useState(null) // { state: missing|installing|starting|installed|ready, detail, url }
   const [busy, setBusy] = useState(false)
   useEffect(() => {
+    if (!api) return
     let off = false
-    window.ivstudio.designComfy.status().then((s) => !off && setSt(s)).catch(() => {})
-    const offP = window.ivstudio.designComfy.onProgress((p) => setSt(p))
+    api.status().then((s) => !off && setSt(s)).catch(() => {})
+    const offP = api.onProgress((p) => setSt(p))
     return () => {
       off = true
       offP?.()
     }
   }, [])
+  if (!api) return null
   const start = async () => {
     setBusy(true)
     try {
-      setSt(await window.ivstudio.designComfy.start())
+      setSt(await api.start())
     } catch (err) {
       notify(err.message)
     } finally {
