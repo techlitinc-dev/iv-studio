@@ -144,11 +144,6 @@ export function ProjectsList({ notify, openProject, openStoryMap }) {
       setBusy(false)
     }
   }
-  async function remove(p) {
-    if (!(await ask({ title: `Delete "${p.name}"?`, message: 'The project goes. Its shots stay in Shots and the Library, and its edit stays in Edit.', confirm: 'Delete it' }))) return
-    await P().delete(p.id).catch((err) => notify(err.message))
-    load()
-  }
   const label = Object.fromEntries(STEPS)
   const all = items || []
   const now = Date.now()
@@ -222,12 +217,6 @@ export function ProjectsList({ notify, openProject, openStoryMap }) {
     } catch (err) {
       notify(err.message)
     }
-  }
-  async function deleteSelected() {
-    if (!(await ask({ title: `Delete ${sel.size} film${sel.size === 1 ? '' : 's'}?`, message: 'The projects go. Their shots stay in Shots and the Library, and their edits stay in Edit.', confirm: `Delete ${sel.size}`, danger: true }))) return
-    for (const id of sel) await P().delete(id).catch((err) => notify(err.message))
-    setSel(new Set())
-    load()
   }
 
   return (
@@ -303,9 +292,6 @@ export function ProjectsList({ notify, openProject, openStoryMap }) {
               <span className="mono small">{sel.size} selected</span>
               <button className="btn btn-small" onClick={exportSelected} title="Every selected film's shot list (Markdown, with prompts) into one folder">
                 Export shot lists
-              </button>
-              <button className="btn btn-small" onClick={deleteSelected}>
-                Delete
               </button>
               <button className="link-btn mono small" onClick={() => setSel(new Set())}>
                 Clear
@@ -409,16 +395,6 @@ export function ProjectsList({ notify, openProject, openStoryMap }) {
                   }}
                 >
                   map
-                </button>
-                <button
-                  className="link-btn mono small proj-card-x"
-                  title="Delete"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    remove(p)
-                  }}
-                >
-                  ×
                 </button>
               </span>
             </div>

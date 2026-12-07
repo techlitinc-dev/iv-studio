@@ -2,7 +2,6 @@ import { useMemo, useEffect, useRef, useState } from 'react'
 import { media } from '../media'
 import Stage from './Stage'
 import QuickBar from './AudioQuick'
-import TileDelete from './TileDelete'
 import Loading from './Loading'
 import { dayGroup, groupBy, WHEN, inWhen, Chips, Near, useMore, Groups, FilterPanel } from './ShelfKit'
 import { SHOT_STATES, STATE_NAME } from '../../../service/shotstatus'
@@ -230,7 +229,6 @@ export default function Library({ openShot, go, notify, characters = [] }) {
             key={p.id}
             p={p}
             onOpen={() => openShot(p.id)}
-            onDelete={<TileDelete name={p.name} keeps="Its videos stay in ComfyUI's output folder." notify={notify} onDelete={async () => (await window.ivstudio.projects.delete(p.id), setProjects(await window.ivstudio.projects.list()))} />}
           />
         )}
       />

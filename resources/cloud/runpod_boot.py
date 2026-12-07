@@ -22,6 +22,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -39,6 +40,13 @@ COMFY_LOG = Path(os.environ.get("IV_COMFY_LOG", "/tmp/iv-comfy.log"))
 COMFY_URL = os.environ.get("IV_COMFY_URL", "http://127.0.0.1:8188")  # settable for tests
 # a ComfyUI that hangs while loading is killed after this and the boot fails with its log, not waited on forever
 START_TIMEOUT = int(os.environ.get("IV_COMFY_START_TIMEOUT", "900"))
+# the install lock (wait_for_other_install): this version's locks say LOCK_VERSION and are heartbeated while the
+# install runs, so a waiting pod can tell a live installer from a dead one and takes a silent lock over after
+# STALE_NEW seconds — an older version's lock (plain pod id, never heartbeated) is taken over after STALE_OLD
+LOCK_VERSION = "iv2"
+BEAT_SECONDS = 20
+STALE_NEW = 90
+STALE_OLD = 3600
 CLOUD, MANIFEST = ivcloud.load(HERE)
 PACKS = ivcloud.cloud_packs(MANIFEST)
 
@@ -76,21 +84,53 @@ def stamp():
     return hashlib.sha256((HERE / "cloud.json").read_bytes() + json.dumps(PACKS, sort_keys=True).encode()).hexdigest()[:16]
 
 
+def lock_kind_holder(lock):
+    """What a lock file holds: ('v2', pod id) for this version's heartbeated locks, ('old', pod id) for any
+    earlier version's (a bare pod id, maybe with nothing at all)."""
+    try:
+        parts = lock.read_text(errors="replace").split()
+    except OSError:
+        return "old", "?"
+    if parts and parts[0] == LOCK_VERSION:
+        return "v2", parts[1] if len(parts) > 1 else "?"
+    return "old", parts[0] if parts else "?"
+
+
 def wait_for_other_install():
-    """Two pods on one volume must not install at once. A lock older than an hour is a crashed pod's."""
+    """Two pods on one volume must not install at once. Take over a lock whose holder died: at once when it
+    names this pod (its own previous boot was stopped mid-install), after STALE_NEW seconds of silence for a
+    v2 lock (the holder heartbeats every BEAT_SECONDS), after STALE_OLD for an older version's lock (its
+    installs can legitimately run long and never touch the lock)."""
     lock = W / "install.lock"
+    me = os.environ.get("RUNPOD_POD_ID", "?")
     while True:
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, os.environ.get("RUNPOD_POD_ID", "?").encode())
+            os.write(fd, f"{LOCK_VERSION} {me}".encode())
             os.close(fd)
             return lock
         except FileExistsError:
-            if time.time() - lock.stat().st_mtime > 3600:
+            try:
+                kind, holder = lock_kind_holder(lock)
+                age = time.time() - lock.stat().st_mtime
+            except OSError:
+                continue  # the holder finished and removed it between our checks
+            if holder == me or age > (STALE_NEW if kind == "v2" else STALE_OLD):
+                status("installing", "the other pod went quiet; taking over its install")
                 lock.unlink(missing_ok=True)
                 continue
             status("installing", "another IV Studio pod is installing; waiting for it")
-            time.sleep(20)
+            time.sleep(15)
+
+
+def heartbeat(lock, stop):
+    """Touches the install lock every BEAT_SECONDS so a waiting pod can tell this live install from a dead
+    one's leftover; stops when the install releases the lock (the file vanishes)."""
+    while not stop.wait(BEAT_SECONDS):
+        try:
+            os.utime(lock, None)
+        except OSError:
+            return
 
 
 def install():
@@ -98,6 +138,8 @@ def install():
     if (W / "stamp").exists() and (W / "stamp").read_text().strip() == stamp() and PY.exists():
         return
     lock = wait_for_other_install()
+    beat = threading.Event()
+    threading.Thread(target=heartbeat, args=(lock, beat), daemon=True).start()
     try:
         if (W / "stamp").exists() and (W / "stamp").read_text().strip() == stamp() and PY.exists():
             return
@@ -118,8 +160,8 @@ def install():
         downloaded = [p for p in PACKS if not p.get("bundled")]
         for i, p in enumerate(downloaded):
             # packs are the last stretch of the install: 60% → 100% across them. The percent counts packs DONE
-            # (not the one starting), or the last pack would sit at a fake 100% through its long post step —
-            # HY-World 2.0's gsplat CUDA build, 20–45 minutes of compiling with nothing else to report.
+            # (not the one starting), or the last pack would sit at a fake 100% through a long post step
+            # (a pack whose install.py compiles something reports nothing for tens of minutes).
             note = " — building its CUDA extension, 20–45 minutes" if p.get("post") else ""
             status("installing", f"node pack {i + 1} of {len(downloaded)}: {p['dir']}{note}", percent=60 + round((i / len(downloaded)) * 40) if downloaded else None)
             sh(cmds[2 * i], timeout=5400)
@@ -127,6 +169,7 @@ def install():
         status("installing", "node packs done", percent=100)
         (W / "stamp").write_text(stamp())
     finally:
+        beat.set()
         lock.unlink(missing_ok=True)
 
 

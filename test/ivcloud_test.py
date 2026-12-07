@@ -102,8 +102,10 @@ def main():
         cmds = ivcloud.pack_commands(packs, "/comfy/custom_nodes", "uv pip install --system")
         ok(len(cmds) == 2 * len([p for p in packs if not p.get("bundled")]) and all("grep -viE" in c for c in cmds[1::2]), "packs: one install and one requirements command each, requirements without torch")
         posted = [p for p in packs if p.get("post")]
-        withpy = ivcloud.pack_commands(packs, "/comfy/custom_nodes", "uv pip install --system", python="/venv/bin/python")
-        ok(len(withpy) == len(cmds) and all(any(p["post"].replace("{python}", "/venv/bin/python") in c for c in withpy[1::2]) for p in posted) and not any("{python}" in c or " install.py" in c for c in cmds), "packs: a post step (HY-World's install.py) runs with the interpreter given, and only then")
+        base = next(p for p in packs if not p.get("bundled"))
+        fake = {**base, "dir": "FakePostPack", "post": "{python} install.py"}
+        withpy = ivcloud.pack_commands([*packs, fake], "/comfy/custom_nodes", "uv pip install --system", python="/venv/bin/python")
+        ok(len(withpy) == len(cmds) + 2 and any(fake["post"].replace("{python}", "/venv/bin/python") in c for c in withpy[1::2]) and not any("{python}" in c or " install.py" in c for c in cmds), "packs: a post step runs with the interpreter given, and only when one is given")
 
         every = ivcloud.catalog(cloud, manifest)
         ok(all(m.get("sha256") or "huggingface.co" in m["url"] for m in every.values()), "catalog: every cloud model has a SHA-256 or comes from Hugging Face (which publishes one)")

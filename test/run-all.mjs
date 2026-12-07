@@ -21,7 +21,8 @@ const TESTS = [
   'picture-setup', 'chat-text', 'hermes-acp', 'ollama-start', 'writer-pick', 'agent-names', 'writer-json', 'codex-images',
   'createmem', 'localchat', 'cloudspend', 'customflows', 'gptimages', 'beats', 'preflight', 'shotstatus', 'look', 'camera',
   'contract', 'motion', 'grammar', 'review', 'planner', 'film-contract', 'previz', 'claypreviz', 'renderqueue',
-  'savedshots', 'promptenhance', 'production-explorer', 'blender', 'blender-mcp', 'blender-design', 'breakdown', 'acts', 'slate', 'guidance', 'story-operations', 'storyboard', 'preproduction', 'review-document', 'storybuilder-ref2va', 'scenebuilder', 'director', 'worlds'
+  'design-comfy',
+  'savedshots', 'promptenhance', 'production-explorer', 'blender', 'blender-mcp', 'blender-design', 'breakdown', 'acts', 'slate', 'guidance', 'story-operations', 'storyboard', 'preproduction', 'review-document', 'storybuilder-ref2va', 'scenebuilder', 'director'
 ]
 // These also take a Python with aiohttp for their live gate tests; without one they run their service tests and skip the gate.
 const PY_TESTS = ['runpod', 'cloudprep', 'cloudvoice']

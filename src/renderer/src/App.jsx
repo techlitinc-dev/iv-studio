@@ -32,7 +32,6 @@ import LipSync from './components/LipSync'
 import Previz from './components/Previz'
 import Blender from './components/Blender'
 import BlenderMcpDashboard from './components/BlenderMcpDashboard'
-import Environments from './components/Environments'
 import DirectorPage from './components/Director'
 import OvernightQueue from './components/OvernightQueue'
 import StoryExplorer from './components/StoryExplorer'
@@ -78,7 +77,6 @@ const SECTIONS = {
     ['animator', '3D Rigging'],
     ['blender', 'Blender'],
     ['blender-mcp', 'Blender MCP'],
-    ['environments', 'Environments'],
     ['queue', 'Render queue'],
     ['projects', 'Projects'],
     ['storybuilder', 'Story Builder'],
@@ -774,7 +772,6 @@ export default function App() {
         {page === 'animator' && <Suspense fallback={<div className="page"><p className="dim">Loading 3D rigging…</p></div>}><Animator /></Suspense>}
         {page === 'blender' && <Blender {...ctx} />}
         {page === 'blender-mcp' && <BlenderMcpDashboard {...ctx} />}
-        {page === 'environments' && <Environments {...ctx} />}
         {page === 'director' && <DirectorPage {...ctx} />}
         {page === 'queue' && <OvernightQueue {...ctx} />}
         {page === 'story' && <StoryExplorer {...ctx} />}

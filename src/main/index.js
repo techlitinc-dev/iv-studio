@@ -43,9 +43,9 @@ import { Keyframes } from '../service/keyframes'
 import { AnimalCams } from '../service/animalcam'
 import { Cutouts } from '../service/cutout'
 import { Reframes } from '../service/reframe'
+import { DesignComfy } from '../service/designcomfy'
 import { offeredFx, CLIP_FX, FreefieldApps } from '../service/freefield'
 import { ClayPreviz } from '../service/claypreviz'
-import { Worlds } from '../service/worlds'
 import { Blender } from '../service/blender'
 import { BlenderMcp } from '../service/blenderMcp'
 import { Storyboards } from '../service/storyboard'
@@ -921,23 +921,21 @@ app.whenReady().then(() => {
     await voices.release()
     return claypreviz.realism({ ...opts, onProgress: (j) => send('claypreviz:progress', { status: j.status, progress: j.progress }) })
   })
-  // 3D worlds (worlds.js): a picture becomes a 3D world by HY-World 2.0 on the person's own cloud (RunPod).
-  // wake brings the pod up on this version's packs (freshPod replaces a stale pod, so its boot installs the
-  // HY-World pack); the first generate's model download rides the cloud's own ask/progress flow.
-  const worlds = new Worlds({
+  // Design mode (designcomfy.js): a local, CPU-only ComfyUI for building workflows without a GPU or cloud
+  // credits. It installs itself into the data folder on first use (about 1 GB, once) and opens the canvas
+  // in the browser; what it makes runs on the pod unchanged.
+  const design = new DesignComfy({
     dataDir: DATA,
     resourcesDir: resourcesDir(path.join(app.getAppPath(), 'resources')),
-    studio: () => studio,
-    wake: () => ((readSettings(BASE).cloudProvider || 'modal') === 'runpod' ? freshPod({ create: true }) : null),
-    stampOk: () => (readSettings(BASE).runpod?.podStamp || null) === cloudStamp()
+    onProgress: (p) => send('design:progress', p)
   })
-  handle('worlds:status', () => worlds.status())
-  handle('worlds:list', () => worlds.list())
-  handle('worlds:delete', (id) => worlds.remove(id))
-  handle('worlds:generate', async (opts) => {
-    await voices.release()
-    return worlds.generate({ ...opts, onProgress: (j) => send('worlds:progress', { status: j.status, progress: j.progress }) })
+  handle('design:status', () => design.status())
+  handle('design:start', async () => {
+    const r = await design.ensure()
+    if (r.url) await shell.openExternal(r.url)
+    return r
   })
+  handle('design:stop', () => design.stop())
   // Reframe: a shot or picture in a new frame shape, with what lies beyond its edges drawn (H3 / Qwen outpaint).
   const reframes = new Reframes({ dataDir: DATA, studio: () => studio, edits, images: () => images })
   handle('reframes:make', async (opts) => {
@@ -2326,7 +2324,7 @@ app.whenReady().then(() => {
   })
   // RunPod: downloads and uploads go through the running pod's gate, onto the network volume, which ComfyUI sees at
   // once. A pod from an older Techlit Studio is replaced first: it doesn't have the routes or the new model folders.
-  // create: start a pod when none is running (3D worlds' first generate), not only wake one that's booting.
+  // create: start a pod when none is running, not only wake one that's booting.
   const freshPod = async ({ create = false } = {}) => {
     const r = readSettings(BASE).runpod || {}
     if (r.podStamp !== cloudStamp() && r.url) {
@@ -2676,13 +2674,18 @@ app.whenReady().then(() => {
     }
     if (cloudBudgetCheck(cloudBudget(), cloudToday()).over) throw overBudgetError()
     modalStarted = true
+    let started = false
     try {
       for (;;) {
         try {
           const stats = await studio.comfy.req('/system_stats', { timeout: 600000 })
+          // the GPU actually started (it was cold): the same ready announcement RunPod's wake sends, so the
+          // window plays its rising figure and toasts. An already-warm GPU (first try answers) says nothing.
+          if (started) send('cloud:setupDone', { ok: true, title: 'Cloud GPU is ready', body: `ComfyUI is up on Modal (${about((Date.now() - t0) / 1000)}).` })
           return { seconds: Math.round((Date.now() - t0) / 1000), gpu: stats.devices?.[0]?.name }
         } catch (err) {
           if (!err.starting || Date.now() - t0 > 900000) throw err
+          started = true
           await new Promise((r) => setTimeout(r, 5000))
         }
       }

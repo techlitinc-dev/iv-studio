@@ -492,11 +492,6 @@ export class BlenderMcp {
     throw new Error('Supply designId, operationId or file.')
   }
 
-  // A generated world (worlds.js) into Blender, grounded so characters and cameras stage reliably.
-  importWorld({ file, saveAs = null } = {}) {
-    return this.blender.importWorld(file, { saveAs })
-  }
-
   async readTextBlock({ name, ...source }) {
     const file = this.resolveFile(source)
     const result = await this.blender.inspectBlend(file, { textBlock: name })

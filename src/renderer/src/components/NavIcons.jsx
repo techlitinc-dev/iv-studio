@@ -33,13 +33,6 @@ const P = {
       <path d="M4 8l8 4.5L20 8M12 12.5v8M8 5.8l8 4.5M18 17l3 3M6 17l-3 3" />
     </>
   ),
-  environments: (
-    <>
-      <rect x="3.5" y="4.5" width="17" height="15" rx="1.5" />
-      <circle cx="9" cy="9.5" r="1.8" />
-      <path d="M3.5 16.5l4.5-4 4 3.5 3.5-3 5 4.5" />
-    </>
-  ),
   director: (
     <>
       <path d="M3.5 5h17v11h-17z" />

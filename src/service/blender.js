@@ -134,6 +134,9 @@ export class Blender {
     this.exportsDir = exportsDir || path.join(this.dir, 'exports')
     this.importsDir = path.join(this.dir, 'imports')
     this.script = path.join(resourcesDir, 'blender', 'previz_build.py')
+    // Bundles run a COPY of previz_build.py, so the script can't find the bundled characters/poses
+    // relative to itself — the launcher tells it where they live.
+    this.scriptEnv = { ...process.env, IVS_SCENE3D_DIR: path.join(resourcesDir, 'characters', 'scene3d') }
     this.films = films
     this.characters = characters || (() => [])
     this.getExe = getExe || (() => null)
@@ -314,7 +317,7 @@ export class Blender {
       expectedScenes = Number(meta.scenes) || 0
     } catch {}
     if (gui && !split) {
-      const child = this.spawn(exe, ['--python', script, '--', dir, '--gui'], { detached: true, stdio: 'ignore', windowsHide: false })
+      const child = this.spawn(exe, ['--python', script, '--', dir, '--gui'], { detached: true, stdio: 'ignore', windowsHide: false, env: this.scriptEnv })
       child.unref()
       return { opened: true }
     }
@@ -326,7 +329,7 @@ export class Blender {
       await new Promise((resolve, reject) => {
         // split + gui: write the scene files only (headless, no render); split alone: files and render
         const args = ['-b', '--factory-startup', '--python', script, '--', dir, ...(split ? ['--split'] : []), ...(gui ? ['--gui'] : [])]
-        const child = this.spawn(exe, args, { windowsHide: true })
+        const child = this.spawn(exe, args, { windowsHide: true, env: this.scriptEnv })
         this.building.child = child
         child.stdout.on('data', (d) => {
           for (const line of String(d).split(/\r?\n/)) {
@@ -374,23 +377,6 @@ export class Blender {
     const proof = path.join(path.dirname(file), '..', 'out', `preview_scene_${number}.png`)
     const proofs = ['', '_middle', '_end'].map((suffix) => path.join(path.dirname(file), '..', 'out', `preview_scene_${number}${suffix}.png`)).filter((candidate) => fs.existsSync(candidate))
     return { ...result, proof: fs.existsSync(proof) ? proof : null, proofs }
-  }
-
-  // A generated world (worlds.js: a GLB, or WorldMirror's gaussian-splat PLY) into an empty Blender scene,
-  // grounded (import_world.py): lowest Z on 0, XY centred at the origin. saveAs also writes the grounded scene
-  // as a .blend. Returns the script's report.
-  async importWorld(file, { saveAs = null } = {}) {
-    const exe = await this.exe()
-    if (!exe) throw new Error('Blender is required to import a world.')
-    if (!fs.existsSync(file)) throw new Error(`That world file isn’t on this PC: ${file}`)
-    const script = path.join(path.dirname(this.script), 'import_world.py')
-    if (!fs.existsSync(script)) throw new Error('The Blender world-import script is missing from this install.')
-    const args = ['-b', '--factory-startup', '--python', script, '--', file]
-    if (saveAs) args.push('--save', saveAs)
-    const { stdout, stderr } = await this.exec(exe, args, { timeout: 600000, windowsHide: true, maxBuffer: 32 * 1024 * 1024 })
-    const match = /^IVS_WORLD\s+(\{.*\})\s*$/m.exec(String(stdout || ''))
-    if (!match) throw new Error(`Blender did not return a world report.${stderr ? `\n${String(stderr).slice(-1000)}` : ''}`)
-    return JSON.parse(match[1])
   }
 
   cancelBuild() {

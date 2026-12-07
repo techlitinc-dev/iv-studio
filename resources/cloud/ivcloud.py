@@ -36,8 +36,8 @@ def cloud_packs(manifest):
 def pack_commands(packs, custom_nodes, pip, python=None):
     """Shell commands that install each downloaded pack into custom_nodes (bundled packs are copied by the caller).
     pip: the command that installs a requirements file, e.g. "uv pip install --system". python: the environment's
-    interpreter, for a pack's "post" step (e.g. HY-World 2.0's install.py, which builds its gsplat fork); without
-    it the step is skipped. Always two commands per pack: the caller indexes them in pairs."""
+    interpreter, for a pack's "post" step (a build or install script); without it the step is skipped. Always two
+    commands per pack: the caller indexes them in pairs."""
     cmds = []
     for p in packs:
         if p.get("bundled"):

@@ -29,7 +29,7 @@ await ok('every pack has a folder name, a pinned source and the feature it is fo
   assert.equal(new Set(manifest.node_packs.map((p) => p.dir)).size, manifest.node_packs.length, 'folder names are unique')
 })
 
-await ok('cloud-only packs (3D worlds) never install on a PC', () => {
+await ok('cloud-only packs never install on a PC', () => {
   const none = missingPacks(manifest, {}).map((p) => p.dir)
   const linux = missingPacks(manifest, {}, { linux: true }).map((p) => p.dir)
   for (const p of manifest.node_packs.filter((p) => p.cloudOnly)) assert.ok(!none.includes(p.dir) && !linux.includes(p.dir), `${p.label}: the pod installs it at boot`)

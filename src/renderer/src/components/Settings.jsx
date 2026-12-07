@@ -33,6 +33,7 @@ const SECTIONS = [
   ['comfy', 'ComfyUI'],
   ['folders', 'Folders'],
   ['data', 'Data folder'],
+  ['movies', 'Movies'],
   ['models', 'Models'],
   ['writer', 'Prompt writer'],
   ['account', 'Comfy account'],
@@ -1268,6 +1269,37 @@ function scroller(el) {
 // Where Techlit Studio keeps its own data (projects, edits, voices, trainings, the voice engine and Shinobi), and moving
 // it to another drive: copy, check, then restart on the new folder. ComfyUI's models, LoRAs and renders aren't
 // here; they live in ComfyUI's folders, on whatever drive ComfyUI is on.
+// Deleting a film lives here, behind Settings, so a stray click on the Projects page or the Library can't lose
+// a movie: each film's Delete asks first. The shots stay in Shots and the Library, and the edit stays in Edit.
+function MoviesCard({ n, notify }) {
+  const [items, setItems] = useState(null)
+  const load = () => window.ivstudio.productions.list().then(setItems, (err) => notify(err.message))
+  useEffect(() => {
+    load()
+  }, [])
+  async function remove(p) {
+    if (!(await ask({ title: `Delete "${p.name}"?`, message: 'The movie and its board go. Its shots stay in Shots and the Library, and its edit stays in Edit. This can’t be undone.', confirm: 'Delete it', danger: true }))) return
+    await window.ivstudio.productions.delete(p.id).catch((err) => notify(err.message))
+    load()
+  }
+  return (
+    <SetCard id="movies" n={n} title="Movies" sub="Deleting a movie can’t be undone. Delete buttons left the everyday pages so nobody loses a film by accident — this is the only place.">
+      {items === null && <p className="small dim">…</p>}
+      {items?.length === 0 && <p className="small dim">No films yet.</p>}
+      {items?.map((p) => (
+        <div key={p.id} className="set-breakdown-row">
+          <span className="set-breakdown-name">
+            {p.name} <span className="dim small">{p.shots ? `· ${p.shots} shot${p.shots === 1 ? '' : 's'}` : '· just started'}</span>
+          </span>
+          <button className="btn btn-small" onClick={() => remove(p)}>
+            Delete…
+          </button>
+        </div>
+      ))}
+    </SetCard>
+  )
+}
+
 function DataCard({ n, notify }) {
   const [info, setInfo] = useState(null)
   const [size, setSize] = useState(null)
@@ -1527,6 +1559,7 @@ export default function Settings({ info, recheck, notify, go, setup, openSetupWi
           <ComfyCard n={n('comfy')} {...common} recheck={recheck} comfyUp={comfyUp} comfyBusy={comfyBusy} />
           <FolderCard n={n('folders')} {...common} incognito={!!info?.incognito} />
           <DataCard n={n('data')} notify={notify} />
+          <MoviesCard n={n('movies')} notify={notify} />
           <ModelCard n={n('models')} {...common} />
           <WriterCard n={n('writer')} {...common} />
           <AccountCard n={n('account')} notify={notify} />

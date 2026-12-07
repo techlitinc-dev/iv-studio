@@ -109,7 +109,7 @@ export async function checkSetup({ comfy, template, manifest, characters, chosen
   const onDisk = (dir) => !!dir && !!customNodes?.some((d) => fs.existsSync(path.join(d, dir)))
   // Shots need the packs in the workflow; the others are for one feature each (Sequences, Replace, SeedVR2...).
   for (const pack of manifest.node_packs) {
-    if (pack.cloudOnly) continue // the pod installs it at boot (3D worlds); a PC never needs it
+    if (pack.cloudOnly) continue // the pod installs it at boot; a PC never needs it
     if ((linux && pack.windowsOnly) || (!linux && pack.linuxOnly)) {
       // DLSS is Windows-only; on Linux (the cloud) Techlit Studio finishes with its own upscale + RIFE instead.
       if (pack.windowsOnly && pack.classes.some((c) => missingClasses.includes(c))) items.push({ id: `pack:${pack.label}`, label: pack.label, status: 'warn', detail: 'Windows only. Finals here use a 2× AI upscale and RIFE frame interpolation instead.', kind: 'node_pack', for: pack.for })

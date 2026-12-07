@@ -904,24 +904,6 @@ export default function Cloud({ notify, recheck, setup, info }) {
 
       {!comfyCloud && <CloudModelsStep st={st} busy={busy} run={run} notify={notify} refresh={refresh} />}
 
-      {/* 3D worlds (HY-World 2.0) live on their own page now: Environments in the sidebar */}
-      {!comfyCloud && (
-        <section className="group">
-          <div className="group-head">
-            <h2>3D worlds</h2>
-          </div>
-          <div className="group-body">
-            <p className="small dim">
-              Turn storyboard environment pictures into real 3D worlds (GLB meshes) on your cloud GPU — managed on the{' '}
-              <button className="link-btn" onClick={() => window.dispatchEvent(new CustomEvent('iv:go', { detail: 'environments' }))}>
-                Environments page
-              </button>
-              .
-            </p>
-          </div>
-        </section>
-      )}
-
       <section className="group cloud-different">
         <div className="group-head">
           <h2>What's different in the cloud</h2>

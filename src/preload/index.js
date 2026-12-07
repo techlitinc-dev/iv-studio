@@ -478,8 +478,9 @@ contextBridge.exposeInMainWorld('ivstudio', {
   },
   // Workflows → Previz (src/service/claypreviz.js): LTX clay takes, then one made real by H3
   claypreviz: { status: call('claypreviz:status'), runs: call('claypreviz:runs'), deleteRun: call('claypreviz:deleteRun'), take: call('claypreviz:take'), realism: call('claypreviz:realism'), write: call('claypreviz:write'), onProgress: on('claypreviz:progress') },
-  // 3D worlds (src/service/worlds.js): a picture to a GLB world on the person's own cloud (HY-World 2.0)
-  worlds: { status: call('worlds:status'), list: call('worlds:list'), delete: call('worlds:delete'), generate: call('worlds:generate'), onProgress: on('worlds:progress') },
+  // Design mode (src/service/designcomfy.js): a local, CPU-only ComfyUI canvas for building workflows
+  // without a GPU or cloud credits; first start installs it, then the canvas opens in the browser
+  designComfy: { status: call('design:status'), start: call('design:start'), stop: call('design:stop'), onProgress: on('design:progress') },
   // The overnight render queue (src/service/renderqueue.js)
   renderQueue: { pending: call('renderqueue:pending'), start: call('renderqueue:start'), cancel: call('renderqueue:cancel'), state: call('renderqueue:state'), resume: call('renderqueue:resume'), retry: call('renderqueue:retry'), onState: on('renderqueue:state') },
   // Create's last setup and saved templates (src/service/createmem.js)
