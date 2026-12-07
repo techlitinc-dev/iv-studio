@@ -69,7 +69,15 @@ export class DesignComfy {
     this.child = null
   }
 
-  py = () => findPython(this.dir)
+  // A usable venv has both its Python and pip. (Debian/Ubuntu split ensurepip into python3-venv: a
+  // `python3 -m venv` there leaves a half-made venv behind and fails — a venv without pip must never
+  // count as installed, or the next attempt would skip making it and every pip step would fail.)
+  py = () => {
+    const py = findPython(this.dir)
+    if (!py) return null
+    const pip = path.join(path.dirname(py), process.platform === 'win32' ? 'pip.exe' : 'pip')
+    return fs.existsSync(pip) ? py : null
+  }
   stampFile = () => path.join(this.dir, 'stamp')
   logFile = () => path.join(this.dir, 'comfy.log')
 
@@ -130,9 +138,11 @@ export class DesignComfy {
     // 1. the Python it runs on
     if (!this.py()) {
       this.say('installing', 'Making a Python environment (python3 -m venv)…')
+      fs.rmSync(this.venv, { recursive: true, force: true }) // a half-made venv (no pip) isn't reusable
       try {
         await run(py0, ['-m', 'venv', this.venv])
       } catch (err) {
+        fs.rmSync(this.venv, { recursive: true, force: true })
         throw new Error(`Python 3 with the venv module is needed (${err.message.split('\n')[0]}). On Ubuntu/Debian: sudo apt install python3-venv.`)
       }
     }

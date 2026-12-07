@@ -59,7 +59,11 @@ apt_install() {
 }
 if command -v apt-get >/dev/null; then
   PKGS=()
-  python3 -c 'import venv' 2>/dev/null || PKGS+=(python3 python3-venv)
+  # a real probe: Debian/Ubuntu ship the venv module but split ensurepip out (python3-venv), so
+  # `import venv` succeeding doesn't mean a venv can be made — try one in a temp dir
+  if ! VTEST="$(mktemp -d)"; then VTEST=""; fi
+  if [ -n "$VTEST" ] && ! python3 -m venv "$VTEST/v" >/dev/null 2>&1; then PKGS+=(python3 python3-venv); fi
+  rm -rf "$VTEST" 2>/dev/null || true
   if [ -z "${DEB:-}" ] && ! ldconfig -p 2>/dev/null | grep -q libfuse; then PKGS+=(libfuse2); fi
   if [ "${#PKGS[@]}" -gt 0 ]; then
     say "Installing OS dependencies: ${PKGS[*]}"

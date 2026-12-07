@@ -49,8 +49,14 @@ await ok('status: a faked install is installed; an answering canvas is ready', a
   const d = new DesignComfy({ dataDir: data, resourcesDir: path.join(ROOT, 'resources') })
   fs.mkdirSync(path.join(d.venv, 'bin'), { recursive: true })
   fs.writeFileSync(path.join(d.venv, 'bin', 'python'), '')
+  fs.writeFileSync(path.join(d.venv, 'bin', 'pip'), '')
   fs.mkdirSync(d.comfy, { recursive: true })
   fs.writeFileSync(path.join(d.comfy, 'main.py'), '')
+  assert.equal((await d.status()).state, 'installed')
+  // a venv without pip (Debian's ensurepip split) does not count: the install is still missing
+  fs.rmSync(path.join(d.venv, 'bin', 'pip'))
+  assert.equal((await d.status()).state, 'missing')
+  fs.writeFileSync(path.join(d.venv, 'bin', 'pip'), '')
   assert.equal((await d.status()).state, 'installed')
   // something that reads as ComfyUI answering on a design port
   const srv = http.createServer((req, res) => {
