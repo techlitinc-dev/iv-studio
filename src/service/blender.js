@@ -215,7 +215,7 @@ export class Blender {
   // split: build one .blend per scene (scenes/Scene_XX.blend) instead of one timeline. Shot labels always
   // keep the film's own numbering (scene 3's shot 4 stays 3.4 when other shots stay home), so clips
   // rendered from any subset still attach to their exact shots. Returns its summary.
-  async exportFilm(filmId, { takes = false, scenes = null, shots: shotIds = null, split = false, storyboard: includeStoryboard = true, designs = null, revisions = null, productionNotes = null } = {}) {
+  async exportFilm(filmId, { takes = false, scenes = null, shots: shotIds = null, split = false, storyboard: includeStoryboard = true, designs = null, revisions = null, productionNotes = null, characters = true, environmentOnly = false, environment = null } = {}) {
     if (!fs.existsSync(this.script)) throw new Error('The Blender script (resources/blender/previz_build.py) is missing from this install.')
     const films = this.films()
     const film = await films.view(filmId)
@@ -249,8 +249,10 @@ export class Blender {
     // label → shot id, so clips rendered in Blender attach back to their exact shot as guidance videos
     const shotMap = []
     sceneList.forEach((sc) => (sc.shots || []).forEach((sh, j) => shotMap.push({ id: sh.id, label: `${sc.sceneNumber}.${sh.shotNumber || j + 1}`, scene: sc.heading || `Scene ${sc.sceneNumber}` })))
-    const meta = { app: 'iv-studio', version: this.version, kind: 'film', filmId, name: film.name, createdAt: new Date().toISOString(), scenes: sceneList.length, shots, takes, split, media: copied, shotMap }
+    const meta = { app: 'iv-studio', version: this.version, kind: 'film', filmId, name: film.name, createdAt: new Date().toISOString(), scenes: sceneList.length, shots, takes, split, media: copied, shotMap, characters: characters !== false, environmentOnly: !!environmentOnly }
     fs.writeFileSync(path.join(dir, 'bundle.json'), JSON.stringify(meta, null, 1))
+    // a saved environment to link instead of rebuilding the set
+    if (environment && fs.existsSync(environment)) fs.copyFileSync(environment, path.join(dir, 'environment.blend'))
     return { dir, ...meta }
   }
 

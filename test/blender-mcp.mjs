@@ -120,5 +120,84 @@ assert.equal(!keptDir || fs.existsSync(keptDir), true)
 assert.throws(() => restarted.get(cancelling.id), /No Blender MCP operation/i)
 console.log('ok  deleting an operation removes its record and keeps exports on disk')
 
+// the external-agent kit: the brief and beat images go out, the agent's design JSON comes back
+const { beatFingerprint, normalizeBeats } = await import('../src/service/storyOperations.js')
+const { STORYBOARD_STYLE } = await import('../src/service/storyboard.js')
+const beatImage = path.join(dir, 'beat.png')
+fs.writeFileSync(beatImage, 'png')
+film.cast = [{ as: 'Riya', outfit: 'blue dress' }]
+const normBeat = normalizeBeats(film.scenes[0].shots[0])[0]
+film.storyboard = { images: { [normBeat.id]: { file: beatImage, style: STORYBOARD_STYLE, sourceFingerprint: beatFingerprint(film.scenes[0].shots[0], normBeat), approved: true } } }
+const kit = restarted.exportAgentKit('film1', { sceneIds: ['s1'] })
+assert.equal(kit.scenes, 1)
+assert.equal(kit.images, 1)
+const briefText = fs.readFileSync(kit.brief, 'utf8')
+assert.match(briefText, /Riya: a red mannequin wearing blue dress/)
+assert.match(briefText, /design_<sceneId>\.json/)
+assert.match(briefText, /frames 1–120/)
+assert.ok(fs.existsSync(path.join(kit.dir, 'contract.json')))
+assert.equal(fs.readdirSync(path.join(kit.dir, 'images')).length, 1)
+const designFile = path.join(dir, 'design_s1.json')
+fs.writeFileSync(designFile, JSON.stringify({ filmId: 'film1', sceneId: 's1', name: 'INT. ONE - DAY', placeholders: [{ name: 'Riya', color: [0.8, 0.15, 0.15, 1] }], cameras: [{ name: 'CAM_1', startFrame: 1, endFrame: 120 }] }))
+const design = restarted.importDesign('film1', designFile)
+assert.equal(design.sceneId, 's1')
+assert.equal(design.placeholders.length, 1)
+assert.equal(restarted.designs.get(design.id).sceneId, 's1')
+assert.throws(() => restarted.importDesign('film1', path.join(dir, 'nope.json')), /not valid JSON/)
+console.log('ok  the external agent kit exports the brief and beat images, and its design imports back')
+
+// a stale beat image never travels in the kit — and no sketch or stand-in takes its place
+const sketch = path.join(dir, 'sketch.png')
+fs.writeFileSync(sketch, 'sketch')
+film.scenes[0].shots[0].sketch = sketch
+film.storyboard.images[normBeat.id].style = 1 // an old-style record: exists, but not current
+const kit2 = restarted.exportAgentKit('film1', { sceneIds: ['s1'] })
+assert.equal(kit2.stale, 1)
+assert.equal(kit2.images, 0, 'only Story Builder beat images travel — a stale one leaves the beat without a picture')
+assert.equal(fs.readdirSync(path.join(kit2.dir, 'images')).length, 0)
+assert.match(fs.readFileSync(kit2.brief, 'utf8'), /no current Story Builder reference image/)
+console.log('ok  the kit carries Story Builder beat images only; stale ones stay out, with a note')
+
+// reusable environments: built once per location, linked into scene builds, stale on description change
+film.locations = [{ name: 'Flat', description: 'a compact flat' }]
+film.scenes[0].location = 'Flat'
+const envBlend = path.join(dir, 'env-src.blend')
+fs.writeFileSync(envBlend, 'blend')
+const envCalls = []
+const prevExport = blender.exportBlend
+blender.exportBlend = async (_f, opts) => {
+  envCalls.push(opts)
+  return { dir, blends: [envBlend] }
+}
+const env = await restarted.buildEnvironment('film1', 'Flat')
+assert.equal(env.built, true)
+assert.equal(env.stale, false)
+assert.equal(envCalls[0].environmentOnly, true)
+assert.equal(envCalls[0].characters, false)
+assert.ok(fs.existsSync(env.file))
+// a scene build in that location links the saved environment
+restarted.start('film1', { sceneIds: ['s1'] })
+await wait(restarted, restarted.list()[0].id, ['completed'])
+assert.equal(envCalls.at(-1).environment, env.file, 'the scene build links the location’s environment')
+// a hand-edited .blend can replace it; a changed location description marks it stale
+const mine = path.join(dir, 'mine.blend')
+fs.writeFileSync(mine, 'my set')
+assert.equal(restarted.useEnvironmentFile('film1', 'Flat', mine).source, 'file')
+film.locations[0].description = 'a compact flat with a balcony'
+assert.equal(restarted.environments('film1')[0].stale, true)
+assert.equal(restarted.removeEnvironment('film1', 'Flat')[0].built, false)
+blender.exportBlend = prevExport
+console.log('ok  environments build once per location, link into scene builds, and go stale with the location')
+
+// rows say which scene they build from; matching forgives case and unset location fields
+film.scenes[0].location = ''
+let envRow = restarted.environments('film1').find((e) => e.location === 'Flat')
+assert.equal(envRow.scene, null, 'no scene claims the location yet')
+await assert.rejects(() => restarted.buildEnvironment('film1', 'Flat'), /No scene is set/)
+film.scenes[0].heading = 'INT. FLAT - DAY'
+envRow = restarted.environments('film1').find((e) => e.location === 'Flat')
+assert.equal(envRow.scene.id, 's1', 'the heading match forgives case')
+console.log('ok  environment rows show their source scene and matching forgives case')
+
 fs.rmSync(dir, { recursive: true, force: true })
-console.log('\n9 checks passed')
+console.log('\n13 checks passed')

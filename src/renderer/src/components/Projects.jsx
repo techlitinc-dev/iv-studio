@@ -1727,19 +1727,33 @@ function ShotDrawer({ v, sceneId, sh, act, characters, face, openShot, toCreate,
             </button>
           </div>
         )}
-        {sh.guidance && (
-          <div className="wiz-field">
-            <span className="wiz-field-head">
-              <span className="mono small dim">Guidance video</span>
-              <button className="link-btn mono small" title="Back to filming from the sketch and prompt" onClick={() => act(() => P().setGuidance(v.id, sh.id, null))}>
-                Remove
+        <div className="wiz-field">
+          <span className="wiz-field-head">
+            <span className="mono small dim">Guidance video</span>
+            <span style={{ display: 'flex', gap: 10 }}>
+              <button
+                className="link-btn mono small"
+                title="Pick any video (a Blender render or any blocking reference): Film it sends it as <Video 1> and follows its camera move and blocking"
+                onClick={async () => {
+                  const files = await window.ivstudio.files.pick('video').catch((err) => (notify(err.message), []))
+                  if (files?.[0]) act(() => P().setGuidance(v.id, sh.id, files[0]), 'Guidance video attached: Film it sends it as <Video 1>.')
+                }}
+              >
+                {sh.guidance ? 'Replace' : 'Attach…'}
               </button>
+              {sh.guidance && (
+                <button className="link-btn mono small" title="Back to filming from the sketch and prompt" onClick={() => act(() => P().setGuidance(v.id, sh.id, null))}>
+                  Remove
+                </button>
+              )}
             </span>
-            <span className="small dim" title={sh.guidance}>
-              {String(sh.guidance).split(/[\\/]/).pop()} — Film it sends this as &lt;Video 1&gt; and follows its camera move and blocking.
-            </span>
-          </div>
-        )}
+          </span>
+          <span className="small dim" title={sh.guidance || ''}>
+            {sh.guidance
+              ? <>{String(sh.guidance).split(/[\\/]/).pop()} — Film it sends this as &lt;Video 1&gt; and follows its camera move and blocking.</>
+              : <>None — Film it films from the sketch and prompt. Attach a Blender render or any blocking video to guide the camera and staging.</>}
+          </span>
+        </div>
         <div className="wiz-field">
           <span className="wiz-field-head">
             <span className="mono small dim">Direction</span>

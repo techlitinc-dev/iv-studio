@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { Productions } from '../src/service/productions.js'
-import { Storyboards, storyboardManifest, storyboardPrompt } from '../src/service/storyboard.js'
+import { Storyboards, storyboardManifest, storyboardPrompt, beatAnimaticPlan } from '../src/service/storyboard.js'
 import { bundleFilm } from '../src/service/blender.js'
 
 let n = 0
@@ -24,8 +24,18 @@ function fixture(dataDir) {
   return { productions, filmId: film.id, sceneId, shotId }
 }
 
-await ok('storyboard prompts use the approved beat and prohibit baked labels', () => {
-  const prompt = storyboardPrompt({ look: { notes: 'natural light' }, locations: [] }, { heading: 'INT. ROOM - DAY', location: '' }, { camera: 'Close-up', action: 'She listens.' }, { action: 'She breathes.', secondary_motion: { contact: 'paper settles' } })
+await ok('storyboard prompts draw low-poly mannequins on a basic-shapes set, and ban baked labels', () => {
+  const film = { look: { notes: 'natural light' }, locations: [], cast: [{ as: 'Mara', outfit: 'yellow raincoat' }, { as: 'Dev' }] }
+  const prompt = storyboardPrompt(film, { heading: 'INT. ROOM - DAY', location: '' }, { camera: 'Close-up', action: 'She listens.' }, { action: 'She breathes.', secondary_motion: { contact: 'paper settles' } })
+  assert.match(prompt, /low-poly 3D animation previz frame/)
+  assert.match(prompt, /Blender viewport playblast/)
+  assert.match(prompt, /wooden-mannequin style 3D figures/)
+  assert.match(prompt, /basic 3D blockout geometry/)
+  assert.match(prompt, /Mara, a red mannequin wearing yellow raincoat/)
+  assert.match(prompt, /Dev, a blue mannequin/, 'each character gets their own colour')
+  assert.match(prompt, /keeps its own colour and hair shape so they are always told apart/)
+  assert.match(prompt, /never real humans/)
+  assert.match(prompt, /unmistakably a computer 3D render of mannequins and basic shapes/)
   assert.match(prompt, /She breathes/)
   assert.match(prompt, /paper settles/)
   assert.match(prompt, /no labels, no text/)
@@ -53,6 +63,14 @@ await ok('model-selectable generation caches images, approves them and maps exac
   assert.equal(made.length, 3)
   assert.ok(made.every((opts) => opts.model === 'zimage.safetensors' && opts.count === 1 && opts.megapixels === 1))
   assert.equal(boards.get(filmId).images.filter((item) => item.status === 'ready').length, 3)
+  // current beat images travel to Blender even before approval — the VSE reference is where drafts are judged
+  const draftManifest = storyboardManifest(productions.get(filmId))
+  assert.ok(draftManifest.shots[0].beats.every((b) => b.image && b.status === 'draft'), 'unapproved current images export as drafts, not null')
+  productions.patch(filmId, (f) => {
+    f.cast = [{ characterId: 'mara', as: 'Mara', outfit: 'yellow raincoat' }]
+  })
+  assert.deepEqual(boards.get(filmId).cast, [{ name: 'Mara', color: 'red', outfit: 'yellow raincoat' }])
+  assert.ok('framing' in boards.get(filmId).images[0] && 'secondaryMotion' in boards.get(filmId).images[0])
   boards.approve(filmId, { final: true })
   assert.equal(boards.get(filmId).approved, true)
   const second = await boards.generate(filmId, { model: 'zimage.safetensors' })
@@ -110,6 +128,82 @@ await ok('split-scene storyboard frames are rebased to the selected scene timeli
   assert.equal(local.shots[0].beats[0].fromFrame, 0)
   assert.equal(local.shots[0].beats[0].toFrame, 144)
   assert.equal(local.shots[0].sceneId, 'forest')
+})
+
+await ok('images drawn in an older style read as stale until regenerated in the previz style', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-storyboard-style-'))
+  const { productions, filmId } = fixture(dataDir)
+  const prompts = []
+  const images = {
+    create: async (opts) => {
+      prompts.push(opts.prompt)
+      const file = path.join(dataDir, `${opts.name.replaceAll(' ', '_')}.png`)
+      fs.writeFileSync(file, opts.name)
+      return { id: opts.name, status: 'running', files: [] }
+    },
+    get: async (id) => ({ id, status: 'success', model: 'zimage', files: [path.join(dataDir, `${id.replaceAll(' ', '_')}.png`)] })
+  }
+  const boards = new Storyboards({ films: () => productions, images: () => images, pollMs: 1 })
+  await boards.generate(filmId, { model: 'zimage' })
+  while (boards.running.has(filmId)) await wait(5)
+  assert.equal(boards.get(filmId).images.filter((item) => item.status === 'ready').length, 3)
+  // pretend the first image was drawn before the previz style existed, with the old realistic prompt stored on it
+  const first = boards.get(filmId).images[0]
+  productions.patch(filmId, (film) => {
+    delete film.storyboard.images[first.beatId].style
+    film.storyboard.images[first.beatId].prompt = 'A cinematic, naturalistic storyboard reference image.'
+  })
+  const view = boards.get(filmId)
+  assert.equal(view.images[0].status, 'stale', 'an old-style image is stale even though the story did not change')
+  assert.equal(view.images.filter((item) => item.status === 'ready').length, 2)
+  assert.match(view.images[0].prompt, /Blender viewport playblast/, 'regenerating uses the current style words, not the stored old prompt')
+  assert.throws(() => boards.approve(filmId, { beatId: first.beatId }), /stale/)
+  await boards.generate(filmId, { model: 'zimage', beatIds: [first.beatId] })
+  while (boards.running.has(filmId)) await wait(5)
+  assert.equal(boards.get(filmId).images[0].status, 'ready')
+  assert.match(prompts.at(-1), /Blender viewport playblast/, 'the image model is called with the fresh previz prompt, never the stored old one')
+  assert.match(prompts.at(-1), /never real humans/)
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('the beat animatic plan holds each image for exactly its beat length, scoped as asked', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-storyboard-animatic-'))
+  const { productions, filmId } = fixture(dataDir) // one 6s shot, three beats: 0-1.5, 1.5-4, 4-6
+  const images = {
+    create: async (opts) => {
+      const file = path.join(dataDir, `${opts.name.replaceAll(' ', '_')}.png`)
+      fs.writeFileSync(file, opts.name)
+      return { id: opts.name, status: 'running', files: [] }
+    },
+    get: async (id) => ({ id, status: 'success', model: 'zimage', files: [path.join(dataDir, `${id.replaceAll(' ', '_')}.png`)] })
+  }
+  const boards = new Storyboards({ films: () => productions, images: () => images, pollMs: 1 })
+  await boards.generate(filmId, { model: 'zimage' })
+  while (boards.running.has(filmId)) await wait(5)
+  const film = productions.get(filmId)
+
+  const all = beatAnimaticPlan(film)
+  assert.equal(all.length, 3)
+  assert.deepEqual(all.map((s) => s.seconds), [1.5, 2.5, 2], 'each beat holds for exactly its own length')
+  assert.deepEqual(all.map((s) => s.at), [0, 1.5, 4], 'the beats play back to back in story order')
+  assert.ok(all.every((s) => s.image && fs.existsSync(s.image)), 'the generated beat images are used')
+  assert.equal(all[0].beat, 1)
+  assert.ok(beatAnimaticPlan(film, { shotId: film.scenes[0].shots[0].id }).length === 3)
+  assert.equal(beatAnimaticPlan(film, { sceneId: 'no-such-scene' }).length, 0)
+  assert.equal(beatAnimaticPlan(film, { actId: film.acts[0].id }).length, 3)
+  assert.equal(beatAnimaticPlan(film, { actId: 'no-such-act' }).length, 0)
+
+  // a beat with no image of its own falls back to the shot's sketch, then to a dark card
+  productions.patch(filmId, (f) => {
+    delete f.storyboard.images[all[1].beatId]
+  })
+  const withGap = beatAnimaticPlan(productions.get(filmId))
+  assert.equal(withGap[1].image, null, 'no image: the dark card carries the action words')
+  assert.equal(withGap[1].action.length > 0, true)
+
+  // without the desktop's ffmpeg the animatic says so
+  await assert.rejects(() => boards.animatic(filmId), /needs Techlit Studio/)
+  fs.rmSync(dataDir, { recursive: true, force: true })
 })
 
 const python = spawnSync('python3', ['test/blender_storyboard.py'], { encoding: 'utf8' })

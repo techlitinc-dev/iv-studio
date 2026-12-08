@@ -36,6 +36,7 @@ import DirectorPage from './components/Director'
 import OvernightQueue from './components/OvernightQueue'
 import StoryExplorer from './components/StoryExplorer'
 import StoryBuilder from './components/StoryBuilder'
+import LookDev from './components/LookDev'
 import Flows from './components/Flows'
 import AnimalCam from './components/AnimalCam'
 import Effects from './components/Effects'
@@ -80,6 +81,7 @@ const SECTIONS = {
     ['queue', 'Render queue'],
     ['projects', 'Projects'],
     ['storybuilder', 'Story Builder'],
+    ['lookdev', 'Look Dev'],
     ['story', 'Story explorer'],
     ['library', 'Shots'],
     ['edits', 'Edit'],
@@ -753,6 +755,7 @@ export default function App() {
         {page === 'shot' && projectId && <Shot key={projectId} projectId={projectId} {...ctx} />}
         {page === 'projects' && <ProjectsList {...ctx} />}
         {page === 'storybuilder' && <StoryBuilder {...ctx} />}
+        {page === 'lookdev' && <LookDev {...ctx} />}
         {page === 'storymap' && storyMapOf && <StoryMap key={`${storyMapOf.kind}:${storyMapOf.id}`} kind={storyMapOf.kind} id={storyMapOf.id} {...ctx} />}
         {page === 'project' && productionId && <ProjectPage key={productionId} productionId={productionId} {...ctx} />}
         {page === 'sequences' && <SequenceList {...ctx} />}

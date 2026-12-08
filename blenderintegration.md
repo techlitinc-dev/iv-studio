@@ -373,7 +373,7 @@ This additive manifest links approved low-cost storyboard images to the same fil
 
 Rules:
 
-- One approved image per beat is the default. Missing/stale images carry an explicit status and export warning; never substitute another beat's image.
+- One image per beat is the default. Every current beat image travels — approved or draft — with its `status` saying which; the VSE reference labels drafts. Missing/stale images carry an explicit status and export warning; never substitute another beat's image.
 - `beatId`, `sourceFingerprint`, and `imageRevision` drive cache invalidation and VSE reconciliation. Reordering does not change them.
 - `modelBatches` records actual provenance. Changing models affects only newly generated images.
 - Prompts, action, camera, performance, continuity, and secondary-motion notes are metadata, not burned into the pixels.

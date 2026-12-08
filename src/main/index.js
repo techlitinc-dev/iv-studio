@@ -49,6 +49,7 @@ import { ClayPreviz } from '../service/claypreviz'
 import { Blender } from '../service/blender'
 import { BlenderMcp } from '../service/blenderMcp'
 import { Storyboards } from '../service/storyboard'
+import { LookDev } from '../service/lookdev'
 import { Preproductions } from '../service/preproduction'
 import { buildReviewDocument } from '../service/review-document'
 import { writeReviewPdf } from '../service/review-pdf'
@@ -1474,12 +1475,27 @@ app.whenReady().then(() => {
     films: () => productions,
     designerReady: () => !!findHermes(),
     onChange: (operation) => send('blender-mcp:changed', operation),
+    onEnvProgress: (progress) => send('blender-mcp:envProgress', progress),
     onPower: (active) => {
       if (active && blenderAwake === null) blenderAwake = powerSaveBlocker.start('prevent-app-suspension')
       if (!active && blenderAwake !== null) (powerSaveBlocker.stop(blenderAwake), (blenderAwake = null))
     }
   })
   handle('blender-mcp:start', (filmId, opts) => blenderMcp.start(filmId, opts))
+  handle('blender-mcp:export-kit', (filmId, opts) => blenderMcp.exportAgentKit(filmId, opts))
+  handle('blender-mcp:environments', (filmId) => blenderMcp.environments(filmId))
+  handle('blender-mcp:build-environment', (filmId, location) => blenderMcp.buildEnvironment(filmId, location))
+  handle('blender-mcp:use-environment', async (filmId, location) => {
+    const r = await dialog.showOpenDialog(win, { title: `Choose the .blend to use as ${location}’s environment`, properties: ['openFile'], filters: [{ name: 'Blender scene', extensions: ['blend'] }] })
+    if (r.canceled || !r.filePaths[0]) return null
+    return blenderMcp.useEnvironmentFile(filmId, location, r.filePaths[0])
+  })
+  handle('blender-mcp:remove-environment', (filmId, location) => blenderMcp.removeEnvironment(filmId, location))
+  handle('blender-mcp:import-design', async (filmId) => {
+    const r = await dialog.showOpenDialog(win, { title: 'Import a scene design from an external agent', properties: ['openFile'], filters: [{ name: 'Scene design', extensions: ['json'] }] })
+    if (r.canceled || !r.filePaths[0]) return null
+    return blenderMcp.importDesign(filmId, r.filePaths[0])
+  })
   handle('blender-mcp:get', (id, opts = null) => opts ? blenderMcp.read(id, opts) : blenderMcp.get(id))
   handle('blender-mcp:validate', (id, opts) => blenderMcp.validate(id, opts))
   handle('blender-mcp:list', (opts) => blenderMcp.list(opts))
@@ -1492,7 +1508,7 @@ app.whenReady().then(() => {
   handle('blender-mcp:open-report', (id) => { const report = blenderMcp.get(id).report; return report?.html ? shell.openPath(report.html) : '' })
   handle('blender-mcp:folders', () => ({ exports: blenderMcpProcess.exportsDir, operations: blenderMcp.dir, reports: blenderMcp.reportsDir, designs: blenderMcp.designs.dir, assets: blenderMcp.designs.assetsDir, manualExports: blender.exportsDir }))
   let blenderHermes = null
-  const BLENDER_TOOL_RULES = `You are Hermes, the scene designer inside Techlit Studio. Build Blender previz only through iv-studio MCP structured JSON tools. Never write Python, scripts, scene-design files or code of any kind. Tool discipline: call exactly ONE tool per turn, always with the tool's own name and every required argument filled in — never batch several calls into one, never send a call without a name. begin_scene returns a designId: keep it and pass that exact designId to every design tool (set_environment, create_terrain, create_objects, create_curve, scatter_objects, create_placeholder, create_camera, set_camera_preset, frame_subject, set_beat, add_audio_strip, add_text_strip, write_text_block). If a call is rejected for missing arguments, read the schema in the error and immediately call the same tool again with every required field. Inspect get_film and get_storyboard first. The supplied filmId, sceneIds and shotIds are authoritative; never substitute another scene or build the whole film for a scene-specific request. For each scene call begin_scene, then design a detailed location with set_environment, create_terrain, create_objects, create_curve and scatter_objects as appropriate. Use create_placeholder only for named characters in the story; a character-less scene must contain no figures. Placeholders need role colors, labels, poses and timed walk paths. Give every shot/beat an explicit camera with create_camera, set_camera_preset or frame_subject, then call set_beat with exact inclusive local frames. Add dialogue, music, ambience and SFX with add_audio_strip when supplied, and direction with add_text_strip. Write a detailed SCENE_BRIEF with story context, location, set inventory, characters, camera plan, beats, audio and continuity. Preserve recurring locations using list_scene_assets, save_scene_asset and append_scene_asset. Never approve storyboards, start final AI video renders, delete files or spend money unless explicitly asked.`
+  const BLENDER_TOOL_RULES = `You are Hermes, the scene designer inside Techlit Studio. Build Blender previz only through iv-studio MCP structured JSON tools. Never write Python, scripts, scene-design files or code of any kind. Tool calling: your tools are deferred behind discovery — never call a bare name like get_film directly. First call tool_search for the tool you need (search "get_film", "begin_scene", "create_placeholder"…), then invoke it through tool_call with the EXACT full name tool_search returned (for example mcp__editor_iv_studio_e6c8436a__get_film). The mcp__<server>__ prefix is the same for every tool in this session: once tool_search has shown you one full name, build the others from it (mcp__<server>__begin_scene, mcp__<server>__set_beat, …) instead of searching again. Tool discipline: call exactly ONE tool per turn, always with the tool's full prefixed name and every required argument filled in — never batch several calls into one, never send a call without a name. begin_scene returns a designId: keep it and pass that exact designId to every design tool (set_environment, create_terrain, create_objects, create_curve, scatter_objects, create_placeholder, create_camera, set_camera_preset, frame_subject, set_beat, add_audio_strip, add_text_strip, write_text_block). If a call is rejected for missing arguments, read the schema in the error and immediately call the same tool again with every required field. If a call is rejected as an unknown tool name, you used a bare name: find the full name with tool_search and retry through tool_call. Inspect get_film and get_storyboard first. The storyboard is the visual contract for the previz: its cast list assigns every character a placeholder colour (the same colour the reference images draw them in) — give each create_placeholder exactly that colour and never recolour or swap characters; match each beat's framing, camera and staging as the storyboard states them, never invent different blocking. The supplied filmId, sceneIds and shotIds are authoritative; never substitute another scene or build the whole film for a scene-specific request. For each scene call begin_scene, then design a detailed location with set_environment, create_terrain, create_objects, create_curve and scatter_objects as appropriate. Use create_placeholder only for named characters in the story; a character-less scene must contain no figures. Placeholders need role colors, labels, poses and timed walk paths. Give every shot/beat an explicit camera with create_camera, set_camera_preset or frame_subject, then call set_beat with exact inclusive local frames. Add dialogue, music, ambience and SFX with add_audio_strip when supplied, and direction with add_text_strip. Write a detailed SCENE_BRIEF with story context, location, set inventory, characters, camera plan, beats, audio and continuity. Preserve recurring locations using list_scene_assets, save_scene_asset and append_scene_asset. Never approve storyboards, start final AI video renders, delete files or spend money unless explicitly asked.`
   const BLENDER_HERMES_PROMPT = `${BLENDER_TOOL_RULES} For this interactive build, finish the design with write_text_block, call save_blend (render only when requested), poll get_blender_build until complete, then validate_scene and render_preview for start/middle/end review. If validation fails, make targeted JSON design revisions and save a new revision; never overwrite user-edited files. Finish with the operation id, design id, .blend files, previews and warnings.`
   const BLENDER_QUEUE_PROMPT = `${BLENDER_TOOL_RULES} You are designing exactly one scene in an unattended serial queue. The desktop process will save, validate and render it after your turn. Do NOT call save_blend, render_scene, build_blender_scene, queue_overnight, cancel or resume tools. Finish only after begin_scene and all environment, object, placeholder, camera, beat, audio and SCENE_BRIEF design calls are complete. Return the designId and a short scene inventory.`
   const runBlenderHermes = (idea, systemPrompt, onDone = null) => {
@@ -1621,7 +1637,8 @@ app.whenReady().then(() => {
   handle('features:planAll', (id, opts) => features.planAll(id, opts))
   ivWorkspace = workspaceHost({appId:'studio',dataDir:DATA,disabled:INCOGNITO,receive:(h,w)=>receiveStudio(h,w,productions)})
   ivWorkspace.capture(pendingWorkspaceArgs);ivWorkspace.ready()
-  const storyboards = new Storyboards({ films: () => productions, images: () => images, onChange: () => send('storyboard:changed', {}) })
+  const storyboards = new Storyboards({ films: () => productions, images: () => images, edits, onChange: () => send('storyboard:changed', {}) })
+  const lookdev = new LookDev({ films: () => productions, images: () => images, onChange: () => send('lookdev:changed', {}) })
   const preproductions = new Preproductions({ dataDir: DATA, productions, characters: () => studio.characters() })
   handle('preproduction:pick', async (directory = false) => {
     if (TEST_COPY && process.env.IV_STUDIO_PREPRODUCTION_PICK) return process.env.IV_STUDIO_PREPRODUCTION_PICK
@@ -1678,6 +1695,25 @@ app.whenReady().then(() => {
   handle('storyboard:cancel', (filmId) => storyboards.cancel(filmId))
   handle('storyboard:approve', (filmId, opts) => storyboards.approve(filmId, opts))
   handle('storyboard:useImage', (filmId, beatId) => storyboards.useImage(filmId, beatId))
+  handle('storyboard:animatic', (filmId, scope) => storyboards.animatic(filmId, scope))
+  handle('storyboard:saveAnimatic', async (file) => {
+    if (!file || !fs.existsSync(file)) throw new Error('Make the animatic first.')
+    const r = await dialog.showSaveDialog(win, { title: 'Export the animatic as MP4', defaultPath: path.join(app.getPath('videos'), path.basename(file)), filters: [{ name: 'MP4 video', extensions: ['mp4'] }] })
+    if (r.canceled || !r.filePath) return null
+    fs.copyFileSync(file, r.filePath)
+    return r.filePath
+  })
+  handle('lookdev:status', () => lookdev.status())
+  handle('lookdev:get', (filmId) => lookdev.get(filmId))
+  handle('lookdev:setSource', (filmId, beatId, file) => lookdev.setSource(filmId, beatId, file))
+  handle('lookdev:updateBeat', (filmId, beatId, patch) => lookdev.updateBeat(filmId, beatId, patch))
+  handle('lookdev:refinePrompt', (filmId, beatId) => lookdev.refinePrompt(filmId, beatId))
+  handle('lookdev:addRef', (filmId, beatId, file) => lookdev.addRef(filmId, beatId, file))
+  handle('lookdev:removeRef', (filmId, beatId, file) => lookdev.removeRef(filmId, beatId, file))
+  handle('lookdev:generate', (filmId, beatId) => lookdev.generate(filmId, beatId))
+  handle('lookdev:cancel', (filmId) => lookdev.cancel(filmId))
+  handle('lookdev:approve', (filmId, beatId, index) => lookdev.approve(filmId, beatId, index))
+  handle('lookdev:useImage', (filmId, beatId) => lookdev.useImage(filmId, beatId))
   handle('productions:list', () => productions.list())
   handle('productions:get', (id) => productions.view(id))
   handle('productions:create', (opts) => productions.create(opts))

@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import { MOVEMENTS, PACES, SHOT_SIZES, cameraText, normalizeFraming } from './camera.js'
 import { cleanIntent, cleanLocks, cleanMotionStyle, DEFAULT_MOTION_STYLE, motionPhrase } from './contract.js'
 import { isPrevis, previsWords } from './staging.js'
-import { normalizeBeats } from './storyOperations.js'
+import { beatFingerprint, normalizeBeats } from './storyOperations.js'
 
 export const REF2VA_LIMITS = { total: 12, picture: 9, video: 3, audio: 3 }
 
@@ -239,15 +239,35 @@ export function collectStoryBuilderReferences({
     }
   }
 
-  // 5. Additional storyboard beat images (beyond the shot sketch)
+  // 5. Additional storyboard beat images (beyond the shot sketch). An approved Look Development frame
+  // (src/service/lookdev.js) wins over the storyboard draft for the same beat: it already carries the final
+  // character appearance, environment, materials, lighting and colour palette. Stale frames are never sent.
   const boardImages = film.storyboard?.images || {}
+  const lookImages = film.lookdev?.beats || {}
+  const normBeats = normalizeBeats(shot)
   const beatSources = Array.isArray(shot.beats) && shot.beats.length ? shot.beats : beats
   beatSources.forEach((beat, idx) => {
-    const img = boardImages[beat?.id] || boardImages[beats[idx]?.id]
     const cleanBeat = beats[idx] || beat
+    const from = cleanBeat.from ?? beat.from
+    const to = cleanBeat.to ?? beat.to
+    const norm = normBeats[idx]
+    const look = norm && lookImages[norm.id]
+    const lookItem = look && look.approved != null ? look.history?.[look.approved] : null
+    const lookFile = lookItem && norm && lookItem.sourceFingerprint === beatFingerprint(shot, norm) && exists(lookItem.file) ? lookItem.file : null
+    if (lookFile) {
+      addPicture(lookFile, {
+        role: 'beatImage',
+        look: true,
+        beatIndex: idx + 1,
+        from,
+        to,
+        action: cleanBeat.action || beat.action || '',
+        roleHint: `approved look development frame for beat ${idx + 1} (${fmtSec(from)}s-${fmtSec(to)}s): the final character appearance, environment, materials, lighting and colour palette${cleanBeat.action || beat.action ? `; ${trimDot(cleanBeat.action || beat.action)}` : ''}`
+      })
+      return
+    }
+    const img = boardImages[beat?.id] || boardImages[beats[idx]?.id]
     if (img?.status === 'ready' && exists(img.file)) {
-      const from = cleanBeat.from ?? beat.from
-      const to = cleanBeat.to ?? beat.to
       addPicture(img.file, {
         role: 'beatImage',
         beatIndex: idx + 1,
@@ -416,8 +436,13 @@ export function buildStoryBuilderRef2VAPrompt({
     retentionLines.push(`${sketchPic.tag} ([Shot 1] opening frame): fully_preserved - anchors the opening composition and spatial layout at 0.00 seconds.`)
   }
   for (const bp of beatPics) {
-    subjectDefs.push(`${bp.tag} is the storyboard reference for beat ${bp.beatIndex} (${fmtSec(bp.from)}s-${fmtSec(bp.to)}s)${bp.action ? `: ${trimDot(bp.action)}` : ''}.`)
-    retentionLines.push(`${bp.tag} (beat ${bp.beatIndex} composition): partially_preserved - guides character pose and framing target during ${fmtSec(bp.from)}s-${fmtSec(bp.to)}s while keeping continuous live motion.`)
+    if (bp.look) {
+      subjectDefs.push(`${bp.tag} is the approved look development frame for beat ${bp.beatIndex} (${fmtSec(bp.from)}s-${fmtSec(bp.to)}s): the final character appearance, environment, materials, lighting and colour palette.`)
+      retentionLines.push(`${bp.tag} (beat ${bp.beatIndex} look): fully_preserved - preserves the approved character appearance, wardrobe, environment materials, lighting and colour palette${videoRef ? ` while the motion, camera and timing follow ${videoRef.tag}` : ''}.`)
+    } else {
+      subjectDefs.push(`${bp.tag} is the storyboard reference for beat ${bp.beatIndex} (${fmtSec(bp.from)}s-${fmtSec(bp.to)}s)${bp.action ? `: ${trimDot(bp.action)}` : ''}.`)
+      retentionLines.push(`${bp.tag} (beat ${bp.beatIndex} composition): partially_preserved - guides character pose and framing target during ${fmtSec(bp.from)}s-${fmtSec(bp.to)}s while keeping continuous live motion.`)
+    }
   }
 
   // 2. Location subject

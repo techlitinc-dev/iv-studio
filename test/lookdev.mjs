@@ -1,0 +1,283 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { Productions } from '../src/service/productions.js'
+import { LookDev, lookdevPrompt } from '../src/service/lookdev.js'
+import { buildTimelineBeats, buildStoryBuilderRef2VAPrompt, collectStoryBuilderReferences } from '../src/service/storybuilder-ref2va.js'
+
+let n = 0
+const ok = async (name, fn) => { await fn(); n++; console.log(`ok  ${name}`) }
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function fixture(dataDir) {
+  const productions = new Productions({ dataDir, studio: () => ({ characters: () => [], gpuBusy: async () => false, createProject: () => ({ id: 'proj1' }), getProject: () => ({}) }), edits: null, localCopy: (f) => f })
+  const film = productions.create({ name: 'Bus Stop', aspect: '16:9', look: { notes: 'rainy naturalism' }, cast: [{ characterId: 'mara', as: 'Mara', outfit: 'yellow raincoat' }], locations: [{ name: 'Bus stop', description: 'wet shelter' }] })
+  productions.editScene(film.id, null, { add: true, heading: 'EXT. BUS STOP - NIGHT', location: 'Bus stop' })
+  const sceneId = productions.get(film.id).scenes[0].id
+  productions.editShot(film.id, sceneId, null, { add: true, action: 'Mara lowers the bag.', camera: 'Medium close-up', seconds: 6 })
+  const shotId = productions.get(film.id).scenes[0].shots[0].id
+  productions.operate(film.id, { type: 'split_beat', sceneId, shotId, beatId: `beat_${shotId}_1`, at: 1.5 })
+  const secondId = productions.get(film.id).scenes[0].shots[0].beats[1].id
+  productions.operate(film.id, { type: 'split_beat', sceneId, shotId, beatId: secondId, at: 4 })
+  const frame = path.join(dataDir, 'blender-beat.png')
+  fs.writeFileSync(frame, 'png-blender-frame')
+  const face = path.join(dataDir, 'face.png')
+  fs.writeFileSync(face, 'png-face')
+  return { productions, filmId: film.id, sceneId, shotId, frame, face }
+}
+
+// a fake image service: MiniMax H3 Image, ready; every create makes `count` files and remembers its options
+function fakeImages(dataDir, made, { ready = true } = {}) {
+  return {
+    status: async () => ({ families: [{ id: 'h3image', label: 'MiniMax H3 Image', ready, edit: ready, models: ready ? ['minimax_h3_image.safetensors'] : [], missing: ready ? [] : ['text encoder qwen3vl_32b_minimax_h3'], sizes: [4, 8, 16], defaultMp: 4, maxRefs: 16, tips: 'Call the pictures <Picture 1>, <Picture 2>.' }] }),
+    create: async (opts) => {
+      const id = `job-${made.length + 1}`
+      made.push({ ...opts, id })
+      return { id, status: 'running', files: [], seed: 4200 + made.length }
+    },
+    get: async (id) => {
+      const job = made.find((m) => m.id === id)
+      const files = Array.from({ length: job.count || 1 }, (_, i) => {
+        const file = path.join(dataDir, `${id}-${i + 1}.png`)
+        if (!fs.existsSync(file)) fs.writeFileSync(file, `${id}-${i + 1}`)
+        return file
+      })
+      return { id, status: 'success', model: job.model, seed: job.seed ?? 4200, files }
+    },
+    cancel: async () => {}
+  }
+}
+
+const beatIds = (lookdev, filmId) => lookdev.get(filmId).acts.flatMap((a) => a.scenes.flatMap((sc) => sc.shots.flatMap((sh) => sh.beats.map((b) => b.beatId))))
+const stepsOf = (lookdev, filmId) => Object.fromEntries(lookdev.get(filmId).acts[0].scenes[0].shots[0].steps.map((s) => [s.id, s.done]))
+
+await ok('the default prompt gives the Blender frame the composition role and bans labels', () => {
+  const film = { name: 'Bus Stop', look: { notes: 'rainy naturalism' }, locations: [] }
+  const prompt = lookdevPrompt(film, { heading: 'EXT. BUS STOP - NIGHT' }, { camera: 'Medium close-up', action: 'Mara waits.' }, { action: 'She lowers the bag.', secondary_motion: { contact: 'bag handles swing once' } })
+  assert.match(prompt, /<Picture 1> is a grey 3D previz frame rendered in Blender/)
+  assert.match(prompt, /keep its exact composition/)
+  assert.match(prompt, /Do not copy its grey materials/)
+  assert.match(prompt, /rainy naturalism/)
+  assert.match(prompt, /bag handles swing once/)
+  assert.match(prompt, /No text, no labels/)
+})
+
+await ok('upload, prompt, LoRAs, refs, generate, history, approve, send — with provenance and steps', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-'))
+  const { productions, filmId, shotId, frame, face } = fixture(dataDir)
+  const made = []
+  const lookdev = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, made), pollMs: 1 })
+  const [first, second] = beatIds(lookdev, filmId)
+
+  // steps: prompt done (the shot has action), everything else waiting
+  assert.deepEqual(stepsOf(lookdev, filmId), { prompt: true, frame: false, generated: false, approved: false, sent: false })
+
+  // generating without the uploaded Blender frame is refused
+  await assert.rejects(() => lookdev.generate(filmId, first), /Upload the beat’s Blender frame/)
+
+  // the user's own prompt, LoRAs, size, count, seed and an extra reference are saved on the beat
+  lookdev.setSource(filmId, first, frame)
+  lookdev.setSource(filmId, second, frame)
+  lookdev.setSource(filmId, beatIds(lookdev, filmId)[2], frame)
+  lookdev.updateBeat(filmId, first, { prompt: '<Picture 1> is fully preserved. Make it a rainy night film frame.', loras: [{ name: 'film_look.safetensors', strength: 0.8 }], megapixels: 8, count: 2, seed: 77 })
+  lookdev.addRef(filmId, first, face)
+  let view = lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0]
+  assert.equal(view.customPrompt, true)
+  assert.deepEqual(view.loras, [{ name: 'film_look.safetensors', strength: 0.8 }])
+  assert.deepEqual(view.refs, [face])
+  assert.equal(stepsOf(lookdev, filmId).frame, true)
+
+  // generate: MiniMax H3 Image edit, the Blender frame first, then the references
+  await lookdev.generate(filmId, first)
+  while (lookdev.running.size) await wait(5)
+  const job = made[0]
+  assert.equal(job.mode, 'edit')
+  assert.equal(job.model, 'minimax_h3_image.safetensors')
+  assert.deepEqual(job.refs, [frame, face])
+  assert.equal(job.megapixels, 8)
+  assert.equal(job.count, 2)
+  assert.equal(job.seed, 77)
+  assert.equal(job.aspect, '16:9')
+  assert.equal(job.keepAspect, true, 'an edit keeps the film’s shape')
+  assert.deepEqual(job.loras, [{ name: 'film_look.safetensors', strength: 0.8 }])
+  view = lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0]
+  assert.equal(view.status, 'ready')
+  assert.equal(view.history.length, 2)
+  assert.ok(view.history.every((h) => h.seed === 77 && h.model === 'minimax_h3_image.safetensors' && h.sha256 && h.source === frame && h.sourceFingerprint))
+
+  // a second run appends: earlier images stay, and can be references for the next run
+  lookdev.addRef(filmId, first, view.history[0].file)
+  await lookdev.generate(filmId, first)
+  while (lookdev.running.size) await wait(5)
+  view = lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0]
+  assert.equal(view.history.length, 4, 'nothing is deleted')
+  assert.deepEqual(made[1].refs, [frame, face, view.history[0].file])
+
+  // approve one, send it: it becomes the shot's opening frame in Create, and the steps move on
+  lookdev.approve(filmId, first, 3)
+  const used = lookdev.useImage(filmId, first)
+  assert.equal(productions.get(filmId).scenes[0].shots[0].sketch, used.file)
+  productions.operate(filmId, { type: 'update_shot', sceneId: view.sceneId, shotId, expectedRevision: productions.get(filmId).revision, patch: { prompt: 'integrated_multimodal_description: [Shot 1] Mara lowers the bag.' } })
+  const request = await productions.createRequest(filmId, shotId)
+  assert.equal(request.request.mode, 'frames')
+  assert.equal(request.request.media[0].file, used.file)
+  const steps = stepsOf(lookdev, filmId)
+  assert.equal(steps.approved, false, 'the other beats are not approved yet')
+  assert.equal(steps.sent, false)
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('all five steps turn done as every beat of the shot advances', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-steps-'))
+  const { productions, filmId, frame } = fixture(dataDir)
+  const made = []
+  const lookdev = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, made), pollMs: 1 })
+  const ids = beatIds(lookdev, filmId)
+  assert.deepEqual(stepsOf(lookdev, filmId), { prompt: true, frame: false, generated: false, approved: false, sent: false })
+  assert.equal(lookdev.get(filmId).acts[0].scenes[0].shots[0].video, 'draft', 'the dashboard reads the shot’s video status')
+  for (const id of ids) lookdev.setSource(filmId, id, frame)
+  assert.equal(stepsOf(lookdev, filmId).frame, true)
+  for (const id of ids) {
+    await lookdev.generate(filmId, id)
+    while (lookdev.running.size) await wait(5)
+  }
+  assert.equal(stepsOf(lookdev, filmId).generated, true)
+  for (const id of ids) lookdev.approve(filmId, id, 0)
+  assert.equal(stepsOf(lookdev, filmId).approved, true)
+  for (const id of ids) lookdev.useImage(filmId, id)
+  assert.equal(stepsOf(lookdev, filmId).sent, true)
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('editing a beat stales its images: they stay for reference but cannot be approved or sent', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-stale-'))
+  const { productions, filmId, sceneId, shotId, frame } = fixture(dataDir)
+  const made = []
+  const lookdev = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, made), pollMs: 1 })
+  const [first] = beatIds(lookdev, filmId)
+  lookdev.setSource(filmId, first, frame)
+  await lookdev.generate(filmId, first)
+  while (lookdev.running.size) await wait(5)
+  lookdev.approve(filmId, first, 0)
+  productions.operate(filmId, { type: 'update_beat', sceneId, shotId, beatId: first, expectedRevision: productions.get(filmId).revision, patch: { action: 'A changed action.' } })
+  const view = lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0]
+  assert.equal(view.status, 'stale')
+  assert.equal(view.history.length, 2, 'stale images stay visible')
+  assert.equal(stepsOf(lookdev, filmId).generated, false, 'the step timeline asks for a regenerate')
+  assert.throws(() => lookdev.approve(filmId, first, 0), /stale/)
+  assert.throws(() => lookdev.useImage(filmId, first), /Approve an image first|stale/)
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('references are capped at H3 Image’s limit and removable', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-refs-'))
+  const { productions, filmId, face } = fixture(dataDir)
+  const lookdev = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, []), pollMs: 1 })
+  const [first] = beatIds(lookdev, filmId)
+  lookdev.addRef(filmId, first, face)
+  lookdev.addRef(filmId, first, face)
+  assert.equal(lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0].refs.length, 1, 'no duplicates')
+  for (let i = 0; i < 14; i++) {
+    const extra = path.join(dataDir, `extra-${i}.png`)
+    fs.writeFileSync(extra, `png-${i}`)
+    lookdev.addRef(filmId, first, extra)
+  }
+  const last = path.join(dataDir, 'one-too-many.png')
+  fs.writeFileSync(last, 'png')
+  assert.throws(() => lookdev.addRef(filmId, first, last), /up to 16 pictures/)
+  lookdev.removeRef(filmId, first, face)
+  assert.ok(!lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0].refs.includes(face))
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('an unready MiniMax H3 Image says what is missing', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-notready-'))
+  const { productions, filmId, frame } = fixture(dataDir)
+  const lookdev = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, [], { ready: false }), pollMs: 1 })
+  const st = await lookdev.status()
+  assert.equal(st.ready, false)
+  assert.ok(st.missing.length)
+  const [first] = beatIds(lookdev, filmId)
+  lookdev.setSource(filmId, first, frame)
+  await assert.rejects(() => lookdev.generate(filmId, first), /isn't ready/)
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('the approved image wins the Ref2VA beat-image slot; stale ones are never sent', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-ref2va-'))
+  const { productions, filmId, sceneId, shotId, frame } = fixture(dataDir)
+  const made = []
+  const lookdev = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, made), pollMs: 1 })
+  const beatsOf = () => {
+    const film = productions.get(filmId)
+    const shot = film.scenes[0].shots[0]
+    return { film, scene: film.scenes[0], shot, beats: buildTimelineBeats(shot, { defaultSeconds: shot.seconds }) }
+  }
+  const collect = () => {
+    const { film, scene, shot, beats } = beatsOf()
+    return collectStoryBuilderReferences({ film, scene, shot, beats, sketch: null, room: null, location: film.locations[0], video: null, videoKind: null, characterOf: () => null, facePictureOf: () => null })
+  }
+  const [first] = beatIds(lookdev, filmId)
+  lookdev.setSource(filmId, first, frame)
+  await lookdev.generate(filmId, first)
+  while (lookdev.running.size) await wait(5)
+  lookdev.approve(filmId, first, 0)
+  let refs = collect()
+  const lookPic = refs.pictures.find((p) => p.role === 'beatImage' && p.look)
+  assert.ok(lookPic, 'the approved LookDev frame is attached')
+  assert.ok(lookPic.file.endsWith('job-1-1.png'))
+  const prompt = buildStoryBuilderRef2VAPrompt({ film: productions.get(filmId), scene: beatsOf().scene, shot: beatsOf().shot, beats: beatsOf().beats, refs, outside: true })
+  assert.match(prompt, /approved look development frame/)
+  assert.match(prompt, /final character appearance, environment, materials, lighting and colour palette/)
+
+  productions.operate(filmId, { type: 'update_beat', sceneId, shotId, beatId: first, expectedRevision: productions.get(filmId).revision, patch: { action: 'Changed again.' } })
+  refs = collect()
+  assert.ok(!refs.pictures.some((p) => p.look), 'stale LookDev images are never sent to video')
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('Hermes looks at the pictures and rewrites the prompt; cinematography phrases ride along', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-hermes-'))
+  const { productions, filmId, frame, face } = fixture(dataDir)
+  const seen = []
+  const writer = {
+    jpegOf: async ({ file }) => `jpeg:${file}`,
+    localWriterModel: async (_model, opts) => {
+      assert.equal(opts.needsEyes, 'look at the beat’s pictures')
+      return { name: 'qwen3-vl' }
+    },
+    localChat: async (req) => {
+      seen.push(req)
+      return { prompt: '<Picture 1> is fully preserved in composition. A photorealistic rainy night frame, wet shelter glass, Mara in a soaked yellow raincoat, sodium light, film grain.' }
+    }
+  }
+  const lookdev = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, []), pollMs: 1, writer })
+  productions.patch(filmId, (f) => {
+    f.look.notes = 'rainy naturalism'
+  })
+  const [first] = beatIds(lookdev, filmId)
+  await assert.rejects(() => lookdev.refinePrompt(filmId, first), /Upload the beat’s Blender frame/)
+  lookdev.setSource(filmId, first, frame)
+  lookdev.addRef(filmId, first, face)
+  const out = await lookdev.refinePrompt(filmId, first)
+  assert.match(out.prompt, /photorealistic rainy night frame/)
+  const req = seen[0]
+  assert.equal(req.model, 'qwen3-vl')
+  assert.deepEqual(req.messages[0].images, [`jpeg:${frame}`, `jpeg:${face}`], 'Hermes sees the frame first, then the references')
+  assert.match(req.messages[0].content, /EXT\. BUS STOP - NIGHT/)
+  assert.match(req.messages[0].content, /rainy naturalism/)
+  assert.match(req.system, /grey 3D previz frame/)
+  assert.match(req.system, /skin texture, fabric weave/)
+  assert.equal(lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0].prompt, out.prompt, 'the rewritten prompt is saved on the beat')
+
+  // cinematography setups are stored per beat and their phrases live in the prompt
+  const cinema = [{ id: 'kodak-portra', label: 'Kodak Portra', snippet: 'shot on Kodak Portra 800, soft grain' }]
+  lookdev.updateBeat(filmId, first, { cinema, prompt: `${out.prompt} shot on Kodak Portra 800, soft grain` })
+  const view = lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0]
+  assert.deepEqual(view.cinema, cinema)
+  assert.match(view.prompt, /Kodak Portra 800/)
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+console.log(`\n${n} ok`)

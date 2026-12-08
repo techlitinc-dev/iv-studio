@@ -25,6 +25,9 @@ import bpy
 from mathutils import Matrix, Quaternion, Vector
 
 FPS = 24
+CHARACTERS_ON = True  # bundle.json "characters": false builds the scene without mannequins/placeholders
+ENVIRONMENT_ONLY = False  # bundle.json "environmentOnly": true builds just the set, as a reusable environment
+ENVIRONMENT_LINKED = False  # bundle carries environment.blend: the set is linked, not rebuilt
 SIZES = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720), "4:3": (880, 660), "3:4": (660, 880), "3:2": (900, 600), "2:3": (600, 900), "21:9": (1024, 440)}
 LENS_MM = {"wide": 24, "normal": 35, "medium": 50, "close": 65, "long": 85}
 HEIGHTS = {"eye": 1.6, "low": 0.9, "high": 2.4}
@@ -1050,7 +1053,18 @@ def pose_placeholder(root, pose, facing=None):
 
 
 def scene3d_dir():
-    return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "characters", "scene3d"))
+    """The bundled characters/poses. Bundles run a copy of this script, so its own folder is only one
+    candidate: the launcher passes IVS_SCENE3D_DIR; a source checkout keeps them beside blender/."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.environ.get("IVS_SCENE3D_DIR"),
+        os.path.normpath(os.path.join(here, "..", "characters", "scene3d")),
+        os.path.join(here, "scene3d"),
+    ]
+    for candidate in candidates:
+        if candidate and os.path.exists(os.path.join(candidate, "manifest.json")):
+            return candidate
+    return candidates[0] or candidates[1]
 
 
 def resolve_character_model(model):
@@ -1291,8 +1305,10 @@ def compose_camera_for(cameras, shot, beat, label, used):
     return cam
 
 
-def build_compose(scene_data, compose, collection):
-    """Interpret the agent's JSON design literally; no keyword-based set decisions."""
+def build_compose(scene_data, compose, collection, set_parts=True):
+    """Interpret the agent's JSON design literally; no keyword-based set decisions.
+    set_parts=False (a saved environment is linked): only the world's light, the placeholders and the
+    cameras build — the set itself comes from the linked environment."""
     created = []
     env = dict(compose.get("environment") or {})
     preset = str(env.get("timeOfDay") or "").upper()
@@ -1300,7 +1316,7 @@ def build_compose(scene_data, compose, collection):
         env = {"skyColor": [0.025, 0.035, 0.08, 1], "skyStrength": 0.18, "sunEnergy": 0.25, "sunColor": [0.45, 0.58, 1.0], **env}
     elif preset == "GOLDEN":
         env = {"skyColor": [0.65, 0.36, 0.18, 1], "skyStrength": 0.65, "sunEnergy": 2.2, "sunRotation": [72, 0, 35], "sunColor": [1.0, 0.58, 0.28], **env}
-    if env.get("ground") is not False:
+    if env.get("ground") is not False and set_parts:
         ground = compose_shape({"name": "Ground", "shape": "plane", "scale": [float(env.get("groundSize") or 60)] * 3, "color": env.get("groundColor") or [0.50, 0.50, 0.52, 1]}, collection)
         created.append(ground)
     world = bpy.context.scene.world or bpy.data.worlds.new("IVS_World")
@@ -1324,21 +1340,22 @@ def build_compose(scene_data, compose, collection):
     if env.get("fogDensity"):
         world.mist_settings.use_mist = True
         world.mist_settings.intensity = min(1.0, float(env["fogDensity"]))
-    for spec in compose.get("objects") or []:
+    for spec in (compose.get("objects") or []) if set_parts else []:
         created.append(compose_shape(spec, collection))
-    for spec in compose.get("curves") or []:
+    for spec in (compose.get("curves") or []) if set_parts else []:
         created.append(compose_curve(spec, collection))
-    for spec in compose.get("terrains") or []:
+    for spec in (compose.get("terrains") or []) if set_parts else []:
         created.append(compose_terrain(spec, collection))
-    for spec in compose.get("scatters") or []:
+    for spec in (compose.get("scatters") or []) if set_parts else []:
         created.extend(compose_scatter(spec, collection))
-    for spec in compose.get("setPieces") or []:
+    for spec in (compose.get("setPieces") or []) if set_parts else []:
         created.append(compose_setpiece(spec, collection))
-    for spec in compose.get("vehicles") or []:
+    for spec in (compose.get("vehicles") or []) if set_parts else []:
         created.append(compose_vehicle(spec, collection))
-    for spec in compose.get("placeholders") or []:
-        created.append(compose_placeholder(spec, collection))
-    cameras = [compose_camera({**spec, "index": i}, collection) for i, spec in enumerate(compose.get("cameras") or [])]
+    if CHARACTERS_ON:
+        for spec in compose.get("placeholders") or []:
+            created.append(compose_placeholder(spec, collection))
+    cameras = [] if ENVIRONMENT_ONLY else [compose_camera({**spec, "index": i}, collection) for i, spec in enumerate(compose.get("cameras") or [])]
     return created, cameras
 
 
@@ -1658,24 +1675,38 @@ def render_with_fallback(scene, **kwargs):
                 raise
 
 
-def add_sketch(shot, label, index, collection):
-    """The shot's storyboard sketch as an image empty in a row behind the stage: the reference you
-    design the set against. Empties never render."""
-    sketch = shot.get("sketch")
-    if not (sketch and os.path.exists(sketch)):
-        return
+def add_beat_references(shot, label, collection, beats):
+    """The shot's Story Builder 3D-previz beat images as a row of image empties behind the stage — the
+    reference the set and blocking are matched against. Never the old shot sketch. Empties never render."""
+    placed = 0
+    for k, beat in enumerate(beats or []):
+        image = beat.get("image")
+        if not (image and os.path.exists(image)):
+            continue
+        try:
+            img = bpy.data.images.load(image, check_existing=True)
+        except Exception:
+            continue
+        empty = bpy.data.objects.new(f"BeatRef_{label}_{k + 1}", None)
+        empty.empty_display_type = "IMAGE"
+        empty.data = img
+        empty.empty_display_size = 1.4
+        empty.location = (-12.0 + ((index_slot(label) + k) % 10) * 2.8, 7.0, 1.7 + (index_slot(label) + k) // 10 * 1.8)
+        empty["ivs_shot_id"] = shot.get("id") or ""
+        empty["ivs_beat_id"] = beat.get("beatId") or ""
+        empty["ivs_label"] = label
+        empty["ivs_beat_frames"] = f"{beat.get('fromFrame')}-{beat.get('toFrame')}"
+        collection.objects.link(empty)
+        placed += 1
+    return placed
+
+
+def index_slot(label):
+    """A stable small integer per shot label, so reference rows don't overlap between shots."""
     try:
-        img = bpy.data.images.load(sketch, check_existing=True)
-    except Exception:
-        return
-    empty = bpy.data.objects.new(f"Sketch_{label}", None)
-    empty.empty_display_type = "IMAGE"
-    empty.data = img
-    empty.empty_display_size = 1.4
-    empty.location = (-12.0 + (index % 10) * 2.8, 7.0, 1.7)
-    empty["ivs_shot_id"] = shot.get("id") or ""
-    empty["ivs_label"] = label
-    collection.objects.link(empty)
+        return int(str(label).split(".")[0]) * 3
+    except (ValueError, IndexError):
+        return 0
 
 
 def add_prompt_block(shot, label, cam):
@@ -1894,7 +1925,8 @@ def add_storyboard_reference(bundle, shots=None):
                 if not path.startswith(os.path.abspath(bundle) + os.sep) or not os.path.isfile(path):
                     log(f"WARN storyboard image is missing or outside the bundle: {image}")
                 else:
-                    strip = strips.new_image(f"{shot.get('shotId')} · {beat_id}", path, 1, start)
+                    draft = " · DRAFT" if beat.get("status") == "draft" else ""
+                    strip = strips.new_image(f"{shot.get('shotId')} · {beat_id}{draft}", path, 1, start)
                     strip.frame_final_end = end
                     strip["ivs_beat_id"] = beat_id
                     strip["ivs_scene_id"] = shot.get("sceneId") or ""
@@ -1944,21 +1976,71 @@ def add_act_markers(scene, film, shots):
 
 def build(film, bundle=None, only=None):
     """Build the fixed executor's interpretation of a scene's JSON design, or the legacy story blockout."""
-    global FPS
+    global FPS, CHARACTERS_ON, ENVIRONMENT_ONLY, ENVIRONMENT_LINKED
     scene = bpy.context.scene
     scene.name = str(film.get("name") or "Film")[:60]
     scene["ivs_bundle"] = bundle or ""
     scene["ivs_film_id"] = film.get("id") or ""
+    # bundle flags: characters off builds without people; environmentOnly builds just the set (a reusable
+    # environment); an environment.blend in the bundle is linked instead of rebuilding the set
+    meta = {}
+    if bundle:
+        try:
+            with open(os.path.join(bundle, "bundle.json"), encoding="utf-8") as fh:
+                meta = json.load(fh)
+        except Exception:
+            meta = {}
+    CHARACTERS_ON = meta.get("characters", True) is not False
+    ENVIRONMENT_ONLY = bool(meta.get("environmentOnly"))
+    if ENVIRONMENT_ONLY:
+        CHARACTERS_ON = False
+        log("ENVIRONMENT build — the set only, no people, cameras or beats")
+    elif not CHARACTERS_ON:
+        log("CHARACTERS off — building the scene without mannequins or placeholders")
+    ENVIRONMENT_LINKED = False
+    env_blend = os.path.join(bundle, "environment.blend") if bundle else None
+    if env_blend and os.path.isfile(env_blend) and not ENVIRONMENT_ONLY:
+        try:
+            with bpy.data.libraries.load(env_blend, link=True) as (data_from, data_to):
+                data_to.collections = list(data_from.collections)
+            for col in data_to.collections:
+                if col is not None:
+                    scene.collection.children.link(col)
+            ENVIRONMENT_LINKED = True
+            log("ENVIRONMENT linked from environment.blend — the set is not rebuilt")
+        except Exception as exc:
+            log(f"WARN environment.blend could not be linked: {exc}")
+    # the Story Builder 3D-previz beat images per shot: the only visual reference placed in the scene
+    # (never the old shot sketches)
+    board_refs = {}
+    board_path = os.path.join(bundle, "storyboard.json") if bundle else None
+    if board_path and os.path.exists(board_path):
+        try:
+            with open(board_path, encoding="utf-8") as fh:
+                board = json.load(fh)
+            for shot_entry in board.get("shots") or []:
+                refs = []
+                for beat in shot_entry.get("beats") or []:
+                    image = beat.get("image")
+                    if not image:
+                        continue
+                    p = os.path.abspath(os.path.join(bundle, image))
+                    if p.startswith(os.path.abspath(bundle) + os.sep) and os.path.isfile(p):
+                        refs.append({"image": p, "beatId": beat.get("beatId"), "fromFrame": beat.get("fromFrame"), "toFrame": beat.get("toFrame")})
+                if refs:
+                    board_refs[shot_entry.get("shotId")] = refs
+        except Exception as exc:
+            log(f"WARN storyboard.json could not be read for beat references: {exc}")
     only_compose = (only or {}).get("compose") or (only or {}).get("instructions")
     FPS = int((only_compose or {}).get("fps") or film.get("fps") or 24)
     configure_render(scene, (only_compose or {}).get("aspect") or film.get("aspect") or "16:9")
     for obj in list(scene.objects):
         bpy.data.objects.remove(obj, do_unlink=True)
-    collection = bpy.data.collections.new("IVS_Previz")
+    collection = bpy.data.collections.new("IVS_Environment" if ENVIRONMENT_ONLY else "IVS_Previz")
     scene.collection.children.link(collection)
     environment_scenes = [only] if only is not None else film.get("scenes") or []
     legacy_environments = [data for data in environment_scenes if not (data.get("compose") or data.get("instructions"))]
-    if legacy_environments:
+    if legacy_environments and not ENVIRONMENT_LINKED:
         add_ground(collection, " ".join(scene_text(film, data) for data in legacy_environments))
 
     shots = []
@@ -1974,11 +2056,11 @@ def build(film, bundle=None, only=None):
         scene_start = cursor
         compose = scene_data.get("compose") or scene_data.get("instructions")
         if compose:
-            dressing, designed_cameras = build_compose(scene_data, compose, collection)
+            dressing, designed_cameras = build_compose(scene_data, compose, collection, set_parts=not ENVIRONMENT_LINKED)
         else:
-            dressing, designed_cameras = add_set_dressing(film, scene_data, collection), []
+            dressing, designed_cameras = ([] if ENVIRONMENT_LINKED else add_set_dressing(film, scene_data, collection)), []
         used_cameras = set()
-        for j, shot in enumerate(scene_data.get("shots") or []):
+        for j, shot in enumerate([] if ENVIRONMENT_ONLY else (scene_data.get("shots") or [])):
             frames = max(1, int(round(seconds_of(shot) * FPS)))
             start, end = cursor, cursor + frames - 1
             label = f"{number}.{shot.get('shotNumber') or j + 1}"
@@ -2009,14 +2091,14 @@ def build(film, bundle=None, only=None):
                 cameras.append({**beat, "cameraNote": beat.get("camera") or shot.get("camera") or "", "camera": cam})
             cam = cameras[0]["camera"]
             add_prompt_block(shot, label, cam)
-            add_sketch(shot, label, index, shot_collection)
+            add_beat_references(shot, label, shot_collection, board_refs.get(shot.get("id")))
             marker = scene.timeline_markers.new(f"Shot {label}", frame=start)
             marker.camera = cam
             for beat in cameras[1:]:
                 beat_marker = scene.timeline_markers.new(str(beat.get("id") or "Beat"), frame=beat["start"])
                 beat_marker.camera = beat["camera"]
             people = []
-            if not compose:
+            if not compose and CHARACTERS_ON:
                 for person in (stage.get("people") or [])[:4]:
                     root = add_mannequin(str(person.get("name") or "person"), shot_collection)
                     animate_person(root, person, shot, start, end)
@@ -2024,8 +2106,8 @@ def build(film, bundle=None, only=None):
                         animate_person(root, person, {**shot, "action": beat.get("action") or shot.get("action") or ""}, beat["start"], beat["end"], movement=False)
                     visible_only(root, start, end)
                     people.append(str(person.get("name") or "person"))
-            else:
-                people = [str(person.get("name")) for person in compose.get("placeholders") or []]
+            elif compose:
+                people = [str(person.get("name")) for person in compose.get("placeholders") or []] if CHARACTERS_ON else []
             if "butterfly" in f"{shot.get('action') or ''} {shot.get('staging') or ''}".lower():
                 add_butterfly(label, shot, shot_collection, start, end)
             add_label(label, shot_collection, start, end)

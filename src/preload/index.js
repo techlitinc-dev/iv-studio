@@ -95,7 +95,9 @@ contextBridge.exposeInMainWorld('ivstudio', {
     onPdfProgress: on('preproduction:pdfProgress')
   },
   story: { operate: call('story:operate'), open: call('story:open') },
-  storyboard: { models: call('storyboard:models'), get: call('storyboard:get'), finalize: call('storyboard:finalize'), generate: call('storyboard:generate'), cancel: call('storyboard:cancel'), approve: call('storyboard:approve'), useImage: call('storyboard:useImage'), onChanged: on('storyboard:changed') },
+  storyboard: { models: call('storyboard:models'), get: call('storyboard:get'), finalize: call('storyboard:finalize'), generate: call('storyboard:generate'), cancel: call('storyboard:cancel'), approve: call('storyboard:approve'), useImage: call('storyboard:useImage'), animatic: call('storyboard:animatic'), saveAnimatic: call('storyboard:saveAnimatic'), onChanged: on('storyboard:changed') },
+  // Look Development (src/service/lookdev.js): upload the Blender beat frame -> MiniMax H3 Image -> approve -> video
+  lookdev: { status: call('lookdev:status'), get: call('lookdev:get'), setSource: call('lookdev:setSource'), updateBeat: call('lookdev:updateBeat'), refinePrompt: call('lookdev:refinePrompt'), addRef: call('lookdev:addRef'), removeRef: call('lookdev:removeRef'), generate: call('lookdev:generate'), cancel: call('lookdev:cancel'), approve: call('lookdev:approve'), useImage: call('lookdev:useImage'), onChanged: on('lookdev:changed') },
   // Feature films: acts and sequences over productions, with a trailer (Sizzle) and songs (Music) (src/service/feature.js)
   features: {
     list: call('features:list'),
@@ -459,6 +461,13 @@ contextBridge.exposeInMainWorld('ivstudio', {
   blender: { status: call('blender:status'), chooseExe: call('blender:chooseExe'), export: call('blender:export'), exportBlend: call('blender:exportBlend'), build: call('blender:build'), openGui: call('blender:openGui'), runs: call('blender:runs'), sync: call('blender:sync'), import: call('blender:import'), deleteRun: call('blender:deleteRun'), attachGuidance: call('blender:attachGuidance'), onProgress: on('blender:progress'), onChanged: on('blender:changed') },
   blenderMcp: {
     start: call('blender-mcp:start'),
+    exportKit: call('blender-mcp:export-kit'),
+    importDesign: call('blender-mcp:import-design'),
+    environments: call('blender-mcp:environments'),
+    buildEnvironment: call('blender-mcp:build-environment'),
+    useEnvironment: call('blender-mcp:use-environment'),
+    removeEnvironment: call('blender-mcp:remove-environment'),
+    onEnvProgress: on('blender-mcp:envProgress'),
     get: call('blender-mcp:get'),
     validate: call('blender-mcp:validate'),
     list: call('blender-mcp:list'),

@@ -3,20 +3,24 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BlenderDesigns } from './blenderDesign.js'
+import { mannequinColors, storyboardManifest } from './storyboard.js'
 
 const now = () => new Date().toISOString()
 const copy = (value) => JSON.parse(JSON.stringify(value))
 const hashFile = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
+const MANNEQUIN_RGB = { red: [0.8, 0.15, 0.15, 1], blue: [0.15, 0.3, 0.85, 1], green: [0.2, 0.7, 0.25, 1], amber: [0.9, 0.6, 0.1, 1], purple: [0.5, 0.25, 0.7, 1], teal: [0.1, 0.6, 0.6, 1], pink: [0.9, 0.4, 0.6, 1], orange: [0.9, 0.45, 0.1, 1] }
 
 export class BlenderMcp {
-  constructor({ dataDir, blender, films, onChange = () => {}, designer = null, designerReady = null, onPower = () => {} }) {
+  constructor({ dataDir, blender, films, onChange = () => {}, onEnvProgress = () => {}, designer = null, designerReady = null, onPower = () => {} }) {
     this.dir = path.join(dataDir, 'blender', 'mcp-operations')
     this.reportsDir = path.join(dataDir, 'blender', 'mcp-reports')
     this.notesDir = path.join(dataDir, 'blender', 'production-notes')
+    this.environmentsDir = path.join(dataDir, 'blender', 'environments')
     this.blender = blender
     this.films = films
     this.onChange = onChange
+    this.onEnvProgress = onEnvProgress
     this.designer = designer
     this.designerReady = designerReady
     this.onPower = onPower
@@ -25,6 +29,7 @@ export class BlenderMcp {
     fs.mkdirSync(this.dir, { recursive: true })
     fs.mkdirSync(this.reportsDir, { recursive: true })
     fs.mkdirSync(this.notesDir, { recursive: true })
+    fs.mkdirSync(this.environmentsDir, { recursive: true })
     this.designs = new BlenderDesigns({ dataDir, films })
     for (const file of fs.readdirSync(this.dir).filter((f) => f.endsWith('.json'))) {
       try {
@@ -133,7 +138,7 @@ export class BlenderMcp {
     return this.list()
   }
 
-  start(filmId, { sceneIds = null, shotIds = null, takes = false, render = false, includeStoryboard = true, mode = 'template-designed', overnight = false, designs = null } = {}) {
+  start(filmId, { sceneIds = null, shotIds = null, takes = false, render = false, includeStoryboard = true, characters = true, useEnvironments = true, mode = 'template-designed', overnight = false, designs = null } = {}) {
     if (this.active.size) throw new Error('A Blender MCP build is already running. Wait for it or cancel it first.')
     if (mode === 'agent-designed' && !(this.designerReady ? this.designerReady() : this.designer)) throw new Error('Agent-designed mode needs Hermes. Install it in Settings → Agents, or use template-designed mode.')
     this.reloadOperations()
@@ -157,6 +162,8 @@ export class BlenderMcp {
       takes: !!takes,
       render: !!render,
       includeStoryboard: !!includeStoryboard,
+      characters: characters !== false,
+      useEnvironments: useEnvironments !== false,
       mode,
       overnight: !!overnight,
       sceneIds: scenes.map((scene) => scene.id),
@@ -284,7 +291,9 @@ export class BlenderMcp {
           const designs = design ? { [scene.id]: design } : null
           scene.designId = design?.id || null
           const revisions = { [scene.id]: this.revisionFor(operation.filmId, scene.id) }
-          const exported = await this.blender.exportBlend(operation.filmId, { scenes: [scene.id], shots: operation.shotIds, takes: operation.takes, storyboard: operation.includeStoryboard, designs, revisions, productionNotes: this.productionNotes(operation.filmId), onProgress: progress })
+          const sceneLocation = this.films().get(operation.filmId).scenes.find((sc) => sc.id === scene.id)?.location || null
+          const environment = operation.useEnvironments !== false && sceneLocation ? this.environmentFor(operation.filmId, sceneLocation) : null
+          const exported = await this.blender.exportBlend(operation.filmId, { scenes: [scene.id], shots: operation.shotIds, takes: operation.takes, storyboard: operation.includeStoryboard, characters: operation.characters !== false, environment, designs, revisions, productionNotes: this.productionNotes(operation.filmId), onProgress: progress })
           scene.dir = exported.dir
           scene.blendFiles = exported.blends || []
           scene.blendHashes = Object.fromEntries(scene.blendFiles.filter((file) => fs.existsSync(file)).map((file) => [file, hashFile(file)]))
@@ -466,6 +475,197 @@ export class BlenderMcp {
   saveDesign(designId, { render = false, takes = false, includeStoryboard = true } = {}) {
     const design = this.designs.get(designId)
     return this.start(design.filmId, { sceneIds: [design.sceneId], designs: { [design.sceneId]: design }, render, takes, includeStoryboard, mode: 'design-ready' })
+  }
+
+  // ---------- reusable environments: one set per location, linked into every scene built there ----------
+  envSlug(location) {
+    return String(location || 'scene').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'scene'
+  }
+  envDir(filmId, location) {
+    return path.join(this.environmentsDir, filmId, this.envSlug(location))
+  }
+  envFingerprint(film, location) {
+    const loc = (film.locations || []).find((l) => l.name === location)
+    return createHash('sha1').update(JSON.stringify({ location, description: loc?.description || null })).digest('hex').slice(0, 12)
+  }
+  // The scene an environment for this location builds from: the first scene whose location matches
+  // (case-insensitive, trimmed), else the first whose heading names the location.
+  sceneForLocation(film, location) {
+    const want = String(location || '').trim().toLowerCase()
+    if (!want) return null
+    return film.scenes.find((sc) => String(sc.location || '').trim().toLowerCase() === want)
+      || film.scenes.find((sc) => (sc.heading || '').toLowerCase().includes(want))
+      || null
+  }
+  // Every location the film knows, with its saved environment's state. stale: the location's description
+  // changed since the environment was built — rebuild or re-point it, it is never silently swapped.
+  environments(filmId) {
+    const film = this.films().get(filmId)
+    const names = [...new Set([...(film.locations || []).map((l) => l.name), ...film.scenes.map((sc) => sc.location).filter(Boolean)])]
+    return names.map((location) => {
+      const dir = this.envDir(filmId, location)
+      let meta = null
+      try {
+        meta = JSON.parse(fs.readFileSync(path.join(dir, 'env.json'), 'utf8'))
+      } catch {}
+      const file = path.join(dir, 'environment.blend')
+      const built = !!(meta && fs.existsSync(file))
+      const scene = this.sceneForLocation(film, location)
+      return {
+        location,
+        built,
+        stale: built && meta.fingerprint !== this.envFingerprint(film, location),
+        file: built ? file : null,
+        updatedAt: meta?.updatedAt || null,
+        source: meta?.source || null,
+        scene: scene ? { id: scene.id, label: `S${film.scenes.indexOf(scene) + 1} · ${scene.heading || scene.id}` } : null
+      }
+    })
+  }
+  environmentFor(filmId, location) {
+    if (!location) return null
+    const env = this.environments(filmId).find((e) => e.location === location)
+    return env?.built ? env.file : null
+  }
+  // Build a location's environment once: its first scene exported set-only (no people, cameras or beats),
+  // saved as the location's environment.blend. Open it in Blender and add detail by hand — every scene
+  // built there links this same file, so hand work compounds instead of evaporating.
+  async buildEnvironment(filmId, location) {
+    const film = this.films().get(filmId)
+    const scene = this.sceneForLocation(film, location)
+    if (!scene) throw new Error(`No scene is set in “${location}”. Set a scene’s location to it (Story Builder or Projects), or use “Use .blend…” with a set you built by hand.`)
+    this.onEnvProgress({ filmId, location, kind: 'start', label: 'Exporting the set…' })
+    try {
+      const built = await this.blender.exportBlend(filmId, { scenes: [scene.id], characters: false, environmentOnly: true, storyboard: false, onProgress: (p) => this.onEnvProgress({ filmId, location, ...p }) })
+      const env = this.useEnvironmentFile(filmId, location, built.blends[0], 'built')
+      this.onEnvProgress({ filmId, location, kind: 'done', label: 'Environment saved' })
+      return env
+    } catch (error) {
+      this.onEnvProgress({ filmId, location, kind: 'error', label: error.message })
+      throw error
+    }
+  }
+  // Register any .blend as the location's environment — a hand-built set, or the built one after editing.
+  useEnvironmentFile(filmId, location, file, source = 'file') {
+    if (!file || !fs.existsSync(file)) throw new Error('That .blend file is not there.')
+    const film = this.films().get(filmId)
+    const dir = this.envDir(filmId, location)
+    fs.mkdirSync(dir, { recursive: true })
+    const dest = path.join(dir, 'environment.blend')
+    if (path.resolve(file) !== path.resolve(dest)) fs.copyFileSync(file, dest)
+    fs.writeFileSync(path.join(dir, 'env.json'), JSON.stringify({ location, source, fingerprint: this.envFingerprint(film, location), updatedAt: now() }, null, 1))
+    return this.environments(filmId).find((e) => e.location === location)
+  }
+  removeEnvironment(filmId, location) {
+    fs.rmSync(this.envDir(filmId, location), { recursive: true, force: true })
+    return this.environments(filmId)
+  }
+
+  // A kit for an EXTERNAL AI agent (ChatGPT, Claude, another Hermes…): one folder with the scene brief (the
+  // prompt), the beat reference images, a machine-readable contract and a design example. The agent answers
+  // with one design JSON per scene; importDesign brings it back and saveDesign builds it.
+  exportAgentKit(filmId, { sceneIds = null } = {}) {
+    const film = this.films().get(filmId)
+    const scenes = film.scenes.filter((sc) => !sceneIds?.length || sceneIds.includes(sc.id))
+    if (!scenes.length) throw new Error('Pick at least one scene to export.')
+    const fps = 24
+    const cast = mannequinColors(film)
+    const manifest = storyboardManifest(film)
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    const dir = path.join(this.dir, '..', 'agent-kits', `${filmId}-${stamp}-${randomUUID().slice(0, 4)}`)
+    const imagesDir = path.join(dir, 'images')
+    fs.mkdirSync(imagesDir, { recursive: true })
+    const contract = { film: { id: film.id, name: film.name, aspect: film.aspect || '16:9', fps }, cast: cast.map((c) => ({ ...c, rgb: MANNEQUIN_RGB[c.color] })), scenes: [] }
+    const brief = [
+      `# Blender previz scene design — ${film.name}`,
+      '',
+      'You are a Blender previz scene designer. Study the beat reference images in images/ (they are low-poly mannequin renders: the exact staging, framing and character colours to reproduce), read the scene contract below, and answer with ONE JSON design file per scene, named `design_<sceneId>.json`, matching the schema in the last section. Keep every `filmId` and `sceneId` exactly as given. Write a detailed `brief` field (story context, set inventory, characters, camera plan, beats, audio, continuity).',
+      '',
+      '## Characters (never recolour or swap)',
+      ...(cast.length ? cast.map((c) => `- ${c.name}: a ${c.color} mannequin${c.outfit ? ` wearing ${c.outfit}` : ''} — colour rgb ${JSON.stringify(MANNEQUIN_RGB[c.color])}`) : ['- No named characters: design no placeholders.']),
+      ''
+    ]
+    let imageCount = 0
+    let staleImages = 0
+    for (const scene of scenes) {
+      const number = film.scenes.indexOf(scene) + 1
+      const shots = []
+      let cursor = 1
+      for (const [j, shot] of (scene.shots || []).entries()) {
+        const frames = Math.max(1, Math.round((Number(shot.seconds) || 5) * fps))
+        shots.push({ shot, n: j + 1, startFrame: cursor, endFrame: cursor + frames - 1 })
+        cursor += frames + 1
+      }
+      const boardShots = manifest.shots.filter((s) => s.sceneId === scene.id)
+      const sceneEntry = { sceneId: scene.id, number, heading: scene.heading || `Scene ${number}`, location: scene.location || null, time: scene.time || null, animatorNotes: scene.animatorNotes || null, shots: [] }
+      brief.push(`## Scene ${number}: ${sceneEntry.heading}`, `- sceneId: ${scene.id} · fps ${fps} · aspect ${contract.film.aspect}${scene.location ? ` · location: ${scene.location}` : ''}${scene.time ? ` · time: ${scene.time}` : ''}`)
+      if (scene.animatorNotes) brief.push(`- Direction: ${scene.animatorNotes}`)
+      for (const { shot, n, startFrame, endFrame } of shots) {
+        sceneEntry.shots.push({ shotId: shot.id, n, seconds: shot.seconds, startFrame, endFrame, action: shot.action || '', camera: shot.camera || '', staging: shot.staging || '', line: shot.line ? `${shot.speaker || ''}: ${shot.line}` : '' })
+        brief.push(`### Shot ${n} (frames ${startFrame}–${endFrame}, ${shot.seconds}s) — shotId: ${shot.id}`, `- Action: ${shot.action || '—'}`, `- Camera: ${shot.camera || '—'}${shot.staging ? `\n- Blocking: ${shot.staging}` : ''}${shot.line ? `\n- Line: ${shot.speaker || ''}: “${shot.line}”` : ''}`)
+        const boardShot = boardShots.find((s) => s.shotId === shot.id)
+        for (const [k, beat] of (boardShot?.beats || []).entries()) {
+          const localStart = startFrame + (beat.fromFrame - boardShot.startFrame)
+          const localEnd = startFrame + (beat.toFrame - boardShot.startFrame) - 1
+          let image = null
+          if (beat.image && fs.existsSync(beat.image)) {
+            // Story Builder beat images only — never sketches or other stand-ins
+            image = `images/S${String(number).padStart(2, '0')}_shot${n}_beat${k + 1}_${beat.fromFrame / fps}-${beat.toFrame / fps}s.png`
+            fs.copyFileSync(beat.image, path.join(dir, image))
+            imageCount++
+          } else if (film.storyboard?.images?.[beat.beatId]?.file && fs.existsSync(film.storyboard.images[beat.beatId].file)) {
+            staleImages++ // a beat image exists but is stale: it stays out; regenerate it in Story Builder
+          }
+          brief.push(`  - Beat ${k + 1} (frames ${localStart}–${localEnd}): ${beat.action || 'the moment'}${image ? ` — reference: ${image}` : ''}`)
+        }
+      }
+      brief.push('')
+      contract.scenes.push(sceneEntry)
+    }
+    brief.push(
+      '## Answer schema (one design_<sceneId>.json per scene)',
+      '```json',
+      JSON.stringify({
+        filmId: film.id,
+        sceneId: '<sceneId from above>',
+        name: '<scene heading>',
+        fps,
+        aspect: contract.film.aspect,
+        environment: { ground: true, groundSize: 60, groundColor: [0.5, 0.5, 0.52, 1], skyColor: [0.52, 0.63, 0.76, 1], skyStrength: 1, sunEnergy: 3, sunRotation: [50, 0, 30], timeOfDay: 'DAY' },
+        objects: [{ name: 'bed', kind: 'box', location: [2, 1, 0.3], scale: [2, 1.2, 0.6], color: [0.45, 0.35, 0.3, 1] }],
+        curves: [], terrains: [], scatters: [], setPieces: [], vehicles: [],
+        placeholders: [{ name: cast[0]?.name || 'Person', color: cast[0] ? MANNEQUIN_RGB[cast[0].color] : [0.8, 0.15, 0.15, 1], height: 1.7, location: [0, 0, 0], facing: 0, pose: 'stand', label: true }],
+        cameras: [{ name: 'CAM_1', preset: 'static', location: [0, -6, 2], lookAt: [0, 0, 1], lens: 35, startFrame: 1, endFrame: 96 }],
+        beats: [{ shotId: '<shotId from above>', startFrame: 1, endFrame: 36, action: '<what happens>', camera: '<camera note>', sound: '' }],
+        audio: [], textStrips: [],
+        brief: '<SCENE_BRIEF: story context, set inventory, characters, camera plan, beats, audio, continuity>'
+      }, null, 2),
+      '```',
+      'Rules: locations are [x, y, z] metres (Z up), colours are [r, g, b, a] 0–1, frames are absolute within the scene layout above (shot start/end frames given per shot). Every shot needs at least one camera covering its frames and beats matching its exact frame ranges. Use only the placeholders listed under Characters, in their colours.'
+    )
+    if (staleImages) brief.splice(2, 0, `> Note: ${staleImages} beat${staleImages === 1 ? ' has' : 's have'} no current Story Builder reference image (stale) and none is attached — the text contract stands alone for ${staleImages === 1 ? 'it' : 'them'}. Regenerate the beat images in Story Builder and export the kit again for exact references.`, '')
+    fs.writeFileSync(path.join(dir, 'AGENT_BRIEF.md'), brief.join('\n'))
+    fs.writeFileSync(path.join(dir, 'contract.json'), JSON.stringify(contract, null, 1))
+    return { dir, scenes: scenes.length, images: imageCount, stale: staleImages, brief: path.join(dir, 'AGENT_BRIEF.md') }
+  }
+
+  // A design JSON back from the external agent: matched to one of the film's scenes by sceneId, normalized,
+  // and stored like a Hermes design so saveDesign (or the dashboard) can build it.
+  importDesign(filmId, file) {
+    let raw
+    try {
+      raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+    } catch {
+      throw new Error('That file is not valid JSON. The agent should answer with one design_<sceneId>.json per scene.')
+    }
+    const film = this.films().get(filmId)
+    const sceneId = raw.sceneId && film.scenes.some((sc) => sc.id === raw.sceneId) ? raw.sceneId : film.scenes.find((sc) => sc.heading && sc.heading === raw.name)?.id
+    if (!sceneId) throw new Error('The design names no scene of this film. Keep the "sceneId" from the exported brief in the JSON.')
+    const base = this.designs.begin({ filmId, sceneId, name: raw.name, fps: raw.fps || 24, aspect: raw.aspect || film.aspect || '16:9', brief: raw.brief || '', reset: true })
+    const design = { ...base, ...copy(raw), id: base.id, filmId, sceneId, designRevision: base.designRevision }
+    for (const key of ['objects', 'curves', 'terrains', 'scatters', 'setPieces', 'vehicles', 'placeholders', 'crowds', 'cameras', 'beats', 'audio', 'textStrips', 'textBlocks']) if (!Array.isArray(design[key])) design[key] = []
+    this.designs.write(design)
+    return copy(design)
   }
 
   latestFileForDesign(designId) {

@@ -3,7 +3,6 @@ import { MOVEMENTS, normalizeFraming, PACES, SHOT_SIZES } from '../../../service
 import { normalizeBeats } from '../../../service/storyOperations'
 import { agentPromptFor, LANGUAGE_CHOICES } from '../../../service/agent-prompt'
 import { Cell } from './FilmBoard'
-import ProductionExplorer from './ProductionExplorer'
 import { fileUrl } from './edit/model'
 
 const P = () => window.ivstudio.productions
@@ -24,7 +23,7 @@ function ModelPicker({ models, value, onChange }) {
           </optgroup>
         ))}
       </select>
-      <span className="small dim">Reference draft · one image per beat · no finishing</span>
+      <span className="small dim">3D previz style · one image per beat · the animator’s reference in Blender</span>
     </label>
   )
 }
@@ -39,36 +38,43 @@ function beatCameraText(camera) {
 function BeatEditor({ film, shot, sceneId, beats, selectedBeatId, onSelect, onOperation }) {
   return (
     <div className="sb-beats">
-      <div className="sb-section-head">
-        <div><span className="mono small dim">BEAT TIMELINE</span><span className="small dim"> · {shot.seconds}s · 24 fps · {beats.length}/5</span></div>
-        <button className="btn btn-small" disabled={beats.length >= 5} onClick={() => onOperation({ type: 'add_beat', sceneId, shotId: shot.id })}>+ Add beat</button>
-      </div>
-      <div className="sb-track-labels mono small dim"><span>TIME / ACTION</span><span>CAMERA</span><span>SECONDARY MOTION</span><span>TOOLS</span></div>
       {beats.map((beat, index) => (
         <div className={`sb-beat ${selectedBeatId === beat.id ? 'on' : ''}`} key={beat.id} onClick={() => onSelect(beat.id)}>
-          <div className="sb-beat-main">
-            <div className="sb-beat-time mono small"><strong>{index + 1}</strong> {beat.fromFrame / 24}–{beat.toFrame / 24}s <span className="dim">{beat.toFrame - beat.fromFrame}f</span></div>
-            <Cell area value={beat.action || ''} placeholder="What happens in this moment" onCommit={(value) => onOperation({ type: 'update_beat', sceneId, shotId: shot.id, beatId: beat.id, patch: { action: value } })} />
+          <div className="sb-beat-rail">
+            <strong>{index + 1}</strong>
+            <span className="mono">{beat.fromFrame / 24}–{beat.toFrame / 24}s</span>
           </div>
-          <div className="sb-beat-camera">
-            <select
-              aria-label={`Beat ${index + 1} framing`}
-              value={normalizeFraming(beat.framing) || ''}
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => onOperation({ type: 'update_beat', sceneId, shotId: shot.id, beatId: beat.id, patch: { framing: e.target.value } })}
-            >
-              <option value="">Framing: auto</option>
-              {Object.entries(SHOT_SIZES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-            </select>
-            <Cell value={beatCameraText(beat.camera)} placeholder="Camera movement" onCommit={(value) => onOperation({ type: 'update_beat', sceneId, shotId: shot.id, beatId: beat.id, patch: { camera: value } })} />
-          </div>
-          <div><Cell area value={beat.secondary_motion?.contact || beat.secondary_motion?.followThrough || beat.expression || ''} placeholder="Response and settling" onCommit={(value) => onOperation({ type: 'update_beat', sceneId, shotId: shot.id, beatId: beat.id, patch: { secondary_motion: { ...(beat.secondary_motion || {}), contact: value, intensity: beat.secondary_motion?.intensity ?? 1 } } })} /></div>
-          <div className="sb-beat-tools">
-            <button title="Move beat up" disabled={index === 0} onClick={(e) => (e.stopPropagation(), onOperation({ type: 'move_beat', sceneId, shotId: shot.id, beatId: beat.id, direction: -1 }))}>↑</button>
-            <button title="Move beat down" disabled={index === beats.length - 1} onClick={(e) => (e.stopPropagation(), onOperation({ type: 'move_beat', sceneId, shotId: shot.id, beatId: beat.id, direction: 1 }))}>↓</button>
-            <button title="Split beat" onClick={(e) => (e.stopPropagation(), onOperation({ type: 'split_beat', sceneId, shotId: shot.id, beatId: beat.id }))}>Split</button>
-            <button title="Duplicate beat" onClick={(e) => (e.stopPropagation(), onOperation({ type: 'duplicate_beat', sceneId, shotId: shot.id, beatId: beat.id }))}>Copy</button>
-            <button title="Remove beat" onClick={(e) => (e.stopPropagation(), onOperation({ type: 'remove_beat', sceneId, shotId: shot.id, beatId: beat.id }))}>×</button>
+          <div className="sb-beat-body">
+            <div className="sb-beat-grid">
+              <div className="sb-beat-main">
+                <span className="sb-mini-label mono">Action</span>
+                <Cell area value={beat.action || ''} placeholder="What happens in this moment" onCommit={(value) => onOperation({ type: 'update_beat', sceneId, shotId: shot.id, beatId: beat.id, patch: { action: value } })} />
+              </div>
+              <div className="sb-beat-camera">
+                <span className="sb-mini-label mono">Camera</span>
+                <select
+                  aria-label={`Beat ${index + 1} framing`}
+                  value={normalizeFraming(beat.framing) || ''}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => onOperation({ type: 'update_beat', sceneId, shotId: shot.id, beatId: beat.id, patch: { framing: e.target.value } })}
+                >
+                  <option value="">Framing: auto</option>
+                  {Object.entries(SHOT_SIZES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+                <Cell value={beatCameraText(beat.camera)} placeholder="Camera movement" onCommit={(value) => onOperation({ type: 'update_beat', sceneId, shotId: shot.id, beatId: beat.id, patch: { camera: value } })} />
+              </div>
+              <div>
+                <span className="sb-mini-label mono">Secondary motion</span>
+                <Cell area value={beat.secondary_motion?.contact || beat.secondary_motion?.followThrough || beat.expression || ''} placeholder="Response and settling" onCommit={(value) => onOperation({ type: 'update_beat', sceneId, shotId: shot.id, beatId: beat.id, patch: { secondary_motion: { ...(beat.secondary_motion || {}), contact: value, intensity: beat.secondary_motion?.intensity ?? 1 } } })} />
+              </div>
+            </div>
+            <div className="sb-beat-tools" onClick={(e) => e.stopPropagation()}>
+              <button title="Move beat up" disabled={index === 0} onClick={() => onOperation({ type: 'move_beat', sceneId, shotId: shot.id, beatId: beat.id, direction: -1 })}>↑</button>
+              <button title="Move beat down" disabled={index === beats.length - 1} onClick={() => onOperation({ type: 'move_beat', sceneId, shotId: shot.id, beatId: beat.id, direction: 1 })}>↓</button>
+              <button title="Split beat" onClick={() => onOperation({ type: 'split_beat', sceneId, shotId: shot.id, beatId: beat.id })}>Split</button>
+              <button title="Duplicate beat" onClick={() => onOperation({ type: 'duplicate_beat', sceneId, shotId: shot.id, beatId: beat.id })}>Copy</button>
+              <button title="Remove beat" onClick={() => onOperation({ type: 'remove_beat', sceneId, shotId: shot.id, beatId: beat.id })}>×</button>
+            </div>
           </div>
         </div>
       ))}
@@ -189,6 +195,10 @@ export default function StoryBuilder({ notify, filmShotToCreate, go }) {
   const [shotId, setShotId] = useState(null)
   const [beatId, setBeatId] = useState(null)
   const [busy, setBusy] = useState('')
+  const [scope, setScope] = useState('scene') // what Generate covers: beat | shot | scene
+  const [animaticScope, setAnimaticScope] = useState('scene') // what the animatic plays: shot | scene | act | film
+  const [animaticBusy, setAnimaticBusy] = useState(false)
+  const [animatic, setAnimatic] = useState(null)
   const [planBrief, setPlanBrief] = useState('')
   const [proposal, setProposal] = useState(null)
   const [packagePreview, setPackagePreview] = useState(null)
@@ -250,8 +260,42 @@ export default function StoryBuilder({ notify, filmShotToCreate, go }) {
   }
   const operation = (op) => act(() => OPS().operate(filmId, { ...op, expectedRevision: film.revision }))
   const editShot = (patch) => operation({ type: 'update_shot', sceneId, shotId, patch })
-  const generate = () => act(async () => { await S().finalize(filmId); return S().generate(filmId, { model, megapixels: 1 }) }, 'Storyboard generation started.')
+  // Generate in the chosen scope: the selected beat regenerates even if it's ready; a shot, scene or the
+  // whole film generates only what's missing, stale or failed, so finished images are never redone.
+  const generate = () => act(async () => {
+    await S().finalize(filmId)
+    if (scope === 'beat') {
+      if (!selectedBeat) throw new Error('Pick a beat first.')
+      return S().generate(filmId, { model, beatIds: [selectedBeat.id], megapixels: 1 })
+    }
+    const inScope = (board?.images || []).filter((i) => scope === 'film' || (scope === 'scene' ? i.sceneId === sceneId : i.shotId === shotId))
+    const ids = inScope.filter((i) => ['missing', 'stale', 'error'].includes(i.status)).map((i) => i.beatId)
+    if (!ids.length) throw new Error(`Nothing to generate in this ${scope} — every beat image is ready.`)
+    return S().generate(filmId, { model, beatIds: ids, megapixels: 1 })
+  }, scope === 'beat' ? 'Generating this beat’s image.' : `Generating the ${scope}’s missing images.`)
   const approveFinal = () => act(() => S().approve(filmId, { final: true }), 'Storyboard approved.')
+  // The storyboard played as a film: each beat image held for exactly its beat length, scoped as chosen.
+  async function makeAnimatic() {
+    setAnimaticBusy(true)
+    try {
+      const target = animaticScope === 'shot' ? { shotId } : animaticScope === 'scene' ? { sceneId } : animaticScope === 'act' ? { actId: scene?.actId } : {}
+      const made = await S().animatic(filmId, target)
+      setAnimatic(made)
+      notify(`Animatic ready: ${made.beats} beats, ${made.seconds}s.`, 'info')
+    } catch (e) {
+      notify(e.message)
+    } finally {
+      setAnimaticBusy(false)
+    }
+  }
+  async function exportAnimatic(file) {
+    try {
+      const saved = await S().saveAnimatic(file)
+      if (saved) notify(`Animatic exported: ${saved}`, 'info')
+    } catch (e) {
+      notify(e.message)
+    }
+  }
   const approveImage = () => selectedBeat && act(() => S().approve(filmId, { beatId: selectedBeat.id }), 'Image approved.')
   const openInCreate = (useSelectedBeat = true) => act(async () => {
     if (useSelectedBeat && selectedBeat && selectedImage?.status === 'ready') {
@@ -356,52 +400,67 @@ export default function StoryBuilder({ notify, filmShotToCreate, go }) {
   return (
     <div className="sb-page">
       <header className="sb-toolbar">
-        <div><span className="mono small dim">STORY BUILDER</span><h2>{film?.name || 'Choose a film'}</h2></div>
-        <label className="sb-film-select">Film <select value={filmId} onChange={(e) => setFilmId(e.target.value)}>{films.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>
-        <span className="small dim">{film ? `Revision ${film.revision || 1} · Saved` : ''}</span>
-        <details className="sb-package">
-          <summary className={`btn btn-small ${packageBusy ? 'busy' : ''}`}>{packageBusy ? 'Working…' : 'Preproduction'}</summary>
-          <div className="sb-package-popover">
-            <button disabled={packageBusy} onClick={() => inspectPackage(false)}>Import JSON / ZIP</button>
-            <button disabled={packageBusy} onClick={() => inspectPackage(true)}>Import folder</button>
-            <button disabled={!film || packageBusy} onClick={() => setSettingsOpen(true)}>Story settings & agent prompt</button>
-            <button disabled={!film || packageBusy} onClick={exportPackage}>Export current film</button>
-            <button disabled={packageBusy} onClick={downloadAgentKit}>Download external-agent kit</button>
-            <button disabled={!film || packageBusy || board?.running || film?.writing} onClick={reviewPdf}>Download cinematic review PDF</button>
+        <div className="sb-toolbar-row">
+          <div className="sb-toolbar-title"><span className="mono small">STORY BUILDER</span><h2>{film?.name || 'Choose a film'}</h2></div>
+          <span className="sb-spacer" />
+          <div className="sb-toolbar-actions">
+            <details className="sb-package">
+              <summary className={`btn btn-small ${packageBusy ? 'busy' : ''}`}>{packageBusy ? 'Working…' : 'Preproduction'}</summary>
+              <div className="sb-package-popover">
+                <button disabled={packageBusy} onClick={() => inspectPackage(false)}>Import JSON / ZIP</button>
+                <button disabled={packageBusy} onClick={() => inspectPackage(true)}>Import folder</button>
+                <button disabled={!film || packageBusy} onClick={() => setSettingsOpen(true)}>Story settings & agent prompt</button>
+                <button disabled={!film || packageBusy} onClick={exportPackage}>Export current film</button>
+                <button disabled={packageBusy} onClick={downloadAgentKit}>Download external-agent kit</button>
+                <button disabled={!film || packageBusy || board?.running || film?.writing} onClick={reviewPdf}>Download cinematic review PDF</button>
+              </div>
+            </details>
+            <button className="btn btn-small" disabled={!shot || !selectedBeat || selectedImage?.status !== 'ready' || !!busy} onClick={directVideo} title="Attach the selected beat image as the opening frame and open Create">Use image & generate video</button>
+            <button className="btn btn-small btn-primary" disabled={!shot || !!busy} onClick={() => openInCreate(true)} title="Open Create with all references (characters, environments, props, beat images, video, audio), beats, and detailed Ref2VA body-movement prompt">Open in Create</button>
+            <button className="btn btn-small" disabled={!film} onClick={() => go('blender')}>Export to Blender</button>
           </div>
-        </details>
-        <span className="sb-spacer" />
-        <button className="btn btn-small" disabled={!shot || !selectedBeat || selectedImage?.status !== 'ready' || !!busy} onClick={directVideo} title="Attach the selected beat image as the opening frame and open Create">Use image & generate video</button>
-        <button className="btn btn-small btn-primary" disabled={!shot || !!busy} onClick={() => openInCreate(true)} title="Open Create with all references (characters, environments, props, beat images, video, audio), beats, and detailed Ref2VA body-movement prompt">Open in Create</button>
-        <button className="btn btn-small" disabled={!film || !!busy} onClick={() => go('blender')}>Export to Blender</button>
+        </div>
+        {film && (
+          <div className="sb-toolbar-row sb-toolbar-nav">
+            <label className="sb-pick"><span className="mono">Film</span><select value={filmId} onChange={(e) => setFilmId(e.target.value)}>{films.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>
+            <label className="sb-pick"><span className="mono">Scene</span>
+              <select value={sceneId || ''} onChange={(e) => {
+                const next = film.scenes.find((sc) => sc.id === e.target.value)
+                setSceneId(next?.id || null)
+                setShotId(next?.shots[0]?.id || null)
+              }}>
+                {film.scenes.map((sc, i) => <option key={sc.id} value={sc.id}>{i + 1}. {(sc.heading || sc.location || sc.id).slice(0, 42)}</option>)}
+              </select>
+            </label>
+            <label className="sb-pick"><span className="mono">Shot</span>
+              <select value={shotId || ''} onChange={(e) => setShotId(e.target.value)}>
+                {(scene?.shots || []).map((sh, i) => <option key={sh.id} value={sh.id}>Shot {i + 1} · {(sh.action || sh.id).slice(0, 38)}</option>)}
+              </select>
+            </label>
+            <button className="btn btn-small" title="Add a scene" onClick={() => act(() => P().editScene(filmId, sceneId || film.scenes.at(-1)?.id || null, { add: true }), 'Scene added.')}>+ Scene</button>
+            <button className="btn btn-small" disabled={!scene} title="Add a shot to this scene" onClick={() => scene && act(() => P().editShot(filmId, scene.id, scene.shots.at(-1)?.id || null, { add: true, action: '', seconds: 5 }), 'Shot added.')}>+ Shot</button>
+          </div>
+        )}
       </header>
       {!film && <p className="dim">Create a project first, then open it here.</p>}
       {film && (
         <>
           <div className="sb-grid">
-            <aside className="sb-nav">
-              <ProductionExplorer
-                film={film}
-                sceneId={sceneId}
-                shotId={shotId}
-                onSelect={(nextSceneId, nextShotId) => { setSceneId(nextSceneId); setShotId(nextShotId) }}
-                onAddScene={() => act(() => P().editScene(filmId, sceneId || film.scenes.at(-1)?.id || null, { add: true }), 'Scene added.')}
-                onAddShot={scene ? () => act(() => P().editShot(filmId, scene.id, scene.shots.at(-1)?.id || null, { add: true, action: '', seconds: 5 }), 'Shot added.') : null}
-              />
-            </aside>
             <main className="sb-editor">
-              {scene && <section className="sb-contract">
-                <div className="sb-section-head"><span className="mono small dim">SCENE CONTRACT</span><span className="small dim">{scene.stale ? 'Changed since planning' : 'Current revision'}</span></div>
+              {scene && <section className="sb-scene-banner">
+                <div className="sb-scene-kicker mono small">SCENE {film.scenes.indexOf(scene) + 1}<span className="dim"> · {scene.stale ? 'changed since planning' : 'current revision'}</span></div>
                 <Cell value={scene.heading} onCommit={(value) => act(() => P().editScene(filmId, sceneId, { heading: value }))} />
               </section>}
               {shot && <>
                 <section className="sb-shot-fields">
-                  <label className="sb-field wide"><span className="mono small dim">Action</span><Cell area value={shot.action} onCommit={(value) => editShot({ action: value })} /></label>
-                  <label className="sb-field"><span className="mono small dim">Camera</span><Cell value={shot.camera || ''} onCommit={(value) => editShot({ camera: value })} /></label>
-                  <label className="sb-field"><span className="mono small dim">Ends with / handoff</span><Cell area value={shot.ends || ''} onCommit={(value) => editShot({ ends: value })} /></label>
-                  <label className="sb-field"><span className="mono small dim">Speaker</span><Cell value={shot.speaker || ''} onCommit={(value) => editShot({ speaker: value })} /></label>
+                  <label className="sb-field wide sb-hero"><span className="mono small dim">Action</span><Cell area value={shot.action} onCommit={(value) => editShot({ action: value })} /></label>
+                  <div className="sb-field-row">
+                    <label className="sb-field"><span className="mono small dim">Camera</span><Cell value={shot.camera || ''} onCommit={(value) => editShot({ camera: value })} /></label>
+                    <label className="sb-field sb-num"><span className="mono small dim">Seconds</span><Cell type="number" value={shot.seconds} onCommit={duration} /></label>
+                    <label className="sb-field"><span className="mono small dim">Speaker</span><Cell value={shot.speaker || ''} onCommit={(value) => editShot({ speaker: value })} /></label>
+                  </div>
+                  <label className="sb-field wide"><span className="mono small dim">Ends with / handoff</span><Cell area value={shot.ends || ''} onCommit={(value) => editShot({ ends: value })} /></label>
                   <label className="sb-field wide"><span className="mono small dim">Exact dialogue</span><Cell area value={shot.line || ''} onCommit={(value) => editShot({ line: value })} /></label>
-                  <label className="sb-field"><span className="mono small dim">Seconds</span><Cell type="number" value={shot.seconds} onCommit={duration} /></label>
                   <label className="sb-field wide"><span className="mono small dim">H3 prompt</span><Cell area value={shot.prompt || ''} onCommit={(value) => editShot({ prompt: value })} /></label>
                 </section>
                 <section className="sb-ai-plan">
@@ -413,22 +472,77 @@ export default function StoryBuilder({ notify, filmShotToCreate, go }) {
                     <div className="media-actions"><button className="btn btn-small btn-primary" onClick={acceptPlan}>Accept plan</button><button className="btn btn-small" onClick={() => setProposal(null)}>Discard</button></div>
                   </div>}
                 </section>
-                <BeatEditor film={film} shot={shot} sceneId={sceneId} beats={beats} selectedBeatId={selectedBeat?.id} onSelect={setBeatId} onOperation={operation} />
               </>}
+              {scene && (
+                <section className="sb-all-beats">
+                  <div className="sb-section-head"><span className="mono small dim">ALL BEATS · {scene.heading || sceneId}</span><span className="small dim">{scene.shots.reduce((total, sh) => total + normalizeBeats(sh).length, 0)} beats in {scene.shots.length} shot{scene.shots.length === 1 ? '' : 's'}</span></div>
+                  {scene.shots.map((sh, i) => {
+                    const shBeats = normalizeBeats(sh)
+                    const current = sh.id === shotId
+                    return (
+                      <div className={`sb-shot-beats ${current ? 'on' : ''}`} key={sh.id}>
+                        <div className="sb-shot-beats-head">
+                          <button className="sb-shot-beats-open" onClick={() => setShotId(sh.id)} title={current ? 'The shot open above' : 'Open this shot’s fields above'}>
+                            <span className="mono small dim">SHOT {i + 1}</span>
+                            <span className="small sb-shot-beats-action">{sh.action || sh.id}</span>
+                            <span className="mono small dim">{sh.seconds}s · 24 fps · {shBeats.length}/5</span>
+                          </button>
+                          <button className="btn btn-small" disabled={shBeats.length >= 5} onClick={() => operation({ type: 'add_beat', sceneId, shotId: sh.id })}>+ Beat</button>
+                        </div>
+                        <BeatEditor film={film} shot={sh} sceneId={sceneId} beats={shBeats} selectedBeatId={current ? selectedBeat?.id : null} onSelect={(bid) => { setShotId(sh.id); setBeatId(bid) }} onOperation={operation} />
+                      </div>
+                    )
+                  })}
+                </section>
+              )}
               {!shot && <p className="dim">Add a shot to start directing this scene.</p>}
             </main>
             <aside className="sb-inspector">
-              <div className="sb-section-head"><span className="mono small dim">STORYBOARD</span><span className="small dim">{board?.approved ? 'Approved' : 'Draft'}</span></div>
+              <div className="sb-section-head"><span className="mono small dim">STORYBOARD</span><span className={`sb-pill ${board?.approved ? 'approved' : ''}`}>{board?.approved ? 'Approved' : 'Draft'}</span></div>
               <ModelPicker models={models} value={model} onChange={setModel} />
               <div className="sb-generation-actions">
-                <button className="btn btn-small btn-primary" disabled={!model || board?.running || !!busy} onClick={generate}>{board?.running ? 'Generating…' : 'Finalize & generate missing'}</button>
+                <select className="sb-scope" value={scope} onChange={(e) => setScope(e.target.value)} title="What Generate covers" aria-label="Generation scope">
+                  <option value="beat">This beat</option>
+                  <option value="shot">This shot</option>
+                  <option value="scene">This scene</option>
+                </select>
+                <button className="btn btn-small btn-primary" disabled={!model || board?.running || !!busy || (scope === 'beat' && !selectedBeat)} onClick={generate}>{board?.running ? 'Generating…' : 'Generate'}</button>
                 {board?.running && <button className="btn btn-small" onClick={() => act(() => S().cancel(filmId), 'Generation cancelled.')}>Cancel</button>}
                 <button className="btn btn-small" disabled={!board?.images.some((i) => i.status === 'ready') || !!busy} onClick={approveFinal}>Approve storyboard</button>
               </div>
-              <p className="small dim">{Object.entries(counts).map(([key, value]) => `${key} ${value}`).join(' · ') || 'No images yet'}</p>
+              <div className="sb-counts">
+                {Object.entries(counts).map(([key, value]) => <span key={key} className={`sb-pill ${key}`}>{key} {value}</span>)}
+                {!Object.keys(counts).length && <span className="small dim">No images yet</span>}
+              </div>
+              <div className="sb-animatic">
+                <div className="sb-section-head"><span className="mono small dim">ANIMATIC</span><span className="small dim">time-matched beat images</span></div>
+                <div className="sb-generation-actions">
+                  <select className="sb-scope" value={animaticScope} onChange={(e) => setAnimaticScope(e.target.value)} aria-label="Animatic scope" title="What the animatic plays">
+                    <option value="shot">This shot</option>
+                    <option value="scene">This scene</option>
+                    <option value="act">This act</option>
+                    <option value="film">Whole film</option>
+                  </select>
+                  <button className="btn btn-small" disabled={animaticBusy || board?.running || !board?.images.length} onClick={makeAnimatic}>{animaticBusy ? 'Building…' : 'Preview animatic'}</button>
+                </div>
+                {(animatic || board?.animatic) && (
+                  <>
+                    <video key={(animatic || board.animatic).at} className="sb-animatic-video" controls src={fileUrl((animatic || board.animatic).file)} />
+                    <div className="sb-animatic-foot">
+                      <span className="small dim">{(animatic || board.animatic).seconds}s · {(animatic || board.animatic).beats} beats · {(animatic || board.animatic).images} with images · {(animatic || board.animatic).scope}</span>
+                      <button className="btn btn-small" onClick={() => exportAnimatic((animatic || board.animatic).file)}>Export MP4…</button>
+                    </div>
+                  </>
+                )}
+              </div>
               {selectedBeat && <div className="sb-selected-beat">
                 <span className="mono small dim">SELECTED BEAT · {selectedBeat.fromFrame / 24}–{selectedBeat.toFrame / 24}s</span>
-                {selectedImage?.file && selectedImage.status === 'ready' ? <img className="sb-image" src={fileUrl(selectedImage.file)} alt={selectedImage.action} /> : <div className="sb-image-empty">{selectedImage?.status || 'missing'}<span className="small dim">Generate this beat's reference image</span></div>}
+                {selectedImage?.file && selectedImage.status === 'ready' ? (
+                  <div className="sb-frame">
+                    <img className="sb-image" src={fileUrl(selectedImage.file)} alt={selectedImage.action} />
+                    <span className={`sb-pill ${selectedImage.approved ? 'approved' : 'ready'}`}>{selectedImage.approved ? 'Approved' : 'Ready'}</span>
+                  </div>
+                ) : <div className="sb-image-empty">{selectedImage?.status || 'missing'}<span className="small dim">Generate this beat's reference image</span></div>}
                 {selectedImage?.error && <p className="small pink">{selectedImage.error}</p>}
                 {selectedImage?.stale && <p className="small pink">This image is from before the beat changed. Regenerate it before approval.</p>}
                 <p className="small sb-prompt">{selectedImage?.prompt}</p>
@@ -440,7 +554,7 @@ export default function StoryBuilder({ notify, filmShotToCreate, go }) {
               </div>}
             </aside>
           </div>
-          <footer className="sb-statusbar"><span>{shot ? `${scene?.heading || sceneId} / ${shot.id}${selectedBeat ? ` / ${selectedBeat.id}` : ''}` : 'No shot selected'}</span><span>{board?.running ? 'Storyboard worker running' : busy ? 'Saving…' : 'All changes saved through the production service'}</span></footer>
+          <footer className="sb-statusbar"><span>{shot ? `${scene?.heading || sceneId} · Shot ${(scene?.shots || []).indexOf(shot) + 1}${selectedBeat ? ` · Beat ${beats.findIndex((b) => b.id === selectedBeat.id) + 1}` : ''}` : 'No shot selected'}</span><span>{board?.running ? 'Storyboard worker running' : busy ? 'Saving…' : 'All changes saved through the production service'}</span></footer>
         </>
       )}
       {settingsOpen && film && <StorySettingsDialog film={film} busy={busy || packageBusy} onClose={() => setSettingsOpen(false)} onSave={saveStorySettings} notify={notify} />}
