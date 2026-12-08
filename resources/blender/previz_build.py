@@ -1621,6 +1621,10 @@ def configure_render(scene, aspect):
     scene.render.resolution_y = h
     scene.render.fps = FPS
     scene.render.engine = "BLENDER_WORKBENCH"
+    # the working scene's VSE holds reference strips only (dialogue, direction text). Rendering must show
+    # the 3D previz, not the sequencer — otherwise a manual render in Blender comes out as text on black.
+    # (The IVS Storyboard Reference scene keeps the sequencer on: its strips ARE the picture.)
+    scene.render.use_sequencer = False
     try:
         scene.view_settings.view_transform = "Standard"  # AgX/Filmic wash the clay colors out to pastel
     except (AttributeError, TypeError):
