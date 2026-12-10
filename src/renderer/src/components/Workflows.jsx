@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import Stage from './Stage'
-import { WORKFLOWS } from '../workflows'
+import { WORKFLOWS, DIRECTOR_WORKFLOWS } from '../workflows'
 
 // Design mode (src/service/designcomfy.js): a local, CPU-only ComfyUI — every node the cloud has, no
 // models, no GPU. Design the graph here free; run it on the pod unchanged. Renders nothing when the
@@ -55,6 +55,15 @@ function DesignOffline({ notify }) {
   )
 }
 
+// The Muse Minimax Director example(s) (workflows.js, pinned with the pack): the same card look as the tools,
+// but instead of a page here it opens the workflow inside the cloud ComfyUI — cloud:openWorkflow loads the
+// canvas with the file's address in the URL hash, and the IV Studio pack's js on the pod fetches and loads the
+// graph. On an old build without that handler, the card just opens the JSON.
+function openDirectorWorkflow(w, notify) {
+  if (window.ivstudio.cloud?.openWorkflow) window.ivstudio.cloud.openWorkflow(w.url).catch((err) => notify(err.message))
+  else window.ivstudio.links.open(w.url)
+}
+
 // Each tool card's own art (assets/workflows/<page>.webp), drawn in the page banners' style and faded behind the
 // card's text (docs/art/README.md). A tool without a picture just shows the plain card.
 const CARD_ART = Object.fromEntries(
@@ -74,6 +83,21 @@ export default function Workflows({ go, notify }) {
       </p>
       <DesignOffline notify={notify} />
       <div className="workflow-cards">
+        {DIRECTOR_WORKFLOWS.map((w) => (
+          <button
+            key={w.name}
+            className="workflow-card"
+            title="Opens in your cloud ComfyUI — the cloud GPU must be up"
+            onClick={() => openDirectorWorkflow(w, notify)}
+          >
+            <span className="mono pink">Open in your cloud ComfyUI</span>
+            <span className="workflow-name">{w.title}</span>
+            <span className="small dim">{w.about}</span>
+            <span className="workflow-needs small">
+              <span className="mono pink">Needs</span> the cloud GPU up (menu → ComfyUI Cloud)
+            </span>
+          </button>
+        ))}
         {TOOLS.map((t) => (
           <button key={t.page} className="workflow-card" onClick={() => go(t.page)}>
             {CARD_ART[t.page] && <span className="workflow-art" aria-hidden="true" style={{ '--card-art': `url("${CARD_ART[t.page]}")` }} />}

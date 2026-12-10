@@ -220,3 +220,7 @@ class IVFreeMemory:
 
 NODE_CLASS_MAPPINGS = {"IVLatentCache": IVLatentCache, "IVShotList": IVShotList, "IVFreeMemory": IVFreeMemory}
 NODE_DISPLAY_NAME_MAPPINGS = {"IVLatentCache": "IV Latent Cache", "IVShotList": "IV Shot List", "IVFreeMemory": "IV Free Memory"}
+
+# js/iv_open_workflow.js: opens a workflow straight into the canvas when the app loads it with the workflow
+# address in the URL hash (#iv-workflow=<url>).
+WEB_DIRECTORY = "./js"

@@ -89,6 +89,39 @@ export default function DirectorPage({ notify, go }) {
     }
   }
 
+  // The Muse Director bridge: this scene's shots become the CUTs of a Director workflow in cloud ComfyUI,
+  // with faces, previz, voice lines and LoRAs already attached — the person queues (and edits) it there.
+  // Rebuild regenerates the workflow from the scene's current data; otherwise the saved one (with any canvas
+  // edits, which the canvas writes back automatically) is what opens.
+  const [museBusy, setMuseBusy] = useState('')
+  const [museSaved, setMuseSaved] = useState({}) // sceneId -> a saved workflow exists
+  useEffect(() => {
+    if (!production) return
+    setMuseSaved({})
+    for (const sc of production.scenes || []) {
+      window.ivstudio.muse.museSaved(filmId, sc.id).then((yes) => yes && setMuseSaved((m) => ({ ...m, [sc.id]: true })), () => {})
+    }
+  }, [production, filmId])
+  const openMuse = async (sceneId, regen = false) => {
+    setMuseBusy(sceneId)
+    try {
+      const out = await window.ivstudio.muse.openMuse(filmId, sceneId, { regen })
+      setMuseSaved((m) => ({ ...m, [sceneId]: true }))
+      notify(
+        out.reused === 'saved'
+          ? 'Opened this scene’s saved Director workflow (with your edits) in your cloud ComfyUI.'
+          : out.reused === 'built'
+            ? `Director workflow rebuilt in your cloud ComfyUI — ${out.shots} shot${out.shots === 1 ? '' : 's'} as CUTs, ${out.characters} character${out.characters === 1 ? '' : 's'}, ${out.videos} previz, ${out.audios} voice line${out.audios === 1 ? '' : 's'}, ${out.loras} LoRA${out.loras === 1 ? '' : 's'} attached.` + (out.notes?.length ? ` Note: ${out.notes.join(' ')}` : '')
+            : 'Director workflow opened in your cloud ComfyUI.',
+        'info'
+      )
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setMuseBusy('')
+    }
+  }
+
   const acts = production?.acts || []
   const scenes = production?.scenes || []
   const scenesOf = (actId) => (actId ? scenes.filter((sc) => sc.actId === actId) : scenes.filter((sc) => !sc.actId || !acts.some((a) => a.id === sc.actId)))
@@ -118,6 +151,15 @@ export default function DirectorPage({ notify, go }) {
       <div className="director-scene-head">
         <strong>{scene.heading || scene.location || 'Untitled scene'}</strong>
         <span className="small dim">{(scene.shots || []).length} shot{(scene.shots || []).length === 1 ? '' : 's'}</span>
+        <span className="scenebuilder-spacer" />
+        <button className="btn btn-small" disabled={!!busy || !!museBusy || (!(scene.shots || []).length && !museSaved[scene.id])} title="Open this scene as a Muse Director workflow in your cloud ComfyUI: the shots become the timeline’s CUTs, with cast faces, previz, voice lines and LoRAs attached. You press Queue there — edits save back to the app automatically." onClick={() => openMuse(scene.id)}>
+          {museBusy === scene.id ? 'Opening…' : 'Director workflow ↗'}
+        </button>
+        {museSaved[scene.id] && (
+          <button className="link-btn small" disabled={!!busy || !!museBusy} title="Regenerate this scene’s Director workflow from its current shots, faces, previz and LoRAs — overwrites the saved one, including any canvas edits." onClick={() => openMuse(scene.id, true)}>
+            Rebuild
+          </button>
+        )}
       </div>
       {(scene.shots || []).map((shot, i) => shotRow(scene, shot, i))}
       {!(scene.shots || []).length && <p className="small dim">No shots yet — break the scene down in Projects first.</p>}

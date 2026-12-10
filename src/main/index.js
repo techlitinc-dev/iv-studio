@@ -98,6 +98,7 @@ import { Civitai, CIVITAI_SITES, LORA_FAMILIES, LORA_SORTS, LORA_TAGS } from '..
 import { preflight } from '../service/preflight'
 import { shotState } from '../service/shotstatus'
 import { Comfy } from '../service/comfy'
+import { DMAD_LORA, MUSE_EXAMPLE_URL, buildSceneWorkflow, segmentText } from '../service/muse'
 import { afterPrompt, getBalance } from '../service/comfyaccount'
 import { budgetOf, readLedger, spentToday, startSpendDesk, todayLabel } from '../service/spending'
 import { listRecipes, removeRecipe } from '../service/recipes'
@@ -2156,6 +2157,125 @@ app.whenReady().then(() => {
     await shell.openExternal(`${url.replace(/\/$/, '')}/?iv_token=${runpodToken()}`)
     return { ok: true }
   })
+  // The Workflows page's "open this workflow in ComfyUI" (the Director example): the same canvas, plus the
+  // workflow's address in the URL hash — the IV Studio pack's js on the pod fetches it and loads the graph.
+  handle('cloud:openWorkflow', async (workflowUrl) => {
+    const s = readSettings(BASE)
+    const url = s.runpod?.url
+    if (!url || (await runpod.health(url))?.stage !== 'ready') throw new Error('The cloud GPU isn’t up — open this once the Cloud page says ComfyUI is ready.')
+    const hash = workflowUrl ? `#iv-workflow=${encodeURIComponent(workflowUrl)}` : ''
+    await shell.openExternal(`${url.replace(/\/$/, '')}/?iv_token=${runpodToken()}${hash}`)
+    return { ok: true }
+  })
+  // The Muse Director bridge (a film scene -> its Director workflow in cloud ComfyUI): the scene's shots become
+  // the timeline's CUT segments; cast faces, the location picture, previz guidance videos and voice lines are
+  // uploaded into the pod's input folder and attached; character LoRAs chain in and the speed LoRA is pre-filled
+  // with the DMAD 4-step. The patched graph is saved per scene (this PC and the volume) so it can be opened and
+  // edited again. RefMod characters aren't injected (the example has no RefMod nodes): they're named in notes.
+  handle('muse:open', async (filmId, sceneId, { regen = false } = {}) => {
+    const p = productions.view(filmId)
+    if (!p) throw new Error('Film not found.')
+    const scene = (p.scenes || []).find((sc) => sc.id === sceneId)
+    if (!scene) throw new Error('Scene not found.')
+    const s = readSettings(BASE)
+    const url = s.runpod?.url
+    if (!url || (await runpod.health(url))?.stage !== 'ready') throw new Error('The cloud GPU isn’t up — start it on the Cloud page, then open this again.')
+    const token = runpodToken()
+    const base = url.replace(/\/$/, '')
+    const slug = `${filmId}-${sceneId}.json`
+    const openSaved = async (how) => {
+      await shell.openExternal(`${base}/?iv_token=${token}#iv-workflow=${encodeURIComponent(`${base}/iv/flow?name=${slug}`)}`)
+      return { ok: true, reused: how }
+    }
+    // the saved (possibly edited) workflow wins; Rebuild in the app regenerates it from the scene's current data
+    if (!regen) {
+      const have = await fetch(`${base}/iv/flow?name=${slug}`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+      if (have?.ok) return openSaved('saved')
+    }
+    const shots = scene.shots || []
+    if (!shots.length) throw new Error('This scene has no shots yet — break the scene down in Projects first.')
+
+    // the scene's characters, resolved through the cast to Techlit Studio's character records
+    const chars = studio.characters()
+    const castByName = new Map((p.cast || []).map((c) => [String(c.as || '').trim().toLowerCase(), c]))
+    const seen = new Set()
+    const people = []
+    for (const sh of shots) {
+      for (const name of sh.characters || []) {
+        const key = String(name).trim().toLowerCase()
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        const cast = castByName.get(key)
+        const rec = cast && chars.find((c) => c.id === cast.characterId)
+        people.push({ name: String(name).trim(), cast, rec })
+      }
+    }
+    const loras = people.filter((x) => x.rec?.lora).map((x) => ({ name: String(x.rec.lora).replace(/\\/g, '/'), strength: x.rec.strength ?? 0.8 }))
+    const notes = people.filter((x) => x.rec && !x.rec.lora && (x.rec.visualRefmod || x.rec.refmod)).map((x) => `${x.name} is a RefMod character (${x.rec.visualRefmod || x.rec.refmod}) — the canvas workflow has no RefMod nodes, so add "Load H3 RefMods" + "Apply H3 RefMod" there to use them.`)
+
+    const comfy = new Comfy(url, 'iv-studio-muse', token)
+    const dir = `muse/${filmId}/${sceneId}`
+    const put = async (file, what) => {
+      if (typeof file !== 'string' || !file) return null
+      if (!fs.existsSync(file)) {
+        notes.push(`${what} wasn’t found on this PC — attach it in the canvas.`)
+        return null
+      }
+      try {
+        return await comfy.upload(file, dir)
+      } catch {
+        notes.push(`${what} didn’t upload — attach it in the canvas.`)
+        return null
+      }
+    }
+
+    const characters = []
+    for (const person of people) {
+      const staged = await put(person.cast?.face, `${person.name}’s face picture`)
+      if (staged) characters.push({ name: person.name, file: staged })
+    }
+    const loc = (p.locations || []).find((l) => String(l.name || '').trim().toLowerCase() === String(scene.location || '').trim().toLowerCase())
+    const background = await put(loc && (loc.pictures || [])[0], 'The location picture')
+    const refVideos = []
+    for (const [i, sh] of shots.entries()) {
+      const staged = await put(sh.guidance, `Shot ${i + 1}’s previz`)
+      if (staged) refVideos.push({ file: staged, name: `S${i + 1} previz` })
+    }
+    const refAudios = []
+    const audioSeen = new Set()
+    for (const [i, sh] of shots.entries()) {
+      const f = sh.voiceLine?.file
+      if (!f || audioSeen.has(f)) continue
+      audioSeen.add(f)
+      const staged = await put(f, `Shot ${i + 1}’s voice line`)
+      if (staged) refAudios.push({ file: staged, name: `S${i + 1} line` })
+    }
+
+    const res = await fetch(MUSE_EXAMPLE_URL)
+    if (!res.ok) throw new Error(`Couldn’t fetch the Director example workflow (${res.status}).`)
+    const graph = buildSceneWorkflow(await res.json(), {
+      segments: shots.map((sh) => ({
+        prompt: sh.prompt || segmentText(sh),
+        seconds: sh.seconds,
+        speakers: (sh.characters || []).map((nm) => characters.findIndex((c) => c.name.toLowerCase() === String(nm).trim().toLowerCase())).filter((i) => i >= 0)
+      })),
+      characters,
+      refVideos,
+      refAudios,
+      background,
+      loras,
+      speedLora: DMAD_LORA
+    })
+
+    // saved per scene — locally and on the volume — so it stays openable and editable
+    const localDir = path.join(DATA, 'muse', filmId)
+    fs.mkdirSync(localDir, { recursive: true })
+    fs.writeFileSync(path.join(localDir, `${sceneId}.json`), JSON.stringify(graph, null, 2))
+    const up = await fetch(`${base}/iv/flow?name=${slug}`, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(graph) })
+    if (!up.ok) throw new Error(`Saving the workflow in the cloud failed (${up.status}): ${(await up.text()).slice(0, 200)}`)
+    return openSaved('built')
+  })
+  handle('muse:saved', (filmId, sceneId) => fs.existsSync(path.join(DATA, 'muse', filmId, `${sceneId}.json`)))
   // The render queue ended (done, failed or cancelled): shut the cloud GPU down, so a finished night never
   // leaves a pod billing. This PC and Comfy Cloud have nothing to stop.
   const queueEnded = async () => {

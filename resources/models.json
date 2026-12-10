@@ -1705,7 +1705,7 @@
       ],
       "dir": "ComfyUI-IV-Studio",
       "bundled": "comfy-nodes/ComfyUI-IV-Studio",
-      "version": 4,
+      "version": 6,
       "url": "https://github.com/hollisorg/iv-studio/tree/main/resources/comfy-nodes/ComfyUI-IV-Studio",
       "for": "Shots"
     },
@@ -1743,6 +1743,43 @@
       "dir": "comfyui-minimaxh3-contex-loop",
       "registry": "https://cdn.comfy.org/ethanfel/comfyui-minimaxh3-contex-loop/0.7.3/node.zip",
       "for": "Replace and Reframe"
+    },
+    {
+      "label": "Muse Minimax Director V1.2",
+      "classes": [
+        "MuseMinimaxDirectorV1_2",
+        "MuseMinimaxRefineV1_2",
+        "MuseModelRoute"
+      ],
+      "url": "https://github.com/muse-collective-26/MiniMaxH3-Director-V1.2",
+      "dir": "MiniMaxH3-Director-V1.2",
+      "git": "https://github.com/muse-collective-26/MiniMaxH3-Director-V1.2",
+      "commit": "5d0242d144944c7c9e388038a714b7a5045a7c92",
+      "for": "Director timelines"
+    },
+    {
+      "label": "Muse MiniMax H3 Unified Loader",
+      "classes": [
+        "MuseMiniMaxH3UnifiedLoader"
+      ],
+      "url": "https://github.com/muse-collective-26/Muse-MiniMax-H3-Unified-Loader",
+      "dir": "Muse-MiniMax-H3-Unified-Loader",
+      "git": "https://github.com/muse-collective-26/Muse-MiniMax-H3-Unified-Loader",
+      "commit": "7d92d566bea38533fbecb4e22f5b752d7fd8c97a",
+      "for": "Director timelines"
+    },
+    {
+      "label": "MiniMax H3 Motion Context MultiRef",
+      "classes": [
+        "MiniMaxH3GeneratedAVMaskedContext",
+        "MiniMaxH3SongMaskedAVContext",
+        "MiniMaxH3MotionContext"
+      ],
+      "url": "https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef",
+      "dir": "ComfyUI-H3-Motion-Context-MultiRef",
+      "git": "https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef",
+      "commit": "361624fb406b63eb6694442eac6c895fc1533a70",
+      "for": "Director chunk continuity"
     },
     {
       "label": "H3 One-Click Swap",

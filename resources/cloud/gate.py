@@ -30,6 +30,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import subprocess
 import time
 import urllib.request
@@ -55,6 +56,7 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", 
 RUNPOD = os.environ.get("IV_PLATFORM") == "runpod"
 STATUS = Path(os.environ.get("IV_STATUS_FILE", "/tmp/iv-status.json"))
 MODELS = Path(os.environ.get("IV_MODELS_DIR", "/workspace/models"))
+FLOWS = Path(os.environ.get("IV_FLOWS_DIR", "/workspace/iv/flows"))  # Muse Director workflows per scene (the app's bridge)
 UPLOAD_FOLDERS = ("loras/", "refmods/")
 IDLE = int(os.environ.get("IV_IDLE_SECONDS", "300"))
 SETUP_LIMIT = int(os.environ.get("IV_SETUP_LIMIT", str(3 * 3600)))  # a stuck install still ends
@@ -161,6 +163,29 @@ def delete_target(rel):
     return dest if dest.is_file() and dest.is_relative_to(MODELS.resolve()) else None
 
 
+async def flow(req):
+    """The Muse Director bridge's per-scene workflow: PUT keeps the JSON the app patched, GET serves it back
+    (the canvas's iv_open_workflow.js fetches it same-origin, on the cookie). Stays on the volume across pods."""
+    name = req.query.get("name", "")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,90}\.json", name or ""):
+        return web.json_response({"error": "bad name"}, status=400)
+    dest = FLOWS / name
+    if req.method == "PUT":
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        body = await req.read()
+        try:
+            json.loads(body)
+        except ValueError:
+            return web.json_response({"error": "the body isn't JSON"}, status=422)
+        dest.write_bytes(body)
+        return web.json_response({"saved": name})
+    if req.method == "GET":
+        if not dest.is_file():
+            return web.json_response({"error": "no such workflow"}, status=404)
+        return web.Response(body=dest.read_bytes(), content_type="application/json")
+    return web.json_response({"error": "PUT or GET"}, status=405)
+
+
 async def delete(req):
     """DELETE ?path= removes one file from the volume's models folder (the storage manager's Remove)."""
     dest = delete_target(req.query.get("path", ""))
@@ -229,6 +254,8 @@ async def handle(req):
         return await delete(req)
     if RUNPOD and req.path == "/iv/fetch":
         return await fetch(req)
+    if RUNPOD and req.path == "/iv/flow":
+        return await flow(req)
     session = req.app["session"]
     # a browser canvas can't put the bearer header on its own calls (uploads, prompts, the queue websocket): a
     # valid ?iv_token= on the first request earns a cookie, which those calls then carry (allowed() reads it)

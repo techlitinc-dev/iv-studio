@@ -324,6 +324,10 @@ contextBridge.exposeInMainWorld('ivstudio', {
     onBudgetStop: on('cloud:budgetStop'),
     runpodSetUp: call('cloud:runpodSetUp'),
     openComfy: call('cloud:openComfy'),
+    openWorkflow: call('cloud:openWorkflow'),
+    // the Muse Director bridge: a film scene -> its Director workflow in cloud ComfyUI
+    openMuse: call('muse:open'),
+    museSaved: call('muse:saved'),
     comfyCloudKey: call('cloud:comfyCloudKey'),
     comfyCloudCheck: call('cloud:comfyCloudCheck'),
     use: call('cloud:use'),

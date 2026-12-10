@@ -1,3 +1,16 @@
+// The Muse Minimax Director's own example workflow(s), installed with its node packs (models.json): one link
+// each on the Workflows page. Each opens the workflow's JSON — pinned to the same commit as the pack, so the
+// node names in the file match the nodes the cloud installs — in the browser, to save and drop onto the cloud
+// ComfyUI canvas.
+export const DIRECTOR_WORKFLOWS = [
+  {
+    title: 'Director workflow',
+    name: 'muse_minimax_h3_director_V1.2.json',
+    about: 'The Director example: H3 loaders → the Director node (a scripted timeline split into CUTs, Seed Hunt scouting, two-stage sampling) → the Refine node → video out.',
+    url: 'https://raw.githubusercontent.com/muse-collective-26/MiniMaxH3-Director-V1.2/5d0242d144944c7c9e388038a714b7a5045a7c92/workflows/muse_minimax_h3_director_V1.2.json'
+  }
+]
+
 // The Workflows tools: one card each on the Workflows page, in this order, each its own page. needs: what a tool
 // requires beyond Techlit Studio itself, shown on its card and on its page (FlowKit's WorkflowNeeds), so nobody starts
 // one without it. New tools are added here.

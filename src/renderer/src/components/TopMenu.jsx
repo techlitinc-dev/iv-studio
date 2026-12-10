@@ -4,7 +4,8 @@ import { UpdateButton } from './Update'
 import RenderQueue from './RenderQueue'
 
 // The top menu (App.jsx): the left sidebar's contents — every page of both halves, the library, the render
-// queue with its live-preview switch, updates and the website link — in one dropdown from the titlebar.
+// queue with its live-preview switch, updates, the cloud ComfyUI link and the website link — in one dropdown
+// from the titlebar.
 // Closes on Escape, a click anywhere else, a window resize or blur, or any navigation. Arrow keys walk the
 // items, Home/End jump, typing jumps to the next item by its first letter. The item that is the current page
 // (or whose subpage is open) is marked with aria-current.
@@ -83,6 +84,13 @@ export default function TopMenu({ page, section, sections, subpages, missing, no
         <RenderQueue remote={queueRemote} notify={notify} open={openQueued} />
       </div>      <div className="topmenu-foot">
         <UpdateButton notify={notify} />
+        <button
+          className="link-btn mono nav-site"
+          title="The cloud pod’s own ComfyUI canvas in your browser. Starts nothing — the cloud GPU must be up (the Cloud page says when ComfyUI is ready)."
+          onClick={() => window.ivstudio.cloud.openComfy().catch((err) => notify(err.message))}
+        >
+          ComfyUI Cloud ↗
+        </button>
         <button className="link-btn mono nav-site" onClick={() => window.ivstudio.links.open(website)}>
           DD'S Techlit AI Solutions ↗
         </button>
