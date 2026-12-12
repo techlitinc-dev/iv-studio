@@ -128,19 +128,26 @@ export function augmentInfo(info, { catalog, loras = [], refmods = [] }) {
   return out
 }
 
-// The model files a graph names: {value, kind: 'model' | 'refmod'}. Also the LoRAs inside a Pixaroma state string.
+const MODEL_LOADERS = new Set([
+  'VAELoader', 'UNETLoader', 'CLIPLoader', 'DualCLIPLoader', 'TripleCLIPLoader', 'QuadrupleCLIPLoader',
+  'UnetLoaderGGUF', 'CLIPLoaderGGUF', 'DualCLIPLoaderGGUF', 'CheckpointLoaderSimple', 'CheckpointLoader',
+  'ControlNetLoader', 'UpscaleModelLoader', 'LatentUpscaleModelLoader', 'MinimaxH3LatentUpscaler3D',
+  'SeedVR2LoadDiTModel', 'SeedVR2LoadVAEModel', 'DiffusionModelLoaderKJ', 'H3ClipLoaderAny', 'MuseMiniMaxH3UnifiedLoader'
+])
+
+// The model files a graph names: {value, kind: 'model' | 'lora' | 'refmod'}. Also the LoRAs inside a Pixaroma state string.
 export function graphFiles(graph) {
   const out = []
-  const push = (value, kind = 'model') => out.push({ value: slash(value), kind })
+  const push = (value, kind = 'model', cls = '') => out.push({ value: slash(value), kind, cls })
   for (const node of Object.values(graph || {})) {
     for (const [k, v] of Object.entries(node?.inputs || {})) {
       if (typeof v !== 'string' || !v) continue
       if (node.class_type === 'MiniMaxH3RefModsLoader' && REFMOD_INPUT.test(k)) {
-        if (v !== '(none)' && v !== 'None') push(v, 'refmod')
-      } else if (MODEL_FILE.test(v)) push(v)
+        if (v !== '(none)' && v !== 'None') push(v, 'refmod', node.class_type)
+      } else if (MODEL_FILE.test(v)) push(v, /lora/i.test(k) || String(node.class_type || '').startsWith('LoraLoader') ? 'lora' : 'model', node.class_type)
       else if (v.startsWith('{') && v.includes('"loras"')) {
         try {
-          for (const l of JSON.parse(v).loras || []) if (l?.name && l.on !== false) push(l.name)
+          for (const l of JSON.parse(v).loras || []) if (l?.name && l.on !== false) push(l.name, 'lora')
         } catch {}
       }
     }
@@ -148,20 +155,27 @@ export function graphFiles(graph) {
   return out
 }
 
-// What a graph needs before it can run on the volume: downloads (catalog entries the volume lacks) and uploads
-// (this PC's LoRAs and RefMods it lacks). have: root-relative paths known to be on the volume.
+// What a graph needs before it can run on the volume: downloads (catalog entries the volume lacks), uploads
+// (this PC's LoRAs and RefMods it lacks) and missing (loader files in neither the volume nor the catalog).
+// have: root-relative paths known to be on the volume.
 export function planFor(graph, { catalog, have }) {
   const download = new Map()
   const upload = new Map()
+  const missing = []
   for (const f of graphFiles(graph)) {
     if (f.kind === 'refmod') {
       const remote = `refmods/${f.value}.safetensors`
       if (!have.has(remote)) upload.set(remote, { name: f.value, kind: 'refmods', remote })
       continue
     }
-    const e = catalog.find((x) => x.rel === f.value) || catalog.find((x) => x.rel.split('/').pop() === base(f.value) && !f.value.includes('/'))
+    const rel = f.value.replace(/^loras\//, '')
+    const e = catalog.find((x) => x.rel === f.value) || catalog.find((x) => x.root === 'loras' && x.rel === rel) || catalog.find((x) => x.rel.split('/').pop() === base(f.value) && !f.value.includes('/'))
     if (e) {
       if (!have.has(e.file)) download.set(e.id, e)
+      continue
+    }
+    if (f.kind === 'model' && MODEL_LOADERS.has(f.cls)) {
+      missing.push(f.value)
       continue
     }
     // not a cloud model: a LoRA from this PC (other folders hold only what Techlit Studio puts there)
@@ -169,7 +183,7 @@ export function planFor(graph, { catalog, have }) {
     const known = [...have].some((h) => h.endsWith(`/${f.value}`))
     if (!known) upload.set(remote, { name: f.value, kind: 'loras', remote })
   }
-  return { download: [...download.values()], upload: [...upload.values()] }
+  return { download: [...download.values()], upload: [...upload.values()], missing }
 }
 
 export const gb = (bytes) => Math.round((bytes / 1e9) * 10) / 10
@@ -303,14 +317,18 @@ export class CloudPrep {
   }
 
   async prepareNow(graph) {
-    let { download, upload } = planFor(graph, { catalog: this.catalog, have: this.have() })
+    let { download, upload, missing } = planFor(graph, { catalog: this.catalog, have: this.have() })
+    if (missing.length) throw Object.assign(new Error(`${missing.join(', ')} ${missing.length === 1 ? "isn't" : "aren't"} on your cloud storage or in Techlit Studio's cloud catalog.`), { code: 'missing_file' })
     if (!download.length && !upload.length) return { downloaded: [], uploaded: [] }
     // the volume may hold more than the ledger knows (another PC, an older Techlit Studio): ask it when it can say
     if (download.length && this.provider.list) {
       try {
         this.record(await this.provider.list())
-        ;({ download, upload } = planFor(graph, { catalog: this.catalog, have: this.have() }))
-      } catch {}
+        ;({ download, upload, missing } = planFor(graph, { catalog: this.catalog, have: this.have() }))
+        if (missing.length) throw Object.assign(new Error(`${missing.join(', ')} ${missing.length === 1 ? "isn't" : "aren't"} on your cloud storage or in Techlit Studio's cloud catalog.`), { code: 'missing_file' })
+      } catch (err) {
+        if (err?.code === 'missing_file') throw err
+      }
     }
     const gated = download.filter((e) => e.gated && !this.hfToken())
     if (gated.length) throw Object.assign(new Error(`${gated.map((e) => e.label).join(', ')} ${gated.length === 1 ? 'is' : 'are'} behind a licence on Hugging Face. Accept it at ${gated[0].gated}, then add your Hugging Face token on the Cloud page to use ${gated.length === 1 ? 'it' : 'them'} in the cloud.`), { code: 'needs_hf_token' })

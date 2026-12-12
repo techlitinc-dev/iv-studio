@@ -8,8 +8,9 @@
 export const MUSE_EXAMPLE_URL =
   'https://raw.githubusercontent.com/muse-collective-26/MiniMaxH3-Director-V1.2/5d0242d144944c7c9e388038a714b7a5045a7c92/workflows/muse_minimax_h3_director_V1.2.json'
 
-// models.json's dmad entry: the speed LoRA the app renders with, already on the cloud volume.
-export const DMAD_LORA = 'loras/MiniMax H3/Turbo/minimax_h3_DMAD_4step_full_lora_avg_rank_39_bf16.safetensors'
+// models.json's dmad entry, named as ComfyUI's LoraLoaderModelOnly lists it (relative to models/loras):
+// the speed LoRA the app renders with, already on the cloud volume.
+export const DMAD_LORA = 'MiniMax H3/Turbo/minimax_h3_DMAD_4step_full_lora_avg_rank_39_bf16.safetensors'
 
 export const DIRECTOR_TYPE = 'MuseMinimaxDirectorV1_2'
 export const TIMELINE_WIDGET = 26 // the Director node's timeline_data JSON widget
@@ -32,6 +33,10 @@ export const widgetValue = (node, index) => {
 export function setWidgetValue(node, index, value) {
   const current = node.widgets_values[index]
   node.widgets_values[index] = Array.isArray(current) && current[0] === index && current.length === 2 ? [index, value] : value
+  if (node.widgets_values_named && typeof node.widgets_values_named === 'object') {
+    const key = Object.keys(node.widgets_values_named)[index]
+    if (key !== undefined) node.widgets_values_named[key] = value
+  }
 }
 
 // A shot -> one CUT segment's prompt text: camera words, then the action, then the spoken line.

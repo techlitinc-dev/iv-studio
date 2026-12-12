@@ -304,6 +304,57 @@
       "optionalFor": "live step pictures while a shot renders"
     },
     {
+      "id": "taeltx2_3",
+      "label": "Tiny RGB preview VAE for the Muse Director (TAEHV-LTX)",
+      "loader": "VAELoader.vae_name",
+      "match": "taeltx2_3.safetensors",
+      "folder": "vae",
+      "url": "https://github.com/madebyollin/taehv/raw/main/safetensors/taeltx2_3.safetensors",
+      "sha256": "f0773b4e3e57318e6aa4dd4a35e1d16213a5f160fbc0376163f06888bbcbe246",
+      "size": 23531296,
+      "needed_for": [
+        "live"
+      ],
+      "optional": true,
+      "optionalFor": "live RGB previews on the Muse Director canvas"
+    },
+    {
+      "id": "h3_gguf_unet",
+      "label": "MiniMax H3 ref2va GGUF Q4_0 (Muse Director low-VRAM route)",
+      "loader": "UnetLoaderGGUF.unet_name",
+      "match": "MiniMax-H3-ref2va-curve-Q4_0.gguf",
+      "folder": "diffusion_models/Minimax H3",
+      "url": "https://huggingface.co/joeygambino/MiniMax-H3-curve-GGUF/resolve/main/ref2va/MiniMax-H3-ref2va-curve-Q4_0.gguf",
+      "sha256": "1cdaee7bf8cf609af7c2eedb70fb372136f2111eafcf15c50f18b7ba8f5b5ec8",
+      "size": 11464827552,
+      "optional": true,
+      "optionalFor": "Muse Director's GGUF low-VRAM switch"
+    },
+    {
+      "id": "h3_gguf_te",
+      "label": "MiniMax H3 GGUF text encoder Q4_K_M",
+      "loader": "H3ClipLoaderAny.clip_name",
+      "match": "MiniMax-H3-encoder-Q4_K_M.gguf",
+      "folder": "text_encoders",
+      "url": "https://huggingface.co/joeygambino/MiniMax-H3-encoder-GGUF/resolve/main/MiniMax-H3-encoder-Q4_K_M.gguf",
+      "sha256": "8994ad7a7b14b438816627444339313088dad2111b16b5a27cf51e6720c8648c",
+      "size": 19762150208,
+      "optional": true,
+      "optionalFor": "Muse Director's GGUF low-VRAM switch"
+    },
+    {
+      "id": "h3_gguf_mmproj",
+      "label": "MiniMax H3 GGUF vision projector F16",
+      "loader": "H3ClipLoaderAny.mmproj_name",
+      "match": "MiniMax-H3-encoder-mmproj-F16.gguf",
+      "folder": "text_encoders",
+      "url": "https://huggingface.co/joeygambino/MiniMax-H3-encoder-GGUF/resolve/main/MiniMax-H3-encoder-mmproj-F16.gguf",
+      "sha256": "448b7ab3ca0b1f92a5ebca9cc6a4b56e7dbb45b0e313c9d34d8a1154eb49d7ea",
+      "size": 1200333792,
+      "optional": true,
+      "optionalFor": "Muse Director's GGUF low-VRAM switch"
+    },
+    {
       "id": "face_yolov8m",
       "label": "Face finder for Refine faces (Bingsu's ADetailer face_yolov8m, a YOLOv8 model)",
       "loader": "H3FaceTrackCrop.detector",
@@ -1718,7 +1769,7 @@
       ],
       "dir": "ComfyUI-IV-Studio",
       "bundled": "comfy-nodes/ComfyUI-IV-Studio",
-      "version": 7,
+      "version": 9,
       "url": "https://github.com/hollisorg/iv-studio/tree/main/resources/comfy-nodes/ComfyUI-IV-Studio",
       "for": "Shots"
     },

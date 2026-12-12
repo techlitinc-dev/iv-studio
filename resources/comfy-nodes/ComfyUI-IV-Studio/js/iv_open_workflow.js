@@ -8,6 +8,24 @@ const { app } = window.comfyAPI.app
 //
 // Saved scene/shot workflows are written back to the same address (debounced), on RunPod or this PC, so the app
 // reopens the edited version. Nothing happens on canvases opened without the hash.
+const workflowStore = () => {
+  const vue = document.querySelector('#vue-app')?.__vue_app__ || document.querySelector('#app')?.__vue_app__
+  return vue?.config?.globalProperties?.$pinia?._s?.get('workflow') || null
+}
+
+// ComfyUI restores the previous session's tabs asynchronously after extensions load (GraphCanvas.vue). Loading
+// before that finishes lets the session restore paint an old tab over ours — which an autosave would then write
+// back over the saved scene/shot file.
+async function whenTabsRestored() {
+  const store = workflowStore()
+  if (!store || store.tabsRestored !== false) return
+  const start = Date.now()
+  while (store.tabsRestored === false && Date.now() - start < 15000) {
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+}
+
 app.registerExtension({
   name: 'ivstudio.openWorkflow',
   setup() {
@@ -15,7 +33,8 @@ app.registerExtension({
     const url = decodeURIComponent(location.hash.slice('#iv-workflow='.length))
     history.replaceState(null, '', location.pathname + location.search)
     if (!url) return
-    fetch(url)
+    whenTabsRestored()
+      .then(() => fetch(url))
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         return res.json()
@@ -23,28 +42,36 @@ app.registerExtension({
       .then(async (graph) => {
         // Scene/shot workflows carry iv_muse.title: open them through the workflow store so the tab
         // shows "Kitchen · Scene 3" like the app's editor, not "Unsaved Workflow". Falls back to a plain load.
-        const opened = await openNamed(graph)
-        if (!opened) await app.loadGraphData(graph)
-        if (url.includes('/iv/flow?') || url.includes('/iv/muse-flow?')) watchAndSave(url, graph.revision || null)
+        const named = await openNamed(graph)
+        const loaded = named || (await app.loadGraphData(graph))
+        if (!loaded) return
+        if (url.includes('/iv/flow?') || url.includes('/iv/muse-flow?')) {
+          const path = typeof loaded === 'object' ? loaded.path : null
+          watchAndSave(url, graph.revision || null, Array.isArray(graph.nodes) ? graph.nodes.length : 0, path)
+        }
       })
       .catch((err) => console.error('[iv-studio] opening the workflow failed:', err))
 
-// The frontend's own way of opening a workflow object (what its job viewer does): a temporary tab named
-// after the scene/shot. Reaching the Pinia store goes through the Vue app on the mount element; anything
-// missing there (older frontend) returns false and the caller loads the graph unnamed.
+// Opens a temporary tab named after the scene/shot and paints its graph onto the canvas. Selecting a tab
+// through workflowStore.openWorkflow alone does NOT load the graph in newer ComfyUI frontends (the canvas
+// would stay on the blank startup graph), so loadGraphData paints it explicitly, as workflowService does.
 async function openNamed(graph) {
   const title = String(graph?.iv_muse?.title || '').trim()
-  if (!title) return false
+  if (!title) return null
   try {
-    const vue = document.querySelector('#vue-app')?.__vue_app__ || document.querySelector('#app')?.__vue_app__
-    const store = vue?.config?.globalProperties?.$pinia?._s?.get('workflow')
-    if (!store?.createTemporary || !store?.openWorkflow) return false
+    const store = workflowStore()
+    if (!store?.openWorkflow || !(store.createNewTemporary || store.createTemporary)) return null
     const file = `${title.replace(/[\\/:*?"<>|]/g, '-').slice(0, 80)}.json`
-    await store.openWorkflow(store.createTemporary(file, graph))
-    return true
+    const temp = store.createNewTemporary ? store.createNewTemporary(file, graph) : store.createTemporary(file, graph)
+    const loaded = (await store.openWorkflow(temp)) || temp
+    const state = loaded.activeState || graph
+    const painted = await app.loadGraphData(state, true, true, loaded, { checkForRerouteMigration: false, deferWarnings: true })
+    if (painted === false) throw new Error('ComfyUI reported the workflow did not load')
+    loaded.changeTracker?.reset?.(state)
+    return loaded
   } catch (err) {
     console.error('[iv-studio] naming the workflow tab failed; loading it unnamed:', err)
-    return false
+    return null
   }
 }
   }
@@ -52,18 +79,26 @@ async function openNamed(graph) {
 
 // Debounced write-back: PUT the serialized workflow to its /iv/flow or /iv/muse-flow address. The cloud cookie
 // authenticates on RunPod; the local route listens only on 127.0.0.1. Polls — ComfyUI's facade has no save event —
-// but only PUTs on real change, so an idle canvas costs nothing.
-function watchAndSave(url, revision = null) {
+// but only PUTs on real change while our own tab is active, and only after the canvas has shown nodes once when
+// the saved workflow had nodes (so neither another tab nor a blank startup canvas can overwrite it).
+function watchAndSave(url, revision = null, expectedNodes = 0, workflowPath = null) {
   let last = null
+  let sawNodes = expectedNodes === 0
   let saving = false
   setInterval(async () => {
     if (saving || !app.graph) return
+    if (workflowPath && workflowStore()?.activeWorkflow?.path !== workflowPath) return
+    let data
     let now
     try {
-      now = JSON.stringify(app.graph.serialize())
+      data = app.graph.serialize()
+      now = JSON.stringify(data)
     } catch {
       return
     }
+    const count = Array.isArray(data?.nodes) ? data.nodes.length : 0
+    if (count > 0) sawNodes = true
+    if (!sawNodes) return
     if (last === null) {
       last = now
       return

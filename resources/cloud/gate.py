@@ -74,7 +74,9 @@ def allowed(req):
 
 def upstream_url(req):
     query = [(k, v) for k, v in req.query.items() if k != "iv_token"]
-    return UPSTREAM + req.path, query
+    # Keep percent-encoding (notably %2F in /userdata/workflows%2F<name>.json): ComfyUI's /userdata/{file}
+    # route needs the encoded slash; decoding it makes ComfyUI's static route answer 405 Method Not Allowed.
+    return UPSTREAM + (req.rel_url.raw_path or "/"), query
 
 
 COMFY_LOG = Path(os.environ.get("IV_COMFY_LOG", "/tmp/iv-comfy.log"))  # ComfyUI's own output, for crash reports
@@ -172,13 +174,30 @@ async def flow(req):
     dest = FLOWS / name
     if req.method == "PUT":
         dest.parent.mkdir(parents=True, exist_ok=True)
-        body = await req.read()
         try:
-            json.loads(body)
+            graph = await req.json()
         except ValueError:
             return web.json_response({"error": "the body isn't JSON"}, status=422)
-        dest.write_bytes(body)
-        return web.json_response({"saved": name})
+        if not isinstance(graph, dict):
+            return web.json_response({"error": "not a workflow"}, status=422)
+        try:
+            old = json.loads(dest.read_text("utf-8")) if dest.is_file() else {}
+        except ValueError:
+            old = {}
+        if not isinstance(old, dict):
+            old = {}
+        current = int(old.get("revision") or graph.get("revision") or 1)
+        expected = req.headers.get("iv-muse-revision")
+        if expected is not None:
+            if int(expected) != current:
+                return web.json_response({"error": "this workflow changed in another editor; reload it before saving"}, status=409)
+            graph["revision"] = current + 1
+        else:
+            graph["revision"] = max(current, int(graph.get("revision") or 1))
+        if isinstance(old.get("iv_muse"), dict):
+            graph["iv_muse"] = {**old["iv_muse"], **(graph.get("iv_muse") or {})}
+        dest.write_text(json.dumps(graph, indent=2), "utf-8")
+        return web.json_response({"saved": name, "revision": graph["revision"]})
     if req.method == "GET":
         if not dest.is_file():
             return web.json_response({"error": "no such workflow"}, status=404)

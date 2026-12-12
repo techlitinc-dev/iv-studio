@@ -113,6 +113,7 @@ const PAGE_NAMES = {
   music: 'Music',
   sounds: 'Sounds',
   cloud: 'Cloud',
+  'local-comfy': 'the Local ComfyUI editor',
   settings: 'Settings'
 }
 const CONTEXT_IDS = [

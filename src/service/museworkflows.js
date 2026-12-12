@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { commitJson } from './json-store.js'
-import { museGraphToApi } from './museapi.js'
+import { museGraphToApi, remapMuseGuiModels } from './museapi.js'
 import { DIRECTOR_TYPE, TIMELINE_WIDGET, buildSceneWorkflow, locateScene, segmentText, setWidgetValue, widgetValue } from './muse.js'
 
 const MODEL_FILE = /\.(safetensors|gguf|ggml|ckpt|pt|pth|bin)$/i
@@ -206,7 +206,7 @@ export class MuseWorkflows {
     }
     const staged = await this.stage(source, studio.comfy)
     const schemas = await studio.comfy.realObjectInfo()
-    const graph = museGraphToApi(staged, schemas)
+    const graph = museGraphToApi(staged, schemas, { manifest: studio.manifest, chosen: studio.models })
     return studio.submitGraph({
       kind: 'muse',
       graph,
@@ -214,6 +214,10 @@ export class MuseWorkflows {
       name: `${source.iv_muse.title || 'Director'} · ${source.iv_muse.scope}`,
       plan: { muse: { filmId, sceneId, shotId, revision: source.revision, scope: source.iv_muse.scope }, resolved: {} }
     })
+  }
+
+  remapForComfy(source, schemas, { manifest, chosen } = {}) {
+    return remapMuseGuiModels(clone(source), schemas, { manifest, chosen })
   }
 
   stageLocal(source) {

@@ -21,7 +21,7 @@ import { Cloud, GPUS, MODAL_VERSION } from '../service/cloud'
 import { SetupProgress, about } from '../service/setupprogress'
 import { RunPod, GPUS as RUNPOD_GPUS, VOLUME_PER_GB_MONTH } from '../service/runpod'
 import { CLOUD_BUDGET_DEFAULTS, CloudSpend, cloudBudgetCheck, cloudBudgetOf, cloudSpendByDay, cloudSpentToday, readCloudLedger } from '../service/cloudspend'
-import { CloudPrep, cloudCatalog, roomOnVolume } from '../service/cloudprep'
+import { CloudPrep, cloudCatalog, roomOnVolume, snapshotFiles } from '../service/cloudprep'
 import { CloudVoiceEngine } from '../service/cloudvoice'
 import { MODEL_GROUPS, recommend, scanHardware } from '../service/hardware'
 import { isSpeed, savedPreviewMp } from '../service/speed'
@@ -100,6 +100,7 @@ import { shotState } from '../service/shotstatus'
 import { Comfy } from '../service/comfy'
 import { DMAD_LORA, MUSE_EXAMPLE_URL, buildSceneWorkflow, locateScene, segmentText } from '../service/muse'
 import { MuseWorkflows, validateMuseWorkflow } from '../service/museworkflows'
+import { museGraphToApi } from '../service/museapi'
 import { afterPrompt, getBalance } from '../service/comfyaccount'
 import { budgetOf, readLedger, spentToday, startSpendDesk, todayLabel } from '../service/spending'
 import { listRecipes, removeRecipe } from '../service/recipes'
@@ -932,13 +933,70 @@ app.whenReady().then(() => {
     resourcesDir: resourcesDir(path.join(app.getAppPath(), 'resources')),
     onProgress: (p) => send('design:progress', p)
   })
+  // The model files RunPod has (or had at its last snapshot): the local cloud ledger, plus a live read when a
+  // pod is already up. Never wakes or starts a GPU just to edit workflows locally.
+  const runpodVolumeFiles = async () => {
+    const s = readSettings(BASE)
+    const files = new Set()
+    if (s.runpod?.url || s.runpod?.volumeId) {
+      const prep = cloudPrepFor?.('runpod')
+      if (prep) {
+        const ledger = prep.ledger()
+        for (const f of Object.keys(ledger.files || {})) files.add(f)
+        for (const f of Object.keys(ledger.uploads || {})) files.add(f)
+        if (ledger.info) for (const f of snapshotFiles(ledger.info, cloudCatalogList)) files.add(f)
+      }
+      const url = s.runpod?.url
+      if (s.target === 'cloud' && (s.cloudProvider || 'modal') === 'runpod' && url) {
+        const health = await runpod.health(url).catch(() => null)
+        if (health?.stage === 'ready') {
+          const live = await fetch(`${url.replace(/\/$/, '')}/iv/files`, { headers: { Authorization: `Bearer ${runpodToken()}` }, signal: AbortSignal.timeout(8000) })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+          for (const f of Object.keys(live || {})) files.add(f)
+        }
+      }
+    }
+    const names = await localNames().catch(() => ({ loras: [] }))
+    for (const name of names.loras || []) files.add(`loras/${String(name).replace(/\\/g, '/')}`)
+    return [...files]
+  }
+  const syncDesignModels = async () => {
+    const remoteFiles = await runpodVolumeFiles()
+    const loraDir = (await localFolders('loras').catch(() => []))[0] || null
+    return design.syncModelMirror({ remoteFiles, catalog: cloudCatalogList, localLoraDir: loraDir })
+  }
   handle('design:status', () => design.status())
+  handle('design:configure', async (patch) => {
+    design.configure(patch)
+    if ('mirrorModels' in patch) await syncDesignModels()
+    return design.status()
+  })
+  handle('design:install', async ({ force = false } = {}) => {
+    await design.install({ force, mirror: await runpodVolumeFiles().then((remoteFiles) => ({ remoteFiles, catalog: cloudCatalogList })) })
+    await syncDesignModels()
+    return design.status()
+  })
+  handle('design:syncModels', async () => {
+    const r = await syncDesignModels()
+    return { ...r, status: await design.status() }
+  })
   handle('design:start', async () => {
+    await syncDesignModels()
     const r = await design.ensure()
     if (r.url) await shell.openExternal(r.url)
-    return r
+    return design.status()
   })
-  handle('design:stop', () => design.stop())
+  handle('design:open', async () => {
+    const s = await design.status()
+    if (s.url) await shell.openExternal(s.url)
+    return s
+  })
+  handle('design:stop', async () => {
+    design.stop()
+    return design.status()
+  })
+  handle('design:reveal', () => shell.openPath(design.dir))
   // Reframe: a shot or picture in a new frame shape, with what lies beyond its edges drawn (H3 / Qwen outpaint).
   const reframes = new Reframes({ dataDir: DATA, studio: () => studio, edits, images: () => images })
   handle('reframes:make', async (opts) => {
@@ -1438,6 +1496,56 @@ app.whenReady().then(() => {
     return { items, estimate: queueEstimate(items.filter((i) => i.queueable), speed, mode) }
   })
   handle('renderqueue:start', (opts) => renderQueue.start(opts))
+  handle('renderqueue:museCatalog', () => renderQueue.museCatalog())
+  // Up-front check before an overnight Director run: starts RunPod once, then for every queued workflow uploads
+  // its local edit and references, runs CloudPrep (asking once for any missing models/space), and syncs the pod's
+  // saved canvas copy — so nothing stops on a dialog while the person is asleep.
+  handle('renderqueue:preflightMuse', async () => {
+    try {
+      const s = readSettings(BASE)
+      if (s.target !== 'cloud' || (s.cloudProvider || 'modal') !== 'runpod') throw new Error('Choose RunPod and Render on the cloud on the Cloud page first.')
+      const state = renderQueue.state()
+      if (state.opts?.kind !== 'muse' || !state.items.length) throw new Error('Pick at least one saved Director workflow first.')
+      send('renderqueue:preflight', { state: 'waking', detail: 'Starting RunPod…' })
+      studio.comfy.url = await wakeRunpod({ create: true })
+      const schemas = await studio.comfy.realObjectInfo()
+      const results = []
+      for (const item of state.items) {
+        const key = item.key || `${item.filmId || ''}:${item.shotId}`
+        const shotId = item.workflowScope === 'shot' ? item.shotId : null
+        send('renderqueue:preflight', { state: 'checking', key, title: item.title })
+        try {
+          const source = await museWorkflows.get({ filmId: item.filmId, sceneId: item.sceneId, shotId })
+          const checked = validateMuseWorkflow(source)
+          if (checked.issues.length) {
+            results.push({ key, ok: false, issues: checked.issues })
+            continue
+          }
+          const staged = await museWorkflows.stage(source, studio.comfy)
+          const graph = museGraphToApi(staged, schemas, { manifest: studio.manifest, chosen: studio.models })
+          await studio.comfy.prep?.prepare(graph)
+          const base = studio.comfy.url.replace(/\/$/, '')
+          const slug = museWorkflows.slug(item.filmId, item.sceneId, shotId)
+          const address = `${base}/iv/flow?name=${encodeURIComponent(slug)}`
+          const headers = { Authorization: `Bearer ${runpodToken()}` }
+          const remote = await fetch(address, { headers }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+          if (!remote || (Number(source.revision) || 1) >= (Number(remote.revision) || 1)) {
+            const gui = museWorkflows.remapForComfy(staged, schemas, { manifest: studio.manifest, chosen: studio.models })
+            await fetch(address, { method: 'PUT', headers, body: JSON.stringify(gui) }).catch(() => {})
+          }
+          results.push({ key, ok: true, warnings: checked.warnings || [] })
+        } catch (err) {
+          results.push({ key, ok: false, issues: [err.message] })
+        }
+      }
+      const next = renderQueue.recordPreflight(results)
+      send('renderqueue:preflight', { state: 'done', ok: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length })
+      return next
+    } catch (err) {
+      send('renderqueue:preflight', { state: 'error', detail: err.message })
+      throw err
+    }
+  })
   handle('renderqueue:startPrepared', async () => {
     const s = readSettings(BASE)
     if (s.target !== 'cloud' || (s.cloudProvider || 'modal') !== 'runpod') throw new Error('Choose RunPod and Render on the cloud on the Cloud page first.')
@@ -2184,7 +2292,7 @@ app.whenReady().then(() => {
   handle('muse:workflow', (opts) => museWorkflows.get(opts))
   handle('muse:save', (opts) => museWorkflows.save(opts))
   handle('muse:validate', (graph) => validateMuseWorkflow(graph))
-  handle('muse:queue', (opts) => renderQueue.prepareMuse(opts))
+  handle('muse:queue', (opts) => (Array.isArray(opts) ? renderQueue.prepareMuseSelection(opts) : renderQueue.prepareMuse(opts)))
   handle('muse:generate', async ({ filmId, sceneId, shotId = null }) => {
     if (renderQueue.state().running) throw new Error('The render queue is already running. Add this workflow after it finishes.')
     const s = readSettings(BASE)
@@ -2196,28 +2304,71 @@ app.whenReady().then(() => {
   handle('muse:browser', async ({ filmId, sceneId, shotId = null }) => {
     const s = readSettings(BASE)
     const url = s.runpod?.url
-    if (s.target !== 'cloud' || (s.cloudProvider || 'modal') !== 'runpod') throw new Error('Choose RunPod and Render on the cloud on the Cloud page, or use Edit offline.')
-    if (!url || (await runpod.health(url))?.stage !== 'ready') throw new Error('Start the RunPod GPU on the Cloud page first, or use Edit offline without starting it.')
+    if (s.target !== 'cloud' || (s.cloudProvider || 'modal') !== 'runpod') throw new Error('Choose RunPod and Render on the cloud on the Cloud page, or open it in Local Muse Director instead.')
+    if (!url || (await runpod.health(url))?.stage !== 'ready') throw new Error('Start the RunPod GPU on the Cloud page first, or open it in Local Muse Director without starting the GPU.')
+    const token = runpodToken()
+    const headers = { Authorization: `Bearer ${token}` }
     const source = await museWorkflows.get({ filmId, sceneId, shotId })
-    const comfy = new Comfy(url, 'iv-studio-muse', runpodToken())
-    const graph = await museWorkflows.stage(source, comfy)
+    const scene = source.iv_muse.sceneId
     const base = url.replace(/\/$/, '')
-    const slug = museWorkflows.slug(filmId, source.iv_muse.sceneId, shotId)
+    const slug = museWorkflows.slug(filmId, scene, shotId)
     const address = `${base}/iv/flow?name=${encodeURIComponent(slug)}`
-    const saved = await fetch(address, { method: 'PUT', headers: { Authorization: `Bearer ${runpodToken()}` }, body: JSON.stringify(graph) })
-    if (!saved.ok) throw new Error(`Saving the workflow for ComfyUI failed (${saved.status}).`)
-    await shell.openExternal(`${base}/?iv_token=${runpodToken()}#iv-workflow=${encodeURIComponent(address)}`)
-    return { ok: true, scope: source.iv_muse.scope }
+    const openInBrowser = () => shell.openExternal(`${base}/?iv_token=${token}#iv-workflow=${encodeURIComponent(address)}`)
+
+    // A workflow edited in RunPod's ComfyUI autosaves on the pod's volume. Reopen that saved copy (and bring it
+    // back to this PC) instead of overwriting it, unless Local Muse Director on this PC has newer edits.
+    const comfy = new Comfy(url, 'iv-studio-muse', token)
+    const have = await fetch(address, { headers }).catch(() => null)
+    const remote = have?.ok ? await have.json().catch(() => null) : null
+    const remoteWins = Array.isArray(remote?.nodes) && Array.isArray(remote?.links) && (Number(remote.revision) || 1) >= (Number(source.revision) || 1)
+    const staged = remoteWins ? remote : await museWorkflows.stage(source, comfy)
+    const schemas = await comfy.realObjectInfo()
+    const graph = museWorkflows.remapForComfy(staged, schemas, { manifest: studio.manifest, chosen: studio.models })
+    const prep = cloudPrepFor('runpod', comfy)
+    if (prep) {
+      prep.remember(schemas)
+      await prep.prepare(museGraphToApi(graph, schemas, { manifest: studio.manifest, chosen: studio.models }))
+    }
+    const changed = !remoteWins || JSON.stringify(graph) !== JSON.stringify(remote)
+    if (changed) {
+      if (remoteWins) graph.revision = (Number(remote.revision) || 1) + 1
+      const saved = await fetch(address, { method: 'PUT', headers, body: JSON.stringify(graph) })
+      if (!saved.ok) throw new Error(`Saving the workflow for ComfyUI failed (${saved.status}).`)
+    }
+    if (remoteWins && (changed || (Number(remote.revision) || 1) !== (Number(source.revision) || 1))) {
+      museWorkflows.save({ filmId, sceneId, shotId, graph, expectedRevision: source.revision || null, touch: false })
+    }
+    await openInBrowser()
+    return { ok: true, scope: source.iv_muse.scope, reused: remoteWins ? 'saved' : 'uploaded' }
   })
   handle('muse:local', async ({ filmId, sceneId, shotId = null }) => {
     let source = await museWorkflows.get({ filmId, sceneId, shotId })
+    const s = readSettings(BASE)
+    const scene = source.iv_muse.sceneId
+    const cloudUrl = s.runpod?.url
+    // If RunPod is already up with a newer edit of this scene/shot, bring it back before opening locally.
+    if (s.target === 'cloud' && (s.cloudProvider || 'modal') === 'runpod' && cloudUrl) {
+      const base = cloudUrl.replace(/\/$/, '')
+      if ((await runpod.health(base))?.stage === 'ready') {
+        const slug = museWorkflows.slug(filmId, scene, shotId)
+        const remote = await fetch(`${base}/iv/flow?name=${encodeURIComponent(slug)}`, { headers: { Authorization: `Bearer ${runpodToken()}` }, signal: AbortSignal.timeout(8000) })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+        if (Array.isArray(remote?.nodes) && Array.isArray(remote?.links) && (Number(remote.revision) || 1) > (Number(source.revision) || 1)) {
+          source = museWorkflows.save({ filmId, sceneId, shotId, graph: remote, expectedRevision: source.revision || null, touch: false })
+        }
+      }
+    }
+    await syncDesignModels()
     const running = await design.ensure()
     source = museWorkflows.stageLocal(source)
-    source = museWorkflows.save({ filmId, sceneId: source.iv_muse.sceneId, shotId, graph: source, expectedRevision: source.revision || null, touch: false })
-    const query = new URLSearchParams({ film: filmId, scene: source.iv_muse.sceneId, ...(shotId ? { shot: shotId } : {}) })
+    const schemas = await fetch(`${running.url}/object_info`).then((r) => (r.ok ? r.json() : {})).catch(() => ({}))
+    const graph = museWorkflows.remapForComfy(source, schemas, { manifest: studio.manifest, chosen: studio.models })
+    museWorkflows.save({ filmId, sceneId, shotId, graph, expectedRevision: source.revision || null, touch: false })
+    const query = new URLSearchParams({ film: filmId, scene, ...(shotId ? { shot: shotId } : {}) })
     const address = `${running.url}/iv/muse-flow?${query}`
     const check = await fetch(address)
-    if (!check.ok) throw new Error('The local ComfyUI needs the latest IV Studio node pack. Reopen it from Workflows → Design a workflow, then try again.')
+    if (!check.ok) throw new Error('The local ComfyUI needs the latest IV Studio node pack. Open it once from the Local ComfyUI page, then try again.')
     await shell.openExternal(`${running.url}/#iv-workflow=${encodeURIComponent(address)}`)
     return { ok: true, url: running.url, scope: source.iv_muse.scope }
   })

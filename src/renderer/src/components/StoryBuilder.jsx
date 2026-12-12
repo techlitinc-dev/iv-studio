@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { MOVEMENTS, normalizeFraming, PACES, SHOT_SIZES } from '../../../service/camera'
 import { normalizeBeats } from '../../../service/storyOperations'
 import { agentPromptFor, LANGUAGE_CHOICES } from '../../../service/agent-prompt'
@@ -184,7 +184,43 @@ function ImportDialog({ preview, busy, onClose, onConfirm }) {
   )
 }
 
-export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender, openMuseWorkflow, openMuseBrowser, openMuseLocal }) {
+function MuseMenu({ label, what, disabled, saved, target, onLocal, onRunpod }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef(null)
+  useEffect(() => {
+    if (!open) return
+    const away = (e) => !box.current?.contains(e.target) && setOpen(false)
+    const key = (e) => e.key === 'Escape' && setOpen(false)
+    window.addEventListener('pointerdown', away)
+    window.addEventListener('keydown', key)
+    return () => (window.removeEventListener('pointerdown', away), window.removeEventListener('keydown', key))
+  }, [open])
+  const pick = (openIn) => {
+    setOpen(false)
+    openIn(target)
+  }
+  return (
+    <div className="sb-package" ref={box}>
+      <button className="btn btn-small" disabled={disabled} onClick={() => setOpen((v) => !v)} title={`Edit this ${what}'s Muse Director workflow in ComfyUI`}>
+        {label} ▾{saved && <span className="sb-saved-mark" title={`This ${what} has its own saved workflow`}>saved</span>}
+      </button>
+      {open && (
+        <div className="sb-package-popover sb-muse-popover">
+          <button onClick={() => pick(onLocal)}>
+            <strong>Local Muse Director</strong>
+            <span>This PC · CPU-only, no GPU needed · autosaves to this {what}</span>
+          </button>
+          <button onClick={() => pick(onRunpod)}>
+            <strong>RunPod Muse Director</strong>
+            <span>Cloud GPU · autosaves to this {what} on RunPod</span>
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender, openMuseBrowser, openMuseLocal }) {
   const [films, setFilms] = useState([])
   const [filmId, setFilmId] = useState('')
   const [film, setFilm] = useState(null)
@@ -208,6 +244,7 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
   const [pdfDone, setPdfDone] = useState(null)
   const [pdfProgress, setPdfProgress] = useState(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [museSaved, setMuseSaved] = useState({ scene: false, shot: false })
 
   const loadBoard = (id = filmId) => id && S().get(id).then(setBoard, (e) => notify(e.message))
   const load = async (id = filmId) => {
@@ -249,6 +286,21 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
 
   const scene = film?.scenes.find((sc) => sc.id === sceneId)
   const shot = scene?.shots.find((sh) => sh.id === shotId)
+  useEffect(() => {
+    let live = true
+    if (!filmId || !sceneId) {
+      setMuseSaved({ scene: false, shot: false })
+      return
+    }
+    const M = window.ivstudio.muse
+    Promise.all([
+      M.saved(filmId, sceneId).catch(() => false),
+      shotId ? M.saved(filmId, sceneId, shotId).catch(() => false) : Promise.resolve(false)
+    ]).then(([sceneSaved, shotSaved]) => {
+      if (live) setMuseSaved({ scene: sceneSaved, shot: shotSaved })
+    })
+    return () => { live = false }
+  }, [filmId, sceneId, shotId, film?.revision])
   const beats = useMemo(() => shot ? normalizeBeats(shot) : [], [shot])
   const selectedBeat = beats.find((beat) => beat.id === beatId) || beats[0]
   const selectedImage = board?.images.find((item) => item.beatId === selectedBeat?.id)
@@ -415,12 +467,8 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
                 <button disabled={!film || packageBusy || board?.running || film?.writing} onClick={reviewPdf}>Download cinematic review PDF</button>
               </div>
             </details>
-            <button className="btn btn-small" disabled={!shot} onClick={() => openMuseBrowser({ filmId, sceneId, shotId })}>Shot in ComfyUI ↗</button>
-            <button className="btn btn-small" disabled={!shot} onClick={() => openMuseWorkflow({ filmId, sceneId, shotId })}>Edit shot offline</button>
-            <button className="btn btn-small" disabled={!shot} onClick={() => openMuseLocal({ filmId, sceneId, shotId })}>Local ComfyUI</button>
-            <button className="btn btn-small" disabled={!scene} onClick={() => openMuseBrowser({ filmId, sceneId })}>Scene in ComfyUI ↗</button>
-            <button className="btn btn-small" disabled={!scene} onClick={() => openMuseWorkflow({ filmId, sceneId })}>Edit scene offline</button>
-            <button className="btn btn-small" disabled={!scene} onClick={() => openMuseLocal({ filmId, sceneId })}>Local ComfyUI</button>
+            <MuseMenu label="Edit Shot in ComfyUI" what="shot" disabled={!shot} saved={museSaved.shot} target={{ filmId, sceneId, shotId }} onLocal={openMuseLocal} onRunpod={openMuseBrowser} />
+            <MuseMenu label="Edit Scene in ComfyUI" what="scene" disabled={!scene} saved={museSaved.scene} target={{ filmId, sceneId }} onLocal={openMuseLocal} onRunpod={openMuseBrowser} />
             <button className="btn btn-small" disabled={!shot || !selectedBeat || selectedImage?.status !== 'ready' || !!busy} onClick={directVideo} title="Attach the selected beat image as the opening frame and open Create">Use image & generate video</button>
             <button className="btn btn-small btn-primary" disabled={!shot || !!busy} onClick={() => openInCreate(true)} title="Open Create with all references (characters, environments, props, beat images, video, audio), beats, and detailed Ref2VA body-movement prompt">Open in Create</button>
             <button className="btn btn-small" disabled={!film} onClick={() => openBlender({ filmId, sceneId })}>Export to Blender</button>

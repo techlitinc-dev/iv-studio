@@ -81,6 +81,14 @@ function graphTests() {
   const plan = planFor(graph, { catalog, have: snapshotFiles(snapshot, catalog) })
   ok(plan.download.map((e) => e.id).sort().join() === 'flux2_te,flux2_unet,flux2_vae', 'plan: the Flux.2 files the volume lacks are downloaded; H3’s VAE it has is not')
   ok(plan.upload.map((u) => u.remote).sort().join() === 'loras/MiniMax H3/tess/tess.safetensors,loras/Styles/Cinematic.safetensors,refmods/theo_visual.safetensors', 'plan: this PC’s LoRAs and RefMods the volume lacks are uploaded')
+
+  const museGraph = {
+    1: { class_type: 'VAELoader', inputs: { vae_name: 'unknown-preview-vae.safetensors' } },
+    2: { class_type: 'LoraLoaderModelOnly', inputs: { lora_name: 'loras/MiniMax H3/Turbo/minimax_h3_DMAD_4step_full_lora_avg_rank_39_bf16.safetensors' } }
+  }
+  const musePlan = planFor(museGraph, { catalog, have: snapshotFiles(snapshot, catalog) })
+  ok(musePlan.missing.join() === 'unknown-preview-vae.safetensors' && !musePlan.upload.some((u) => u.name.includes('unknown-preview-vae')), 'plan: an unknown VAE is reported missing, never mistaken for a PC LoRA')
+  ok(!musePlan.upload.some((u) => /DMAD/.test(u.name)) && musePlan.download.some((e) => e.id === 'dmad'), 'plan: a legacy loras/-prefixed DMAD path matches the catalog entry')
 }
 
 async function prepTests() {

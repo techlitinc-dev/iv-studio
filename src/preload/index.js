@@ -503,9 +503,9 @@ contextBridge.exposeInMainWorld('ivstudio', {
   claypreviz: { status: call('claypreviz:status'), runs: call('claypreviz:runs'), deleteRun: call('claypreviz:deleteRun'), take: call('claypreviz:take'), realism: call('claypreviz:realism'), write: call('claypreviz:write'), onProgress: on('claypreviz:progress') },
   // Design mode (src/service/designcomfy.js): a local, CPU-only ComfyUI canvas for building workflows
   // without a GPU or cloud credits; first start installs it, then the canvas opens in the browser
-  designComfy: { status: call('design:status'), start: call('design:start'), stop: call('design:stop'), onProgress: on('design:progress') },
+  designComfy: { status: call('design:status'), configure: call('design:configure'), install: call('design:install'), syncModels: call('design:syncModels'), start: call('design:start'), open: call('design:open'), stop: call('design:stop'), reveal: call('design:reveal'), onProgress: on('design:progress') },
   // The overnight render queue (src/service/renderqueue.js)
-  renderQueue: { pending: call('renderqueue:pending'), start: call('renderqueue:start'), startPrepared: call('renderqueue:startPrepared'), cancel: call('renderqueue:cancel'), state: call('renderqueue:state'), resume: call('renderqueue:resume'), retry: call('renderqueue:retry'), onState: on('renderqueue:state') },
+  renderQueue: { pending: call('renderqueue:pending'), museCatalog: call('renderqueue:museCatalog'), preflightMuse: call('renderqueue:preflightMuse'), prepareMuseSelection: call('muse:queue'), start: call('renderqueue:start'), startPrepared: call('renderqueue:startPrepared'), cancel: call('renderqueue:cancel'), state: call('renderqueue:state'), resume: call('renderqueue:resume'), retry: call('renderqueue:retry'), onState: on('renderqueue:state'), onPreflight: on('renderqueue:preflight') },
   // Create's last setup and saved templates (src/service/createmem.js)
   createMemory: { get: call('createmem:get'), saveLast: call('createmem:saveLast'), clearLast: call('createmem:clearLast'), saveTemplate: call('createmem:saveTemplate'), deleteTemplate: call('createmem:deleteTemplate') },
   cast: { list: call('cast:list'), places: call('cast:places'), savePlace: call('cast:savePlace'), deletePlace: call('cast:deletePlace') },

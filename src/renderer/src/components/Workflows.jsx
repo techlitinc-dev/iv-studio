@@ -5,7 +5,7 @@ import { WORKFLOWS, DIRECTOR_WORKFLOWS } from '../workflows'
 // Design mode (src/service/designcomfy.js): a local, CPU-only ComfyUI — every node the cloud has, no
 // models, no GPU. Design the graph here free; run it on the pod unchanged. Renders nothing when the
 // running app predates the design:* handlers (an old build serving a new page).
-function DesignOffline({ notify }) {
+function DesignOffline({ notify, go }) {
   const api = window.ivstudio.designComfy
   const [st, setSt] = useState(null) // { state: missing|installing|starting|installed|ready, detail, url }
   const [busy, setBusy] = useState(false)
@@ -35,19 +35,22 @@ function DesignOffline({ notify }) {
   return (
     <section className="group design-offline">
       <div className="group-head">
-        <h2>Design a workflow — free, on this PC</h2>
-        <button className="btn btn-small" onClick={start} disabled={working || state === 'ready'}>
-          {working ? 'Working…' : state === 'ready' ? 'Canvas is running' : state === 'installed' ? 'Open the design canvas' : 'Set up the design canvas'}
-        </button>
+        <h2>Local ComfyUI — edit workflows free, on this PC</h2>
+        <div className="local-comfy-actions">
+          <button className="btn btn-small" onClick={() => go('local-comfy')}>Configure &amp; manage</button>
+          <button className="btn btn-small" onClick={start} disabled={working || state === 'ready'}>
+            {working ? 'Working…' : state === 'ready' ? 'Canvas is running' : state === 'installed' ? 'Open the design canvas' : 'Set up the design canvas'}
+          </button>
+        </div>
       </div>
       <div className="group-body">
         <p className="small dim">
-          A ComfyUI canvas that runs here with every node your cloud has — no graphics card, no RunPod billing. It can’t render (no models, CPU only): design the graph, save it, and run it on the cloud where your models live. The first setup downloads about 1 GB (Python, CPU PyTorch, the node packs), once.
+          A CPU-only clone of your RunPod ComfyUI — the same version, node packs and mirrored model list, with no GPU billing. Design or edit a Muse Director workflow here; it saves straight back to Techlit Studio and is reused on RunPod. First setup downloads about 1 GB (Python, CPU PyTorch, node packs), once.
         </p>
         {working && st?.detail && <p className="small mono dim">{st.detail}</p>}
         {state === 'ready' && st?.url && (
           <p className="small dim">
-            Running at <span className="mono">{st.url}</span> — leave this app open; the canvas stops with it. Director presets save straight back to IV Studio: return to Director or Projects to queue them or generate them on RunPod.
+            Running at <span className="mono">{st.url}</span> — leave this app open; the canvas stops with it. Director presets save straight back to Techlit Studio: open or queue them on RunPod when you’re ready to render.
           </p>
         )}
       </div>
@@ -81,7 +84,7 @@ export default function Workflows({ go, notify }) {
         Tools for what comes after a render.
         <span className="lede-small dim">Each one works with your Techlit Studio renders and characters, and agents can use them through Techlit Studio's MCP.</span>
       </p>
-      <DesignOffline notify={notify} />
+      <DesignOffline notify={notify} go={go} />
       <div className="workflow-cards">
         {DIRECTOR_WORKFLOWS.map((w) => (
           <button

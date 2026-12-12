@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { RenderQueue, estimate } from '../src/service/renderqueue.js'
+import { RenderQueue, estimate, queueAnalytics } from '../src/service/renderqueue.js'
 
 let n = 0
 const ok = async (name, fn) => {
@@ -461,6 +461,95 @@ await ok('Director workflows prepare offline, persist, then run at their queued 
   assert.equal(run[2], studio)
   assert.deepEqual(run[3], { expectedRevision: 7 })
   assert.equal(restored.state().items[0].projectId, 'shot-project')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+await ok('queueAnalytics: progress, measured average, ETA, video seconds and throughput', () => {
+  const base = {
+    running: true,
+    startedAt: '2026-12-13T00:00:00.000Z',
+    finishedAt: null,
+    items: [
+      { status: 'done', seconds: 10, durationMs: 60000 },
+      { status: 'done', seconds: 5, durationMs: 120000 },
+      { status: 'error', seconds: 5, durationMs: 60000 },
+      { status: 'rendering', seconds: 8 },
+      { status: 'waiting', seconds: 7 }
+    ]
+  }
+  const a = queueAnalytics(base, Date.parse('2026-12-13T00:05:00.000Z'))
+  assert.equal(a.total, 5)
+  assert.equal(a.done, 2)
+  assert.equal(a.failed, 1)
+  assert.equal(a.remaining, 2)
+  assert.equal(a.pct, 60)
+  assert.equal(a.elapsedMs, 300000)
+  assert.equal(a.avgMs, 80000, 'average across timed done + failed workflows')
+  assert.equal(a.etaMs, 160000, 'remaining × measured average')
+  assert.equal(a.videoSecondsDone, 15)
+  assert.equal(a.videoSecondsTotal, 35)
+  assert.equal(a.perHour, 24, '2 done in 5 minutes = 24/hr')
+  assert.equal(queueAnalytics({ ...base, running: false, finishedAt: '2026-12-13T00:06:00.000Z' }).etaMs, 0)
+})
+
+await ok('Muse Director selection: catalog across films, saved-only guard, preflight results and item timings', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ivrq-muse-sel-'))
+  const file = path.join(dir, 'render-queue.json')
+  const films = {
+    f1: { id: 'f1', name: 'Film One', scenes: [{ id: 's1', heading: 'INT. ROOM', shots: [{ id: 'sh1', action: 'Mira waits', seconds: 5, projectId: 'p1' }, { id: 'sh2', action: 'Unedited', seconds: 5 }] }] },
+    f2: { id: 'f2', name: 'Film Two', scenes: [{ id: 's9', heading: 'EXT. STREET', shots: [{ id: 'sh9', action: 'Night walk', seconds: 8 }] }] }
+  }
+  const graph = (rev, secs) => ({
+    nodes: [{ id: 1, type: 'MuseMinimaxDirectorV1_2', widgets_values: Array.from({ length: 27 }, (_, i) => i === 26 ? JSON.stringify({ chunks: [{ segments: [{ prompt: 'A waits.', duration_hint: String(secs) }] }] }) : i === 5 ? secs : i === 6 ? secs : 0) }],
+    links: [],
+    revision: rev
+  })
+  const savedSet = new Set(['f1:s1:', 'f1:s1:sh1', 'f2:s9:'])
+  const muse = {
+    saved: (filmId, sceneId, shotId = null) => savedSet.has(`${filmId}:${sceneId}:${shotId || ''}`),
+    get: async ({ filmId, sceneId, shotId = null }) => graph(filmId === 'f1' ? 3 : 2, shotId ? 5 : 10),
+    run: async () => ({ id: 'job-' + Math.random().toString(36).slice(2, 7), projectId: 'p1' })
+  }
+  const studio = {
+    getProject: (id) => (id === 'p1' ? { jobs: ['old-muse'] } : { jobs: [] }),
+    getJob: (id) => (id === 'old-muse' ? { kind: 'muse', status: 'success' } : null),
+    refreshJob: async () => ({ status: 'success', progress: { value: 1, max: 1 } }),
+    cancelJob: async () => {}
+  }
+  const rq = new RenderQueue({ studio: () => studio, productions: () => ({ list: () => Object.values(films), get: (id) => films[id] }), features: () => ({}), muse: () => muse, onEvent: () => {}, file })
+  const catalog = await rq.museCatalog()
+  assert.equal(catalog.length, 2)
+  assert.equal(catalog[0].scenes[0].sceneWorkflow.saved, true)
+  assert.equal(catalog[0].scenes[0].sceneWorkflow.hasRender, false)
+  assert.equal(catalog[0].scenes[0].shots[0].hasRender, true, 'shot project with a finished muse job is marked rendered')
+  assert.equal(catalog[0].scenes[0].shots[1].saved, false, 'unedited shot is listed as unsaved')
+
+  await assert.rejects(() => rq.prepareMuseSelection([{ filmId: 'f1', sceneId: 's1', shotId: 'sh2' }]), /hasn't been saved yet/)
+  const prepared = await rq.prepareMuseSelection([
+    { filmId: 'f1', sceneId: 's1', shotId: 'sh1' },
+    { filmId: 'f2', sceneId: 's9' }
+  ])
+  assert.equal(prepared.total, 2)
+  assert.equal(prepared.opts.scope, 'selected')
+  assert.equal(new Set(prepared.items.map((i) => i.key)).size, 2)
+  assert.equal(prepared.items[0].workflowRevision, 3)
+  assert.equal(prepared.items[1].workflowScope, 'scene')
+  assert.equal(prepared.analytics.videoSecondsTotal, 15)
+
+  const checked = rq.recordPreflight([
+    { key: prepared.items[0].key, ok: true },
+    { key: prepared.items[1].key, ok: false, issues: ['LoRA missing'] }
+  ])
+  assert.equal(checked.items[0].preflight.ok, true)
+  assert.deepEqual(checked.items[1].preflight.issues, ['LoRA missing'])
+
+  await rq.startPrepared()
+  await runOut(rq)
+  const done = rq.state()
+  assert.equal(done.done, 2)
+  assert.equal(done.analytics.pct, 100)
+  assert.ok(done.items.every((i) => i.startedAt && i.finishedAt && i.durationMs >= 0), 'each workflow records start, finish and duration')
+  assert.equal(done.analytics.videoSecondsDone, 15)
   fs.rmSync(dir, { recursive: true, force: true })
 })
 

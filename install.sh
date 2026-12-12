@@ -6,6 +6,8 @@
 #      torch at the pinned CUDA build, and the same node packs the app installs — Techlit Studio finds
 #      it by itself (Settings → ComfyUI) and starts it with its own venv Python
 #   4. Hermes, the agent the chat can run on (its official installer puts hermes-acp where the app looks)
+#   5. optional (--local-editor): the in-app Local ComfyUI editor — a CPU-only clone of RunPod ComfyUI
+#      (same version, node packs and mirrored 0-byte model list) for editing Muse Director workflows free
 #
 # The AI models are the one big thing this script does NOT fetch by default: the app downloads them itself
 # on first launch (Settings → Setup). Pass --models to pre-download them here (~60 GB, asked first).
@@ -14,6 +16,7 @@
 #   ./install.sh                  everything above
 #   ./install.sh --models         ...and pre-download the required H3 models into the local ComfyUI
 #   ./install.sh --optional-models  ...every model, optional ones too
+#   ./install.sh --local-editor   ...and pre-install the CPU-only Local ComfyUI editor (~1 GB, RunPod clone)
 #   ./install.sh --yes            don't ask, assume yes
 #   ./install.sh --dry-run        print every step without changing anything
 #   ./install.sh --cpu            torch's CPU build for ComfyUI even when an NVIDIA GPU is present
@@ -58,6 +61,7 @@ while [ $# -gt 0 ]; do
     --yes) ASSUME_YES=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --cpu) FORCE_CPU=1 ;;
+    --local-editor) WANT_EDITOR=1; STEPS="$STEPS editor" ;;
     --appimage) APPIMAGE_PREF=1 ;;
     --comfyui-dir) [ $# -ge 2 ] || die "--comfyui-dir needs a folder"; COMFYUI_DIR="$2"; shift ;;
     --no-os) STEPS="${STEPS//os/}" ;;
@@ -247,13 +251,15 @@ step_comfyui() {
 }
 
 step_models() {
-  local dir="$1" port=8199 gb
+  local dir="$1" gb port
   have_node || die "--models needs Node.js (the downloader is part of this repo)"
+  # Pick a free port so a running ComfyUI (8188) or the Local ComfyUI editor (8199) is never disturbed.
+  port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
   gb="$(node -p "const m=require('$SCRIPT_DIR/resources/models.json');Math.round(m.models.filter(x=>${MODELS_OPTIONAL:-0}||!x.optional).reduce((s,x)=>s+(x.size||0),0)/1e9)" 2>/dev/null || echo '?')"
   confirm "Download ~$gb GB of models into $dir now? (interrupted downloads resume)" || { note "skipping models — the app downloads them on first launch (Settings → Setup)"; return 0; }
   say "Starting ComfyUI headless to receive the models…"
   if [ "$DRY_RUN" = 1 ]; then
-    printf '+ %s/venv/bin/python %s/main.py --listen 127.0.0.1 --port %s &\n' "$dir" "$dir" "$port"
+    printf '+ %s/venv/bin/python %s/main.py --listen 127.0.0.1 --port %s --disable-auto-launch &\n' "$dir" "$dir" "$port"
     printf '+ node %s/scripts/download-models.mjs http://127.0.0.1:%s %s\n' "$SCRIPT_DIR" "$port" "$([ "$MODELS_OPTIONAL" = 1 ] && echo --optional)"
     return 0
   fi
@@ -273,6 +279,28 @@ step_models() {
   kill $pid 2>/dev/null || true
   wait $pid 2>/dev/null || true
   return $rc
+}
+
+# --- 3b. optional in-app Local ComfyUI editor ----------------------------------
+step_editor() {
+  have_node || { note "node isn't installed — install the Local ComfyUI editor from the app's Local ComfyUI page instead."; return 0; }
+  local data_dir="${XDG_CONFIG_HOME:-$HOME/.config}/Techlit Studio"
+  say "Installing the Local ComfyUI editor (CPU-only RunPod clone, ~1 GB, no model weights)…"
+  if [ "$DRY_RUN" = 1 ]; then
+    printf '+ DesignComfy(%s).install()  # venv + CPU torch + ComfyUI + RunPod node packs + 0-byte model mirror\n' "$data_dir/design-comfy"
+    return 0
+  fi
+  SCRIPT_DIR="$SCRIPT_DIR" DATA_DIR="$data_dir" node --input-type=module -e '
+    import("node:url").then(async ({ pathToFileURL }) => {
+      const { DesignComfy } = await import(pathToFileURL(process.env.SCRIPT_DIR + "/src/service/designcomfy.js").href)
+      const d = new DesignComfy({
+        dataDir: process.env.DATA_DIR,
+        resourcesDir: process.env.SCRIPT_DIR + "/resources",
+        onProgress: (p) => console.log(`  [${p.state}] ${p.detail || ""}`)
+      })
+      await d.install()
+    }).catch((err) => { console.error(err.message); process.exit(1) })
+  '
 }
 
 # --- 4. Hermes ----------------------------------------------------------------
@@ -295,9 +323,16 @@ note "Techlit Studio — one-click install (steps: $(echo $STEPS | sed 's/  */ /
 want os && step_os
 want app && step_app
 want comfyui && step_comfyui
+want editor && step_editor
 want hermes && step_hermes
 say ""
 say "All done."
 say ""
 say "First launch walks you through the rest: the AI models download in Settings → Setup"
 say "(or rerun this script with --models). RunPod/Modal keys are only needed for cloud rendering."
+say ""
+say "Workflow editing & overnight renders:"
+say "  • Local ComfyUI (sidebar): a CPU-only clone of your RunPod ComfyUI — same version, node packs and"
+say "    mirrored model list — for editing Muse Director workflows free; edits save locally and sync to RunPod."
+say "  • Render queue → Muse Director: pick your saved scene/shot workflows, run the up-front RunPod preflight,"
+say "    and start an overnight queue with live progress, timings and GPU cost — RunPod shuts down when it ends."

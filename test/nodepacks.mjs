@@ -3,11 +3,13 @@
 //   node test/nodepacks.mjs
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { findPython, installPacks, missingPacks, packsNeedingRuntime, packsOutdated, requirementsFor, runtimeReady } from '../src/service/nodepacks.js'
+import JSZip from 'jszip'
+import { findPython, installPacks, missingPacks, packsNeedingRuntime, packsOutdated, pcPacks, requirementsFor, runtimeReady } from '../src/service/nodepacks.js'
 import { explainRenderError } from '../src/service/studio.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -32,6 +34,16 @@ await ok('every pack has a folder name, a pinned source and the feature it is fo
     if (p.bundled) assert.ok(fs.existsSync(path.join(ROOT, 'resources', p.bundled, '__init__.py')), p.bundled)
   }
   assert.equal(new Set(manifest.node_packs.map((p) => p.dir)).size, manifest.node_packs.length, 'folder names are unique')
+})
+
+await ok('pcPacks keeps PC-only (cloud: false) packs for a local GPU ComfyUI, unlike the RunPod editor list', async () => {
+  const { designPacks } = await import('../src/service/designcomfy.js')
+  const pc = pcPacks(manifest, { linux: true }).map((p) => p.dir)
+  const editor = designPacks(manifest, { linux: true }).map((p) => p.dir)
+  for (const p of manifest.node_packs.filter((x) => x.cloud === false && !x.windowsOnly)) {
+    assert.ok(pc.includes(p.dir), `${p.dir} belongs on a local GPU ComfyUI`)
+    assert.ok(!editor.includes(p.dir), `${p.dir} is not on RunPod, so not in the RunPod clone`)
+  }
 })
 
 await ok('cloud-only packs never install on a PC', () => {
@@ -124,6 +136,27 @@ try {
   })
 
   const py = ['python3', 'python'].find((c) => spawnSync(c, ['-c', 'print(1)'], { encoding: 'utf8' }).stdout?.trim() === '1')
+  await ok(`a downloaded pack installs when custom_nodes doesn't exist yet${py ? '' : ' (skipped: no Python here)'}`, async () => {
+    if (!py) return
+    const zip = new JSZip()
+    zip.file('example-pack-0123456789abcdef/__init__.py', '# example pack\n')
+    const archive = await zip.generateAsync({ type: 'nodebuffer' })
+    const srv = http.createServer((req, res) => {
+      res.setHeader('content-type', 'application/zip')
+      res.end(archive)
+    })
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+    const customNodes = path.join(tmp, 'fresh', 'custom_nodes')
+    try {
+      const pack = { dir: 'example-pack', label: 'Example pack', registry: `http://127.0.0.1:${srv.address().port}/example/example-pack/1.0.0/node.zip`, classes: ['ExampleNode'] }
+      const [r] = await installPacks([pack], { customNodes, python: py, resourcesDir: path.join(ROOT, 'resources') })
+      assert.equal(r.status, 'installed', r.detail)
+      assert.equal(fs.readFileSync(path.join(customNodes, 'example-pack', '__init__.py'), 'utf8'), '# example pack\n')
+    } finally {
+      srv.close()
+    }
+  })
+
   await ok(`a pack already there still gets its runtime script run${py ? '' : ' (skipped: no Python here)'}`, async () => {
     if (!py) return
     const customNodes = path.join(tmp, 'rt2', 'custom_nodes')

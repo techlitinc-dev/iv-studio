@@ -188,7 +188,21 @@ async function gateTests() {
   const port = 18000 + Math.floor(Math.random() * 1000)
   const url = `http://127.0.0.1:${port}`
   fs.writeFileSync(status, JSON.stringify({ stage: 'models', detail: 'H3 int8 (1 of 9), 40%', percent: 40 }))
-  const gate = spawn(PY, [path.join(RES, 'cloud', 'gate.py')], { env: { ...process.env, IV_TOKEN: 'secret-token', IV_PLATFORM: 'runpod', IV_STATUS_FILE: status, IV_MODELS_DIR: models, IV_GATE_PORT: String(port), IV_IDLE_SECONDS: '300', IV_UPSTREAM: 'http://127.0.0.1:9' }, windowsHide: true })
+  const upstream = http.createServer((req, res) => {
+    if (req.url.startsWith('/system_stats')) {
+      res.writeHead(503)
+      res.end('starting')
+      return
+    }
+    let body = ''
+    req.on('data', (d) => (body += d))
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ method: req.method, url: req.url, body }))
+    })
+  })
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r))
+  const gate = spawn(PY, [path.join(RES, 'cloud', 'gate.py')], { env: { ...process.env, IV_TOKEN: 'secret-token', IV_PLATFORM: 'runpod', IV_STATUS_FILE: status, IV_MODELS_DIR: models, IV_FLOWS_DIR: path.join(tmp, 'flows'), IV_GATE_PORT: String(port), IV_IDLE_SECONDS: '300', IV_UPSTREAM: `http://127.0.0.1:${upstream.address().port}` }, windowsHide: true })
   let err = ''
   gate.stderr.on('data', (d) => (err += d))
   try {
@@ -199,6 +213,9 @@ async function gateTests() {
     ok(h.idleLimit === 300 && h.idleLeft > 0 && h.idleLeft <= 300, 'health: the idle countdown (the limit, and seconds left)')
     ok((await fetch(`${url}/system_stats`)).status === 401, 'anything else without the token: 401')
     ok((await fetch(`${url}/system_stats`, { headers: { Authorization: 'Bearer secret-token' } })).status === 503, 'with the token while ComfyUI is down: 503 (starting)')
+    const ud = await fetch(`${url}/userdata/workflows%2FINT.%20BEDROOM%20%C2%B7%20shot.json?iv_token=secret-token&overwrite=true`, { method: 'POST', body: '{"nodes":[]}' })
+    const udJson = await ud.json()
+    ok(ud.ok && udJson.method === 'POST' && udJson.url === '/userdata/workflows%2FINT.%20BEDROOM%20%C2%B7%20shot.json?overwrite=true', 'proxy: %2F in /userdata/workflows%2F<name>.json stays encoded so ComfyUI saves named workflows (no 405)')
 
     const file = path.join(tmp, 'tess.safetensors')
     fs.writeFileSync(file, Buffer.from(Array.from({ length: 1000 * 1024 }, (_, i) => (i * 7) % 256)))
@@ -223,8 +240,22 @@ async function gateTests() {
     ok((await del('path=../../etc/passwd')).status === 400 && (await del(`path=${encodeURIComponent('loras/../custom_nodes/x.py')}`)).status === 400, 'delete: a path that climbs out is refused')
     ok((await del('path=loras/MiniMax%20H3/tess/tess.safetensors')).status === 200 && !fs.existsSync(landed), 'delete: a model file comes off the volume')
     ok((await del('path=loras/MiniMax%20H3/tess/tess.safetensors')).status === 400, 'delete: what is already gone is refused, not an error')
+
+    // per-scene Muse Director workflows: canvas saves bump the revision and stale tabs can't overwrite them
+    const flowUrl = `${url}/iv/flow?name=film1-scene1.json`
+    const auth = { Authorization: 'Bearer secret-token', 'Content-Type': 'application/json' }
+    const flow = { revision: 1, iv_muse: { title: 'Room', localMedia: { 'muse/film1/scene1/a.png': '/pc/a.png' } }, nodes: [], links: [] }
+    const seeded = await (await fetch(flowUrl, { method: 'PUT', headers: auth, body: JSON.stringify(flow) })).json()
+    ok(seeded.revision === 1, 'flow: seeding from the app keeps the local revision')
+    const edited = await fetch(flowUrl, { method: 'PUT', headers: { ...auth, 'iv-muse-revision': '1' }, body: JSON.stringify({ ...flow, revision: 1 }) })
+    ok(edited.ok && (await edited.json()).revision === 2, 'flow: a canvas save bumps the revision')
+    ok((await fetch(flowUrl, { method: 'PUT', headers: { ...auth, 'iv-muse-revision': '1' }, body: JSON.stringify(flow) })).status === 409, 'flow: a stale canvas save is refused with 409')
+    const pushed = await (await fetch(flowUrl, { method: 'PUT', headers: auth, body: JSON.stringify({ ...flow, revision: 5 }) })).json()
+    const storedFlow = await (await fetch(flowUrl, { headers: auth })).json()
+    ok(pushed.revision === 5 && storedFlow.revision === 5 && storedFlow.iv_muse.localMedia['muse/film1/scene1/a.png'] === '/pc/a.png', 'flow: a newer app upload wins and keeps iv_muse bookkeeping')
   } finally {
     gate.kill()
+    upstream.close()
     fs.rmSync(tmp, { recursive: true, force: true })
   }
   if (err.includes('Traceback')) ok(false, `gate printed a traceback:\n${err}`)

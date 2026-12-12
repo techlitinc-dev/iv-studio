@@ -1,12 +1,12 @@
 // The one-click installer's headless half: install Techlit Studio's node packs into a chosen ComfyUI.
-// The same manifest list and installer the app's first run uses (designcomfy.js designPacks +
-// nodepacks.js installPacks), so a script-installed ComfyUI matches an app-installed one.
+// The same PC pack list and installer the app's Setup uses (nodepacks.js pcPacks + installPacks), including
+// PC-only packs for Refine faces and Replace, so a script-installed ComfyUI matches an app-installed one.
+// (The in-app Local ComfyUI page installs the smaller RunPod-exact editor list instead.)
 //   node scripts/install-comfy-packs.mjs <comfy folder> [python]
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { designPacks } from '../src/service/designcomfy.js'
-import { findPython, installPacks } from '../src/service/nodepacks.js'
+import { findPython, installPacks, pcPacks } from '../src/service/nodepacks.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const comfy = process.argv[2]
@@ -21,7 +21,7 @@ if (!python) {
 }
 const customNodes = path.join(comfy, 'custom_nodes')
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'resources', 'models.json'), 'utf8'))
-const packs = designPacks(manifest, { linux: process.platform !== 'win32' })
+const packs = pcPacks(manifest, { linux: process.platform !== 'win32' })
 console.log(`installing ${packs.length} node packs into ${customNodes} with ${python}`)
 const results = await installPacks(packs, {
   customNodes,

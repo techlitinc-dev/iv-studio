@@ -11,10 +11,16 @@ import { isLocalUrl } from './comfylauncher.js'
 // ComfyUI already has these, built for its own CUDA; a pack's requirements must never replace them.
 const KEEP = /^(torch|torchvision|torchaudio|xformers|triton|triton-windows)\b/i
 
+// Every pack this PC can use, including PC-only ones ("cloud": false, like Refine faces and Replace) — unlike
+// designPacks (designcomfy.js), which is the local editor's exact RunPod clone.
+export function pcPacks(manifest, { linux = process.platform !== 'win32' } = {}) {
+  return manifest.node_packs.filter((p) => !p.cloudOnly && !(linux && p.windowsOnly) && !(!linux && p.linuxOnly))
+}
+
 // Which packs this ComfyUI needs: the ones with any node it doesn't have, leaving out packs for the other OS
 // and cloud-only ones (the pod installs those itself at boot; a PC never needs them).
 export function missingPacks(manifest, objectInfo, { linux = false } = {}) {
-  return manifest.node_packs.filter((p) => !p.cloudOnly && !(linux && p.windowsOnly) && !(!linux && p.linuxOnly) && p.classes.some((c) => !objectInfo[c]))
+  return pcPacks(manifest, { linux }).filter((p) => p.classes.some((c) => !objectInfo[c]))
 }
 
 // A pack that also needs files its own script downloads (DLSS 5's VE_CLI.exe runtime): is that runtime there?
@@ -158,6 +164,7 @@ async function fetchRuntime(p, target, python, result, say) {
 export async function installPacks(packs, { customNodes, python, resourcesDir, onProgress = () => {} }) {
   const results = []
   const git = await hasGit()
+  fs.mkdirSync(customNodes, { recursive: true })
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-nodes-'))
   try {
     for (const p of packs) {

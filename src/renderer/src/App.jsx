@@ -17,6 +17,7 @@ import CloudModels from './components/CloudModels'
 import { H3TermsHost } from './components/H3Terms'
 import Library from './components/Library'
 import Cloud, { PodMeter } from './components/Cloud'
+import LocalComfy from './components/LocalComfy'
 import StartComfy from './components/StartComfy'
 import SystemMeter from './components/SystemMeter'
 import { BalanceChip } from './components/ComfyAccount'
@@ -89,6 +90,7 @@ const SECTIONS = {
     ['workflows', 'Workflows'],
     ['characters', 'Characters'],
     ['loras', 'LoRAs'],
+    ['local-comfy', 'Local ComfyUI'],
     ['cloud', 'Cloud'],
     ['settings', 'Settings']
   ],
@@ -800,6 +802,7 @@ export default function App() {
         {page === 'edits' && <EditList {...ctx} />}
         {page === 'edit' && editId && <EditEditor key={editId} editId={editId} {...ctx} />}
         {page === 'workflows' && <Workflows {...ctx} />}
+        {page === 'local-comfy' && <LocalComfy {...ctx} />}
         {page === 'replace' && <Replace {...ctx} />}
         {page === 'reel' && <Reel {...ctx} />}
         {page === 'musicvideo' && <MusicVideo {...ctx} />}

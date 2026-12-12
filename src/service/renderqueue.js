@@ -14,6 +14,7 @@ const MODES = ['previz', 'final']
 const IN_FLIGHT = ['rendering', 'finishing', 'upscaling']
 // a running job whose step progress hasn't moved for this long is cancelled as stalled (the 3 h cap stays)
 const STALL_MS = 20 * 60e3
+const itemKey = (i) => i.key || `${i.filmId || ''}:${i.shotId}`
 
 export class RenderQueue {
   // studio/productions/features/savedShots: () => the app's instances. onEvent: the window's state updates.
@@ -241,6 +242,140 @@ export class RenderQueue {
     })))
   }
 
+  hasMuseRender(projectId) {
+    if (!projectId) return false
+    try {
+      const project = this.studio().getProject(projectId)
+      return (project?.jobs || []).some((id) => {
+        const j = this.studio().getJob(id)
+        return j?.kind === 'muse' && j.status === 'success'
+      })
+    } catch {
+      return false
+    }
+  }
+
+  // Every film's saved Muse Director workflows (scene-level and shot-level), with their revision, CUT count,
+  // duration, preflight issues and whether a render already finished. Unsaved scenes/shots are marked saved: false
+  // so the picker can show why they can't join yet — only saved workflows are ever queued.
+  async museCatalog() {
+    const films = []
+    for (const summary of this.productions().list() || []) {
+      let film
+      try {
+        film = this.productions().get(summary.id)
+      } catch {
+        continue
+      }
+      const describe = async (scene, shot = null) => {
+        const shotId = shot?.id || null
+        const store = this.muse?.()
+        if (!store?.saved?.(film.id, scene.id, shotId)) return { saved: false }
+        const graph = await store.get({ filmId: film.id, sceneId: scene.id, shotId })
+        const checked = validateMuseWorkflow(graph)
+        const projectId = shot ? shot.projectId || null : graph.iv_muse?.projectId || null
+        return {
+          saved: true,
+          revision: graph.revision || 1,
+          seconds: checked.seconds || 0,
+          cuts: checked.shots || 0,
+          issues: checked.issues || [],
+          updatedAt: graph.iv_muse?.updatedAt || null,
+          projectId,
+          hasRender: this.hasMuseRender(projectId)
+        }
+      }
+      const scenes = []
+      for (const scene of film.scenes || []) {
+        const shots = []
+        for (const shot of (scene.shots || []).filter((s) => !s.cut)) {
+          shots.push({ shotId: shot.id, title: shot.action || shot.camera || shot.id, ...(await describe(scene, shot)) })
+        }
+        scenes.push({
+          sceneId: scene.id,
+          title: scene.heading || scene.location || 'Scene',
+          sceneWorkflow: await describe(scene),
+          shots
+        })
+      }
+      films.push({ filmId: film.id, filmName: film.name || summary.name || film.id, scenes })
+    }
+    return films
+  }
+
+  // Prepares an overnight queue from an explicit selection of already-saved Director workflows, across any films.
+  // Never builds an unsaved workflow behind the person's back.
+  async prepareMuseSelection(selections = []) {
+    if (this.running) throw new Error('The queue is already running.')
+    if (!Array.isArray(selections) || !selections.length) throw new Error('Pick at least one saved Director workflow.')
+    const items = []
+    const seen = new Set()
+    for (const sel of selections) {
+      const { filmId, sceneId, shotId = null } = sel || {}
+      const key = `${filmId}:${sceneId}:${shotId || 'scene'}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      const film = this.productions().get(filmId)
+      const scene = (film.scenes || []).find((sc) => sc.id === sceneId)
+      if (!scene) throw new Error(`Scene ${sceneId} was not found in ${film.name || filmId}.`)
+      const shot = shotId ? (scene.shots || []).find((s) => s.id === shotId) : null
+      if (shotId && !shot) throw new Error(`Shot ${shotId} was not found in ${film.name || filmId}.`)
+      const label = shot ? `${scene.heading || scene.location || 'Scene'} · ${shot.action || 'Shot'}` : scene.heading || scene.location || 'Scene'
+      const store = this.muse?.()
+      if (!store?.saved?.(filmId, sceneId, shotId)) throw new Error(`${label} hasn't been saved yet — open it in Local ComfyUI first.`)
+      const graph = await store.get({ filmId, sceneId, shotId })
+      const checked = validateMuseWorkflow(graph)
+      if (checked.issues.length) throw new Error(`${label}: ${checked.issues.join(' ')}`)
+      items.push({
+        key,
+        seqId: filmId,
+        filmId,
+        seqTitle: film.name || filmId,
+        sceneId,
+        sceneTitle: scene.heading || scene.location || 'Scene',
+        shotId: shotId || `scene:${sceneId}`,
+        title: label,
+        workflowScope: shotId ? 'shot' : 'scene',
+        workflowRevision: graph.revision || 1,
+        seconds: checked.seconds || 0,
+        cuts: checked.shots || 0,
+        projectId: shot?.projectId || graph.iv_muse?.projectId || null,
+        status: 'waiting',
+        progress: null,
+        error: null,
+        preflight: null,
+        startedAt: null,
+        finishedAt: null,
+        durationMs: null
+      })
+    }
+    if (!items.length) throw new Error('Pick at least one saved Director workflow.')
+    const films = new Set(items.map((i) => i.filmId))
+    this.items = items
+    this.opts = { kind: 'muse', id: films.size === 1 ? [...films][0] : null, mode: 'previz', scope: 'selected', parallel: 1 }
+    this.running = false
+    this.cancelled = false
+    this.interrupted = false
+    this.prepared = true
+    this.current = null
+    this.startedAt = null
+    this.finishedAt = null
+    this.claimed = new Set()
+    this.emit()
+    return this.state()
+  }
+
+  // Records the up-front RunPod check per queued workflow ({ key, ok, issues, warnings }).
+  recordPreflight(results = []) {
+    const byKey = new Map(results.map((r) => [r.key, r]))
+    for (const item of this.items) {
+      const r = byKey.get(itemKey(item))
+      if (r) item.preflight = { ok: !!r.ok, issues: r.issues || [], warnings: r.warnings || [], at: new Date().toISOString() }
+    }
+    this.emit()
+    return this.state()
+  }
+
   async prepareMuse({ filmId, scope = 'shot', sceneIds = null, shotIds = null }) {
     if (this.running) throw new Error('The queue is already running.')
     const scenes = sceneIds?.length ? new Set(sceneIds) : null
@@ -366,7 +501,7 @@ export class RenderQueue {
   state() {
     const done = this.items.filter((i) => i.status === 'done').length
     const failed = this.items.filter((i) => i.status === 'error').length
-    return {
+    const base = {
       running: this.running,
       prepared: this.prepared && !this.running,
       cancelled: this.cancelled,
@@ -379,9 +514,10 @@ export class RenderQueue {
       total: this.items.length,
       done,
       failed,
-      current: this.current ? this.current.shotId : null,
+      current: this.current ? itemKey(this.current) : null,
       items: this.items
     }
+    return { ...base, analytics: queueAnalytics(base) }
   }
   emit() {
     this.save()
@@ -463,6 +599,10 @@ export class RenderQueue {
       i.error = null
       i.progress = null
       i.jobId = null
+      i.startedAt = null
+      i.finishedAt = null
+      i.durationMs = null
+      i.lastProgressAt = null
     }
     this.interrupted = false
     this.cancelled = false
@@ -493,10 +633,14 @@ export class RenderQueue {
   async work() {
     for (;;) {
       if (this.cancelled) return
-      const item = this.items.find((i) => !this.claimed.has(i.shotId) && (i.status === 'waiting' || (IN_FLIGHT.includes(i.status) && i.jobId)))
+      const item = this.items.find((i) => !this.claimed.has(itemKey(i)) && (i.status === 'waiting' || (IN_FLIGHT.includes(i.status) && i.jobId)))
       if (!item) return
-      this.claimed.add(item.shotId)
+      this.claimed.add(itemKey(item))
       this.current = item
+      if (!item.startedAt) {
+        item.startedAt = new Date().toISOString()
+        item.startedMs = Date.now()
+      }
       this.emit()
       try {
         await this.runItem(item)
@@ -505,9 +649,11 @@ export class RenderQueue {
         item.status = this.cancelled ? 'cancelled' : 'error'
         item.error = err.message
       }
+      item.finishedAt = new Date().toISOString()
+      item.durationMs = item.startedMs ? Date.now() - item.startedMs : null
       item.progress = null
       item.jobId = null
-      if (this.current === item) this.current = this.items.find((i) => this.claimed.has(i.shotId) && IN_FLIGHT.includes(i.status)) || null
+      if (this.current === item) this.current = this.items.find((i) => this.claimed.has(itemKey(i)) && IN_FLIGHT.includes(i.status)) || null
       this.emit()
     }
   }
@@ -616,7 +762,10 @@ export class RenderQueue {
       const j = await this.studio().refreshJob(jobId)
       item.progress = j.progress || null
       const v = j.progress ? `${j.progress.value}/${j.progress.max}` : null
-      if (v !== last.v) last = { v, at: Date.now() }
+      if (v !== last.v) {
+        last = { v, at: Date.now() }
+        item.lastProgressAt = new Date().toISOString()
+      }
       else if (v !== null && j.status === 'running' && Date.now() - last.at > STALL_MS) {
         await this.studio().cancelJob(jobId).catch(() => {})
         throw new Error('The render stalled — no progress for 20 minutes — so it was cancelled. Retry it from the queue page.')
@@ -644,4 +793,39 @@ export function estimate(items, speed, mode = 'previz') {
   const hunts = items.filter((i) => !i.hasTakes).length
   const finishes = mode === 'final' ? items.length : 0
   return { seconds: hunts * e.hunt + finishes * e.finish, hunts, finishes }
+}
+
+// Live dashboard & run analytics from a queue state snapshot (renderqueue.state()).
+// Before the first workflow finishes, ETA falls back to a rough per-CUT estimate; after that it uses the
+// measured average wall time per workflow so far.
+export function queueAnalytics(state, now = Date.now()) {
+  const FINISHED = ['done', 'error', 'cancelled']
+  const items = state?.items || []
+  const doneItems = items.filter((i) => i.status === 'done')
+  const failedItems = items.filter((i) => i.status === 'error')
+  const timed = items.filter((i) => (i.status === 'done' || i.status === 'error') && Number(i.durationMs) > 0)
+  const runningItems = items.filter((i) => IN_FLIGHT.includes(i.status))
+  const remaining = items.filter((i) => !FINISHED.includes(i.status)).length
+  const startedMs = state?.startedAt ? Date.parse(state.startedAt) : null
+  const endedMs = state?.finishedAt ? Date.parse(state.finishedAt) : null
+  const elapsedMs = startedMs && !Number.isNaN(startedMs) ? Math.max(0, (endedMs || now) - startedMs) : 0
+  const avgMs = timed.length ? timed.reduce((s, i) => s + Number(i.durationMs), 0) / timed.length : null
+  const fallbackMs = items.reduce((s, i) => s + Math.max(90, (Number(i.cuts) || 1) * 150), 0) * 1000
+  const etaMs = state?.running ? Math.round(avgMs != null ? avgMs * remaining : fallbackMs) : 0
+  return {
+    total: items.length,
+    done: doneItems.length,
+    failed: failedItems.length,
+    cancelled: items.filter((i) => i.status === 'cancelled').length,
+    waiting: items.filter((i) => i.status === 'waiting').length,
+    running: runningItems.length,
+    remaining,
+    pct: items.length ? Math.round(((doneItems.length + failedItems.length) / items.length) * 100) : 0,
+    elapsedMs,
+    avgMs,
+    etaMs,
+    videoSecondsDone: doneItems.reduce((s, i) => s + (Number(i.seconds) || 0), 0),
+    videoSecondsTotal: items.reduce((s, i) => s + (Number(i.seconds) || 0), 0),
+    perHour: elapsedMs >= 30000 && doneItems.length ? Math.round((doneItems.length / (elapsedMs / 3600e3)) * 10) / 10 : null
+  }
 }

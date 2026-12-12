@@ -76,6 +76,15 @@ const P = {
     </>
   ),
   cloud: <path d="M7 18.5h10.5a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.6 9.1 4.75 4.75 0 0 0 7 18.5z" />,
+  'local-comfy': (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="12" rx="1.5" />
+      <path d="M2 19.5h20M7.5 10.5h3l2.5-3h3.5M10.5 10.5l2.5 3h3.5" />
+      <circle cx="7" cy="10.5" r="0.9" fill="currentColor" stroke="none" />
+      <circle cx="17" cy="7.5" r="0.9" fill="currentColor" stroke="none" />
+      <circle cx="17" cy="13.5" r="0.9" fill="currentColor" stroke="none" />
+    </>
+  ),
   settings: (
     <>
       <circle cx="12" cy="12" r="3" />

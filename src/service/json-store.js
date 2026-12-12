@@ -49,7 +49,7 @@ export function commitJson(file, value, { touch = true, expectedRevision = null,
     const expected = revisioned && exists ? expectedRevision ?? (Number(value.revision) || 1) : null
     if (revisioned && exists && Number(expected) !== actual) throw writeConflict(path.basename(path.dirname(file)), value.id || path.basename(file, '.json'), expected, actual)
     const next = { ...value }
-    if (revisioned) next.revision = touch ? (actual || Number(value.revision) || 0) + 1 : actual || Number(value.revision) || 1
+    if (revisioned) next.revision = touch ? Math.max(actual || 0, Number(value.revision) || 0) + 1 : Math.max(actual || 0, Number(value.revision) || 0) || 1
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2))
     fs.renameSync(tmp, file)
     Object.assign(value, next)
