@@ -5,7 +5,7 @@ const SCENE_PAGE = 50
 const SHOT_PAGE = 50
 const textOf = (sc, sh) => `${sc.n}.${sh.n} ${sh.action} ${sh.camera} ${sh.speaker} ${sh.line} ${sh.animatorNotes}`.toLowerCase()
 
-export default function BlenderShotPicker({ filmId, acts = [], scenes, shotSel, setShotSel, importShotId, onImportShot, onSaveScene, onSaveShot, onUploadAudio, working }) {
+export default function BlenderShotPicker({ filmId, initialSceneId = null, acts = [], scenes, shotSel, setShotSel, importShotId, onImportShot, onSaveScene, onSaveShot, onUploadAudio, working }) {
   const [actId, setActId] = useState('')
   const [query, setQuery] = useState('')
   const [selectedOnly, setSelectedOnly] = useState(false)
@@ -31,6 +31,12 @@ export default function BlenderShotPicker({ filmId, acts = [], scenes, shotSel, 
     setScenePage(0)
     if (!filteredScenes.some((sc) => sc.id === sceneId)) setSceneId(filteredScenes[0]?.id || null)
   }, [actId, query, selectedOnly])
+  useEffect(() => {
+    const index = filteredScenes.findIndex((sc) => sc.id === initialSceneId)
+    if (index < 0) return
+    setScenePage(Math.floor(index / SCENE_PAGE))
+    setSceneId(initialSceneId)
+  }, [initialSceneId, scenes])
   useEffect(() => setScenePage((p) => Math.min(p, scenePages - 1)), [scenePages])
   useEffect(() => {
     setShotPage(0)

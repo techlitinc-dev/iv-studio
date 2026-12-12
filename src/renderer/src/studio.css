@@ -14240,7 +14240,7 @@ button.set-chip:hover {
   white-space: pre-wrap;
 }
 
-/* Get ComfyUI for me (GetComfy.jsx), on Setup when this PC has no ComfyUI */
+/* Get ComfyUI for me (GetComfy.jsx): on Setup and Settings → ComfyUI when this PC has no ComfyUI */
 .get-comfy {
   display: grid;
   gap: 10px;

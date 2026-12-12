@@ -144,11 +144,19 @@ export default function EditEditor({ editId, notify, go, focus, setFocus, charac
     return () => (offGens(), offProgress())
   }, [editId])
 
+  const saveEdit = useCallback(async (e) => {
+    const saved = await window.ivstudio.edits.save(e.id, { name: e.name, settings: e.settings, media: e.media, clips: e.clips, tracks: e.tracks, markers: e.markers || [], expectedRevision: e.revision || 1 })
+    if (editRef.current?.id === saved.id) {
+      editRef.current = { ...editRef.current, revision: Math.max(editRef.current.revision || 1, saved.revision), updatedAt: saved.updatedAt }
+      setEdit((current) => current?.id === saved.id ? { ...current, revision: Math.max(current.revision || 1, saved.revision), updatedAt: saved.updatedAt } : current)
+    }
+    return saved
+  }, [])
   const persist = useCallback((e) => {
     clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(() => window.ivstudio.edits.save(e.id, { name: e.name, settings: e.settings, media: e.media, clips: e.clips, tracks: e.tracks, markers: e.markers || [] }).catch((err) => notify(err.message)), 500)
+    saveTimer.current = setTimeout(() => saveEdit(e).catch((err) => notify(err.message)), 500)
   }, [])
-  useEffect(() => () => editRef.current && window.ivstudio.edits.save(editRef.current.id, editRef.current), [])
+  useEffect(() => () => editRef.current && saveEdit(editRef.current).catch(() => {}), [])
 
   // Every change to the timeline goes through here, so it can be undone. The undo stacks live in a ref
   // (hist is only mirrored into state to enable the buttons).
@@ -481,7 +489,7 @@ export default function EditEditor({ editId, notify, go, focus, setFocus, charac
   }
   async function startGen(spec) {
     clearTimeout(saveTimer.current)
-    await window.ivstudio.edits.save(edit.id, { name: edit.name, settings: edit.settings, media: edit.media, clips: edit.clips, tracks: edit.tracks, markers: edit.markers || [] })
+    await saveEdit(edit)
     const g = await window.ivstudio.edits.generate(edit.id, spec)
     setGens((all) => [...all.filter((x) => x.id !== g.id), g])
     notify(`${g.name}: rendering. It shows on the timeline and lands there when it's done.`, 'info')
@@ -499,7 +507,7 @@ export default function EditEditor({ editId, notify, go, focus, setFocus, charac
   async function exportEdit() {
     setPlaying(false)
     clearTimeout(saveTimer.current)
-    await window.ivstudio.edits.save(edit.id, edit)
+    await saveEdit(edit)
     setExp({ progress: 0 })
     try {
       const file = await window.ivstudio.edits.export(edit.id)
@@ -514,7 +522,7 @@ export default function EditEditor({ editId, notify, go, focus, setFocus, charac
   async function exportForEditors() {
     setPlaying(false)
     clearTimeout(saveTimer.current)
-    await window.ivstudio.edits.save(edit.id, edit)
+    await saveEdit(edit)
     setHanding({ busy: true })
     try {
       const r = await window.ivstudio.edits.interchange(edit.id, { zip: true })

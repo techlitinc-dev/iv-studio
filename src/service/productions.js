@@ -32,6 +32,7 @@ import { parseScript, sceneText } from './screenplay.js'
 import { stripOrderedScenes, breakdownStale } from './breakdown.js'
 import { applyOps } from './timeline.js'
 import { applyStoryOperation } from './storyOperations.js'
+import { commitJson, writeConflict } from './json-store.js'
 
 const now = () => new Date().toISOString()
 const id6 = () => randomUUID().slice(0, 6)
@@ -664,15 +665,9 @@ export class Productions {
     }
     return p
   }
-  write(p, { touch = true } = {}) {
-    if (touch) {
-      p.updatedAt = now()
-      p.revision = (Number(p.revision) || 0) + 1
-    } else if (!p.revision) p.revision = 1
-    fs.mkdirSync(this.dir, { recursive: true })
-    fs.writeFileSync(`${this.file(p.id)}.tmp`, JSON.stringify(p, null, 2))
-    fs.renameSync(`${this.file(p.id)}.tmp`, this.file(p.id))
-    return p
+  write(p, { touch = true, expectedRevision = null } = {}) {
+    if (touch) p.updatedAt = now()
+    return commitJson(this.file(p.id), p, { touch, expectedRevision })
   }
   create({ name = 'Untitled film', logline = '', aspect = '16:9', targetSeconds = 120, script = '', story = '', projectType = 'film', episodeCount = 1, episodeSeconds = null, productionLanguage = 'English', language = 'English', languages = null } = {}) {
     if (!ASPECTS[aspect]) throw new Error(`aspect must be ${Object.keys(ASPECTS).join(', ')}.`)
@@ -988,7 +983,7 @@ export class Productions {
   }
   operate(id, operation) {
     const p = this.get(id)
-    if (operation?.expectedRevision !== undefined && Number(operation.expectedRevision) !== Number(p.revision || 1)) throw new Error(`This story changed from revision ${operation.expectedRevision} to ${p.revision || 1}. Review the latest version before applying your edit.`)
+    if (operation?.expectedRevision !== undefined && Number(operation.expectedRevision) !== Number(p.revision || 1)) throw writeConflict('story', id, operation.expectedRevision, p.revision || 1)
     applyStoryOperation(p, operation)
     this.write(p)
     this.onChange(id)
@@ -1943,22 +1938,26 @@ export class Productions {
     }
   }
 
+  ensureShotProject(id, shotId) {
+    const film = this.get(id)
+    const { sc, sh } = this.find(film, shotId)
+    if (sh.projectId) {
+      try {
+        this.studio().getProject(sh.projectId)
+        return sh.projectId
+      } catch {}
+    }
+    const n = sc.shots.indexOf(sh) + 1
+    const project = this.studio().createProject(`${film.name} · ${sc.location || sc.heading} · ${n}`, null, null, null, { id: film.id, name: film.name })
+    this.patch(id, (q) => (this.find(q, shotId).sh.projectId = project.id))
+    return project.id
+  }
+
   async shotRequest(id, shotId, { previews, seed, fromSketch = true, room: useRoom = true, previs: usePrevis = true, draft = false, allRefs = false } = {}) {
     const studio = this.studio()
     const p = this.get(id)
     const { sc, sh } = this.find(p, shotId)
-    let projectId = sh.projectId
-    try {
-      if (projectId) studio.getProject(projectId)
-    } catch {
-      projectId = null
-    }
-    if (!projectId) {
-      const n = sc.shots.indexOf(sh) + 1
-      const shot = studio.createProject(`${p.name} · ${sc.location || sc.heading} · ${n}`, null, null, null, { id: p.id, name: p.name })
-      projectId = shot.id
-      this.patch(id, (q) => (this.find(q, shotId).sh.projectId = projectId))
-    }
+    const projectId = this.ensureShotProject(id, shotId)
     // an LTX 2.5 film (GitHub #34): words, or the sketch as the first frame; no LoRAs, faces or voice lines
     if (videoOf(p) === LTX) {
       const sketch = fromSketch && sh.sketch && !sh.sketchStale && fs.existsSync(sh.sketch) ? sh.sketch : null
@@ -2173,7 +2172,7 @@ export class Productions {
       projectId,
       projectName: project?.name || '',
       from: 'film',
-      film: { id, name: p.name, scene: p.scenes.indexOf(sc) + 1, shot: sc.shots.indexOf(cur) + 1 }
+      film: { id, name: p.name, sceneId: sc.id, shotId: cur.id, scene: p.scenes.indexOf(sc) + 1, shot: sc.shots.indexOf(cur) + 1 }
     }
   }
   // Previews for every shot in a scene (or, with no sceneId, the whole film) that has a prompt and nothing
@@ -2216,7 +2215,7 @@ export class Productions {
     return job
   }
 
-  // Where a shot is: its newest hunt and newest finish, read from the shot's jobs.
+  // Where a shot is: its newest ordinary hunt, finish or completed Director workflow, read from the shot's jobs.
   shotState(sh) {
     if (!sh.projectId) return { status: sh.prompt ? 'ready' : 'draft' }
     const studio = this.studio()
@@ -2230,7 +2229,7 @@ export class Productions {
     const pv = last('previews')
     // a finish counts only for the newest hunt: new takes mean the shot is being redone, so an older finished take
     // (still in Shots) no longer stands for it in the cut or as what a one-take shot carries on from
-    const fin = [last('finish')].find((f) => f && (!pv || f.parent === pv.id || String(f.createdAt) > String(pv.createdAt)))
+    const fin = [last('finish'), last('muse')].filter((f) => f && (!pv || f.parent === pv.id || String(f.createdAt) > String(pv.createdAt))).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0]
     const out = { previewsJob: pv?.id || null, previewsStatus: pv?.status || null, finishJob: fin?.id || null, finishStatus: fin?.status || null }
     out.candidates = pv?.status === 'success' ? (pv.outputs || []).filter((o) => o.kind === 'preview').map((o) => ({ n: o.candidate, url: o.url, path: o.path })) : []
     const finalOut = fin?.status === 'success' ? (fin.outputs || []).find((o) => o.kind === 'final') || (fin.outputs || []).find((o) => /before_dlss$/.test(o.kind)) : null

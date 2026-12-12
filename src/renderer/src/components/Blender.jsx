@@ -35,7 +35,7 @@ const productionScenes = (v) =>
     }))
   }))
 
-export default function Blender({ notify, openEdit, videoToCreate, go }) {
+export default function Blender({ notify, openEdit, videoToCreate, go, blenderIntent }) {
   const [films, setFilms] = useState([])
   const [filmId, setFilmId] = useState('')
   const [scenes, setScenes] = useState(null) // the picked film's scenes and shots, for the export picker
@@ -64,7 +64,9 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
     reload()
     window.ivstudio.productions.list().then((list) => {
       setFilms(list)
-      if (list[0]) setFilmId((id) => id || list[0].id)
+      const intended = blenderIntent?.filmId && list.find((f) => f.id === blenderIntent.filmId)
+      if (intended) setFilmId(intended.id)
+      else if (list[0]) setFilmId((id) => id || list[0].id)
     }, () => {})
     window.ivstudio.storyboard.models().then((models) => {
       setImageModels(models)
@@ -354,7 +356,7 @@ export default function Blender({ notify, openEdit, videoToCreate, go }) {
                   <span>{pickedScenes.length.toLocaleString()} scenes · {pickedSeconds.toLocaleString()}s · {split ? `${pickedScenes.length.toLocaleString()} .blend files` : 'one bundle'}</span>
                   <button className="link-btn mono small" onClick={() => setShotSel(new Set(allShotIds))}>Select entire film</button>
                 </div>
-                <BlenderShotPicker key={filmId} filmId={filmId} acts={acts} scenes={scenes} shotSel={shotSel} setShotSel={setShotSel} importShotId={importShotId} onImportShot={setImportShotId} onSaveScene={saveScene} onSaveShot={saveShot} onUploadAudio={uploadAudio} working={working} />
+                <BlenderShotPicker key={filmId} filmId={filmId} initialSceneId={blenderIntent?.filmId === filmId ? blenderIntent.sceneId : null} acts={acts} scenes={scenes} shotSel={shotSel} setShotSel={setShotSel} importShotId={importShotId} onImportShot={setImportShotId} onSaveScene={saveScene} onSaveShot={saveShot} onUploadAudio={uploadAudio} working={working} />
               </>
             )}
             <Choices label="Media" options={INCLUDE_TAKES} value={takes} onChange={setTakes} />

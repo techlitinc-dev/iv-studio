@@ -29,7 +29,7 @@ const usable = (step) => !step.at || !!targetOf(step)
 
 // The tour player: one per window. "?" buttons start a page's tour (tours.js startTour); it lights up each part
 // in turn and puts a card beside it. Esc closes, the arrow keys step.
-export default function TourHost() {
+export default function TourHost({ notify }) {
   const [tour, setTour] = useState(null) // { id, steps }
   const [i, setI] = useState(0)
   const [rect, setRect] = useState(null)
@@ -189,7 +189,7 @@ export default function TourHost() {
         </div>
         <div className="tour-foot">
           {last ? (
-            <button className="link-btn mono small" onClick={() => window.ivstudio.learn?.openGuide?.().catch(() => {})}>
+            <button className="link-btn mono small" onClick={() => window.ivstudio.learn.openGuide().catch((err) => notify?.(err.message))}>
               The full guide (PDF) ↗
             </button>
           ) : (

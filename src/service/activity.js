@@ -7,6 +7,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { CHAT_READS, stepLabel } from './agentrun.js'
+import { ACTIVITY_REFS } from './activity-links.js'
 
 export const ACTIVITY_FOLDER = 'activity'
 export const KEEP_DAYS = 30
@@ -35,7 +36,7 @@ export function whoOf({ env = process.env, client = null } = {}) {
 }
 
 // the ids a step's result points at: what "Open" goes to
-const REFS = ['jobId', 'projectId', 'editId', 'filmId', 'sequenceId', 'imageId', 'songId', 'voiceId', 'lineId', 'characterId', 'batchId', 'trainingId', 'sizzleId', 'rebuildId', 'shinobiId']
+const REFS = ACTIVITY_REFS
 // a tool that makes something returns it as itself: its own id is that thing's
 const MADE = { create_edit: 'editId', create_film: 'filmId', save_sequence: 'sequenceId', make_image: 'imageId', picture_tool: 'imageId', last_frame: 'imageId', make_music: 'songId', remix_music: 'songId', create_voice: 'voiceId', design_voice: 'voiceId', speak_line: 'lineId', make_reel: 'editId', build_rough_cut: 'editId' }
 export function refsOf(args = {}, value = null, tool = '') {

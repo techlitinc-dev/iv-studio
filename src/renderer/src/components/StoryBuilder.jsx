@@ -184,7 +184,7 @@ function ImportDialog({ preview, busy, onClose, onConfirm }) {
   )
 }
 
-export default function StoryBuilder({ notify, filmShotToCreate, go }) {
+export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender, openMuseWorkflow, openMuseBrowser, openMuseLocal }) {
   const [films, setFilms] = useState([])
   const [filmId, setFilmId] = useState('')
   const [film, setFilm] = useState(null)
@@ -415,9 +415,15 @@ export default function StoryBuilder({ notify, filmShotToCreate, go }) {
                 <button disabled={!film || packageBusy || board?.running || film?.writing} onClick={reviewPdf}>Download cinematic review PDF</button>
               </div>
             </details>
+            <button className="btn btn-small" disabled={!shot} onClick={() => openMuseBrowser({ filmId, sceneId, shotId })}>Shot in ComfyUI ↗</button>
+            <button className="btn btn-small" disabled={!shot} onClick={() => openMuseWorkflow({ filmId, sceneId, shotId })}>Edit shot offline</button>
+            <button className="btn btn-small" disabled={!shot} onClick={() => openMuseLocal({ filmId, sceneId, shotId })}>Local ComfyUI</button>
+            <button className="btn btn-small" disabled={!scene} onClick={() => openMuseBrowser({ filmId, sceneId })}>Scene in ComfyUI ↗</button>
+            <button className="btn btn-small" disabled={!scene} onClick={() => openMuseWorkflow({ filmId, sceneId })}>Edit scene offline</button>
+            <button className="btn btn-small" disabled={!scene} onClick={() => openMuseLocal({ filmId, sceneId })}>Local ComfyUI</button>
             <button className="btn btn-small" disabled={!shot || !selectedBeat || selectedImage?.status !== 'ready' || !!busy} onClick={directVideo} title="Attach the selected beat image as the opening frame and open Create">Use image & generate video</button>
             <button className="btn btn-small btn-primary" disabled={!shot || !!busy} onClick={() => openInCreate(true)} title="Open Create with all references (characters, environments, props, beat images, video, audio), beats, and detailed Ref2VA body-movement prompt">Open in Create</button>
-            <button className="btn btn-small" disabled={!film} onClick={() => go('blender')}>Export to Blender</button>
+            <button className="btn btn-small" disabled={!film} onClick={() => openBlender({ filmId, sceneId })}>Export to Blender</button>
           </div>
         </div>
         {film && (

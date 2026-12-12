@@ -62,7 +62,7 @@ await ok('where the feed is', () => {
   assert.equal(g.file('Techlit-Studio-mac-arm64.zip', '1.1.0'), 'https://github.com/hollisorg/iv-studio/releases/download/v1.1.0/Techlit-Studio-mac-arm64.zip')
   const t = feedUrls('http://127.0.0.1:9/feed/')
   assert.equal(t.feed, 'http://127.0.0.1:9/feed/latest-mac.yml')
-  assert.equal(t.file('Techlit Studio.zip'), 'http://127.0.0.1:9/feed/IV%20Studio.zip')
+  assert.equal(t.file('Techlit Studio.zip'), 'http://127.0.0.1:9/feed/Techlit%20Studio.zip')
 })
 
 await ok('which copies can replace themselves', () => {

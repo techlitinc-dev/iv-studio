@@ -12,3 +12,5 @@ vultr.txt
 # session artifacts
 ref/
 out-root-owned/
+# local secrets - never commit
+keys.txt

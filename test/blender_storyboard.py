@@ -125,7 +125,11 @@ with tempfile.TemporaryDirectory(prefix="iv-vse-test-") as bundle:
     bpy = SimpleNamespace(data=SimpleNamespace(scenes=SimpleNamespace(new=lambda name: scenes.append(Scene(name)) or scenes[-1]), texts=texts))
     with open("resources/blender/previz_build.py", encoding="utf-8") as fh:
         source = fh.read().rsplit("\nmain()", 1)[0]
-    mathutils = SimpleNamespace(Vector=type("Vector", (), {}))
+    mathutils = SimpleNamespace(
+        Matrix=type("Matrix", (), {}),
+        Quaternion=type("Quaternion", (), {}),
+        Vector=type("Vector", (), {}),
+    )
     with patch.dict("sys.modules", {"bpy": bpy, "mathutils": mathutils}):
         namespace = {}
         exec(compile(source, "previz_build.py", "exec"), namespace)

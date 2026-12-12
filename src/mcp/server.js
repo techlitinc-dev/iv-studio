@@ -713,7 +713,7 @@ tool('list_edits', 'Edits (timelines in the Edit page), newest first.', {}, () =
 tool('get_edit', 'An edit: its media (with ids), each track\'s clips in order (clip ids, start/end on the timeline, in/out in the media, fades, volume), settings, markers and past exports. Tracks: a higher V track is drawn over a lower one (V2 over V1); T1 holds titles; A tracks are sound; add_track adds more. trackList gives each track\'s state: hidden tracks are left out of the picture, muted ones out of the sound (and when any track is soloed, only soloed tracks are heard), and locked tracks can\'t be changed. Video clips play their own sound too unless muted.', { editId: z.string() }, ({ editId }) => describe(edits.get(editId)))
 tool('create_edit', 'Create an empty edit.', { name: z.string().default('Untitled edit'), format: z.enum(Object.keys(FORMATS)).default('1080p'), fps: z.number().int().min(12).max(60).default(24) }, ({ name, format, fps }) => {
   const e = edits.create(name)
-  return describe(edits.save(e.id, { settings: { format, fps } }))
+  return describe(edits.save(e.id, { settings: { format, fps }, expectedRevision: e.revision || 1 }))
 })
 tool('set_edit_settings', `Rename an edit or change its export format (${Object.entries(FORMATS).map(([k, f]) => `${k} = ${f.label}`).join(', ')}), frame rate or loudness: web (the default) brings the sound to about -14 LUFS for phones and the web, tv to -23 LUFS, off leaves it as mixed. A film whose loud parts already touch the ceiling stops a little short rather than being crushed; each export records its loudness before and after. ${LIVE}`, {
   editId: z.string(),
@@ -723,7 +723,7 @@ tool('set_edit_settings', `Rename an edit or change its export format (${Object.
   loudness: z.enum(Object.keys(LOUDNESS)).optional()
 }, ({ editId, name, format, fps, loudness }) => {
   const e = edits.get(editId)
-  return describe(edits.save(editId, { name, settings: { ...e.settings, ...(format && { format }), ...(fps && { fps }), ...(loudness && { loudness }) } }))
+  return describe(edits.save(editId, { name, settings: { ...e.settings, ...(format && { format }), ...(fps && { fps }), ...(loudness && { loudness }) }, expectedRevision: e.revision || 1 }))
 })
 tool('delete_edit', 'Delete an edit (the timeline only: its media files and exported videos stay). Ask the person first.', { editId: z.string() }, ({ editId }) => edits.remove(editId))
 tool('add_media', `Add files to an edit's media bin: local video, picture or audio paths, and/or Techlit Studio renders by key (list_renders; cloud renders download to Videos\\Techlit Studio). Returns the new media ids. With append, each also goes on the end of V1 (video, pictures) or A1 (sound), in the order given. ${LIVE}`, {
@@ -744,7 +744,7 @@ tool('add_media', `Add files to an edit's media bin: local video, picture or aud
   if (!added.length) throw new Error('Give files or renders.')
   const media = { ...e.media, ...Object.fromEntries(added.map((m) => [m.id, m])) }
   const { clips, results } = append ? applyOps({ ...e, media }, added.map((m) => ({ op: 'add_clip', media: m.id }))) : { clips: e.clips, results: [] }
-  edits.save(editId, { media, clips })
+  edits.save(editId, { media, clips, expectedRevision: e.revision || 1 })
   return { media: added.map(({ id, name, kind, duration, width, height, hasAudio }) => ({ id, name, kind, duration, width, height, hasAudio })), placed: results }
 })
 
@@ -772,7 +772,7 @@ tool('edit_timeline', `Change an edit's timeline with a list of operations, appl
 }, ({ editId, ops }) => {
   const e = edits.get(editId)
   const { clips, media, tracks, markers, results } = applyOps(e, ops)
-  return { results, edit: describe(edits.save(editId, { clips, media, tracks, markers })) }
+  return { results, edit: describe(edits.save(editId, { clips, media, tracks, markers, expectedRevision: e.revision || 1 })) }
 })
 tool('caption_edit', `Put captions on an edit: Whisper (the voice engine) hears each clip with sound on the video tracks (or tracks), and the words go on as short title lines at the bottom (style: size, position, color, box), timed across each clip. Done again, it replaces its own captions and leaves the edit's other titles alone. Needs the voice engine (voice_status); about 2-5 s a clip. ${LIVE}`, {
   editId: z.string(),
@@ -795,7 +795,7 @@ tool('caption_edit', `Put captions on an edit: Whisper (the voice engine) hears 
   }
   const { clips, heard, lines } = await captionEdit(e, hear, { tracks, style, maxWords })
   if (!lines) return { lines: 0, heard, note: heard.length ? 'Nothing was said in the clips heard.' : 'No clips with sound on those tracks.' }
-  return { lines, heard, edit: describe(edits.save(editId, { clips })) }
+  return { lines, heard, edit: describe(edits.save(editId, { clips, expectedRevision: e.revision || 1 })) }
 })
 
 tool('grab_frame', 'A picture of one moment, to check an edit or a render by eye: either an edit at a timeline time (the top visible video clip, without titles), any video file at a time, or a picture file (at 0) to see it.', {

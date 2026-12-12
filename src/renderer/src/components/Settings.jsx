@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import StartComfy, { RestartComfy } from './StartComfy'
+import GetComfy from './GetComfy'
 import { UpdateSettings } from './Update'
 import { ART } from './Hero'
 import { applyAccent } from '../accent'
@@ -13,7 +14,7 @@ import { AccountCard } from './ComfyAccount'
 import Credits from './Credits'
 import { openH3Terms, reportMisuse, useH3Terms } from './H3Terms'
 import { SAFEGUARDS_URL } from '../../../service/terms'
-import { GPT_MODELS } from '../../../service/gptimages'
+import { GPT_MODELS } from '../../../service/gptmodels'
 import { FirstRenders, SpeedCards } from './Speed'
 import { savedSpeed } from '../../../service/speed'
 import { PrivacyCard } from './Privacy'
@@ -401,7 +402,9 @@ function AccessCard({ n, settings, setSettings, notify }) {
   )
 }
 
-// The ComfyUI Techlit Studio renders on, and how Techlit Studio starts it: the person's own launcher (found or picked).
+// The ComfyUI Techlit Studio renders on, and how Techlit Studio starts it: the person's own launcher (found or
+// picked). A PC with no ComfyUI gets the same "Get ComfyUI for me" installer as Setup (GetComfy.jsx, no models in
+// it — those download separately) at the bottom of this card, with its download progress.
 function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBusy }) {
   const [url, setUrl] = useState(settings.comfyUrl)
   const [l, setL] = useState(null)
@@ -428,6 +431,14 @@ function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBu
       notify(err.message)
     }
   }
+  // "Get ComfyUI for me" finished: main wrote comfyFolder; reload settings and the launcher so the fields above show it
+  const installed = async () => {
+    await recheck?.()
+    try {
+      setSettings(await window.ivstudio.settings.get())
+      setL(await window.ivstudio.comfy.launcher())
+    } catch {}
+  }
   const linux = navigator.userAgent.includes('Linux')
   const inFolder = l?.inFolder?.some((f) => f.path === l.using)
   return (
@@ -435,7 +446,7 @@ function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBu
       id="comfy"
       n={n}
       title="ComfyUI"
-      sub="Techlit Studio uses the ComfyUI you already have, on any drive (or gets one for you: Setup → Get ComfyUI for me). H3 models, LoRAs from Civitai and your renders all go into that ComfyUI’s own folders."
+      sub="Techlit Studio uses the ComfyUI you already have, on any drive — or it can get you one (below, when this PC has none; the models come separately, in Setup). H3 models, LoRAs from Civitai and your renders all go into that ComfyUI’s own folders."
       aside={comfyUp ? <Pill tone="ok">Ready</Pill> : comfyBusy ? <Pill tone="warn">Busy</Pill> : <Pill tone="warn">Not running</Pill>}
     >
       <SetField label="Address" hint="Where ComfyUI answers, such as localhost:8188 (portable) or localhost:8000 (the Desktop app). Typing http:// is optional.">
@@ -500,6 +511,7 @@ function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBu
           </SetField>
         </>
       )}
+      <GetComfy notify={notify} recheck={installed} />
     </SetCard>
   )
 }
@@ -1177,7 +1189,7 @@ function AgentCard({ n, mcp, settings, setSettings, notify }) {
   )
 }
 
-function AboutCard({ n, info }) {
+function AboutCard({ n, info, notify }) {
   const [credits, setCredits] = useState(false)
   const terms = useH3Terms()
   const agreed = terms?.at ? new Date(terms.at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }) : null
@@ -1192,7 +1204,7 @@ function AboutCard({ n, info }) {
           <button className="link-btn mono small" onClick={() => open('https://infinitevariance.ai')}>
             DD'S Techlit AI Solutions ↗
           </button>
-          <button className="link-btn mono small" onClick={() => window.ivstudio.learn.openGuide().catch(() => {})}>
+          <button className="link-btn mono small" onClick={() => window.ivstudio.learn.openGuide().catch((err) => notify(err.message))}>
             The guide (PDF) ↗
           </button>
         </div>
@@ -1572,7 +1584,7 @@ export default function Settings({ info, recheck, notify, go, setup, openSetupWi
             <NewsletterBox api={window.ivstudio.newsletter} title={false} />
           </SetCard>
           <UpdateSettings n={n('updates')} notify={notify} />
-          <AboutCard n={n('about')} info={info} />
+          <AboutCard n={n('about')} info={info} notify={notify} />
         </div>
       </div>
     </div>

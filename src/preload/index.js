@@ -343,6 +343,16 @@ contextBridge.exposeInMainWorld('ivstudio', {
     onPrep: on('cloud:prep'),
     hfToken: call('cloud:hfToken')
   },
+  muse: {
+    get: call('muse:workflow'),
+    save: call('muse:save'),
+    validate: call('muse:validate'),
+    saved: call('muse:saved'),
+    queue: call('muse:queue'),
+    generate: call('muse:generate'),
+    openBrowser: call('muse:browser'),
+    openLocal: call('muse:local')
+  },
   prompts: { status: call('prompts:status'), write: call('prompts:write'), idea: call('prompts:idea'), story: call('prompts:story'), pull: call('prompts:pull'), openai: call('prompts:openai'), onPull: on('prompts:pull'), enhance: call('prompt:enhance') },
   savedShots: { list: call('savedshots:list'), get: call('savedshots:get'), save: call('savedshots:save'), remove: call('savedshots:remove'), move: call('savedshots:move') },
   setup: {
@@ -495,7 +505,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
   // without a GPU or cloud credits; first start installs it, then the canvas opens in the browser
   designComfy: { status: call('design:status'), start: call('design:start'), stop: call('design:stop'), onProgress: on('design:progress') },
   // The overnight render queue (src/service/renderqueue.js)
-  renderQueue: { pending: call('renderqueue:pending'), start: call('renderqueue:start'), cancel: call('renderqueue:cancel'), state: call('renderqueue:state'), resume: call('renderqueue:resume'), retry: call('renderqueue:retry'), onState: on('renderqueue:state') },
+  renderQueue: { pending: call('renderqueue:pending'), start: call('renderqueue:start'), startPrepared: call('renderqueue:startPrepared'), cancel: call('renderqueue:cancel'), state: call('renderqueue:state'), resume: call('renderqueue:resume'), retry: call('renderqueue:retry'), onState: on('renderqueue:state') },
   // Create's last setup and saved templates (src/service/createmem.js)
   createMemory: { get: call('createmem:get'), saveLast: call('createmem:saveLast'), clearLast: call('createmem:clearLast'), saveTemplate: call('createmem:saveTemplate'), deleteTemplate: call('createmem:deleteTemplate') },
   cast: { list: call('cast:list'), places: call('cast:places'), savePlace: call('cast:savePlace'), deletePlace: call('cast:deletePlace') },

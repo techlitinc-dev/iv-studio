@@ -427,4 +427,41 @@ await ok('the night is kept on disk: an app that closed mid-queue resumes where 
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+await ok('Director workflows prepare offline, persist, then run at their queued revision', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ivrq-muse-'))
+  const file = path.join(dir, 'render-queue.json')
+  const calls = []
+  const graph = {
+    nodes: [{ id: 1, type: 'MuseMinimaxDirectorV1_2', widgets_values: Array.from({ length: 27 }, (_, i) => i === 26 ? JSON.stringify({ chunks: [{ segments: [{ prompt: 'A waits.', duration_hint: '5' }] }] }) : i) }],
+    links: [],
+    revision: 7
+  }
+  const muse = {
+    get: async (target) => (calls.push(['get', target]), graph),
+    run: async (target, studio, opts) => (calls.push(['run', target, studio, opts]), { id: 'muse-job', projectId: 'shot-project' })
+  }
+  const studio = { refreshJob: async () => ({ status: 'success', progress: { value: 1, max: 1 } }), cancelJob: async () => {} }
+  const productions = { get: (id) => PRODS[id], patch: () => {} }
+  const rq = new RenderQueue({ studio: () => studio, productions: () => productions, features: () => ({}), muse: () => muse, onEvent: () => {}, file })
+  const prepared = await rq.prepareMuse({ filmId: 's1', scope: 'shot', shotIds: ['a'] })
+  assert.equal(prepared.prepared, true)
+  assert.equal(prepared.running, false)
+  assert.equal(prepared.total, 1)
+  assert.equal(calls.some(([name]) => name === 'run'), false)
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).prepared, true)
+  const restored = new RenderQueue({ studio: () => studio, productions: () => productions, features: () => ({}), muse: () => muse, onEvent: () => {}, file })
+  assert.equal(restored.state().prepared, true)
+  await restored.prepareMuse({ filmId: 's1', scope: 'shot', shotIds: ['e'] })
+  assert.equal(restored.state().total, 2, 'adding to a prepared queue appends the new shot')
+  await restored.startPrepared()
+  await runOut(restored)
+  assert.equal(restored.state().done, 2)
+  const run = calls.find(([name]) => name === 'run')
+  assert.deepEqual(run[1], { filmId: 's1', sceneId: 'sc1', shotId: 'a' })
+  assert.equal(run[2], studio)
+  assert.deepEqual(run[3], { expectedRevision: 7 })
+  assert.equal(restored.state().items[0].projectId, 'shot-project')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 console.log(`\n${n} checks`)

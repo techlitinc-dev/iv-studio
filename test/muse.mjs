@@ -2,7 +2,7 @@
 // scene's shots as CUT segments, references attached, the speed LoRA pre-filled and character LoRAs chained.
 //   node test/muse.mjs
 import assert from 'node:assert/strict'
-import { DMAD_LORA, buildSceneWorkflow, chainLoras, patchDirector, segmentText, setSpeedLora } from '../src/service/muse.js'
+import { DMAD_LORA, buildSceneWorkflow, chainLoras, locateScene, patchDirector, segmentText, setSpeedLora } from '../src/service/muse.js'
 
 let n = 0
 const ok = (name, fn) => (fn(), n++, console.log('ok ', name))
@@ -97,13 +97,35 @@ ok('buildSceneWorkflow: everything at once, graph stays valid JSON', () => {
   buildSceneWorkflow(g, {
     segments: [{ prompt: 'A', seconds: 5 }],
     characters: [{ name: 'Mara', file: 'm.png' }],
-    loras: [{ name: 'loras/tess.safetensors', strength: 0.8 }]
+    loras: [
+      { name: 'loras/tess.safetensors', strength: 0.8 },
+      { name: 'loras/night.safetensors', strength: 0.6 }
+    ]
   })
   const t = timelineOf(g)
   assert.equal(t.chunks[0].segments[0].duration_hint, '5')
-  assert.equal(g.nodes.filter((x) => x.type === 'LoraLoaderModelOnly').length, 2)
-  assert.ok(g.nodes.find((x) => x.type === 'LoraLoaderModelOnly').widgets_values[0] === DMAD_LORA)
+  const loaders = g.nodes.filter((x) => x.type === 'LoraLoaderModelOnly')
+  assert.deepEqual(loaders.map((x) => x.widgets_values), [
+    [DMAD_LORA, 1, 1],
+    ['loras/tess.safetensors', 0.8, 0.8],
+    ['loras/night.safetensors', 0.6, 0.6]
+  ])
+  const link = (id) => g.links.find((l) => l[0] === id)
+  assert.equal(link(loaders[1].inputs[0].link)[1], loaders[0].id)
+  assert.equal(link(loaders[2].inputs[0].link)[1], loaders[1].id)
+  const route = g.nodes.find((x) => x.type === 'MuseModelRoute')
+  assert.equal(link(route.inputs[0].link)[1], loaders[2].id)
+  assert.equal(new Set(g.links.map((l) => l[0])).size, g.links.length)
   JSON.parse(JSON.stringify(g))
 })
+
+const film = { id: 'f', scenes: [{ id: 'sc', shots: [{ id: 'sh' }] }] }
+const located = await locateScene({ view: async (id) => (id === 'f' ? film : null) }, 'f', 'sc')
+assert.equal(located.scene, film.scenes[0])
+const shotLocated = await locateScene({ view: async () => film }, 'f', null, 'sh')
+assert.equal(shotLocated.shot, film.scenes[0].shots[0])
+await assert.rejects(() => locateScene({ view: async () => film }, 'f', 'missing'), /Scene not found/)
+n++
+console.log('ok  scene lookup awaits the asynchronous production view and resolves shots')
 
 console.log(`\n${n} passed`)

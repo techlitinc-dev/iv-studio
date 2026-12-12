@@ -11,8 +11,17 @@ import gc
 import hashlib
 import json
 import os
+import re
+from pathlib import Path
 
 import torch
+
+try:
+    from aiohttp import web
+    from server import PromptServer
+except ModuleNotFoundError:
+    web = None
+    PromptServer = None
 
 import comfy.model_management
 import comfy.nested_tensor
@@ -216,6 +225,55 @@ class IVFreeMemory:
         gc.collect()
         comfy.model_management.soft_empty_cache()
         return (value,)
+
+
+def _muse_file(query):
+    root = os.environ.get("IV_MUSE_DIR")
+    if not root:
+        return None
+    film = query.get("film", "")
+    scene = query.get("scene", "")
+    shot = query.get("shot", "")
+    if not all(re.fullmatch(r"[A-Za-z0-9_-]+", value or "") for value in (film, scene)) or shot and not re.fullmatch(r"[A-Za-z0-9_-]+", shot):
+        return None
+    name = f"{scene}-{shot}.json" if shot else f"{scene}.json"
+    return Path(root) / film / name
+
+
+if PromptServer is not None:
+
+    @PromptServer.instance.routes.get("/iv/muse-flow")
+    async def muse_flow_get(req):
+        file = _muse_file(req.query)
+        if file is None or not file.is_file():
+            return web.json_response({"error": "no such local Director workflow"}, status=404)
+        return web.Response(body=file.read_bytes(), content_type="application/json")
+
+
+    @PromptServer.instance.routes.put("/iv/muse-flow")
+    async def muse_flow_put(req):
+        file = _muse_file(req.query)
+        if file is None:
+            return web.json_response({"error": "local Director storage is not enabled"}, status=404)
+        try:
+            graph = await req.json()
+        except ValueError:
+            return web.json_response({"error": "the body isn't JSON"}, status=422)
+        if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list) or not isinstance(graph.get("links"), list):
+            return web.json_response({"error": "not a ComfyUI editor workflow"}, status=422)
+        old = json.loads(file.read_text("utf-8")) if file.is_file() else {}
+        current_revision = int(old.get("revision", 1))
+        expected = req.headers.get("iv-muse-revision")
+        if expected is not None and int(expected) != current_revision:
+            return web.json_response({"error": "this preset changed in another editor; reload it before saving"}, status=409)
+        if "iv_muse" in old:
+            graph["iv_muse"] = old["iv_muse"]
+        graph["revision"] = current_revision + 1
+        file.parent.mkdir(parents=True, exist_ok=True)
+        temp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
+        temp.write_text(json.dumps(graph, indent=2), "utf-8")
+        os.replace(temp, file)
+        return web.json_response({"saved": file.name, "revision": graph["revision"]})
 
 
 NODE_CLASS_MAPPINGS = {"IVLatentCache": IVLatentCache, "IVShotList": IVShotList, "IVFreeMemory": IVFreeMemory}

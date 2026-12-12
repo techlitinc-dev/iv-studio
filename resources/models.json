@@ -1687,13 +1687,26 @@
       "classes": [
         "INTConstant",
         "GetImageSizeAndCount",
-        "GetImageRangeFromBatch"
+        "GetImageRangeFromBatch",
+        "ModelPreviewOverrideKJ",
+        "LazySwitchKJ"
       ],
       "url": "https://github.com/kijai/ComfyUI-KJNodes",
       "dir": "ComfyUI-KJNodes",
       "git": "https://github.com/kijai/ComfyUI-KJNodes",
       "commit": "37ca7aff7ed14dde6ba3c0b25713e21c18b28dcb",
       "for": "Shots"
+    },
+    {
+      "label": "ComfyUI-GGUF",
+      "classes": [
+        "UnetLoaderGGUF"
+      ],
+      "url": "https://github.com/city96/ComfyUI-GGUF",
+      "dir": "ComfyUI-GGUF",
+      "git": "https://github.com/city96/ComfyUI-GGUF",
+      "commit": "6ea2651e7df66d7585f6ffee804b20e92fb38b8a",
+      "for": "Director timelines"
     },
     {
       "label": "IV Studio nodes (latent cache, shot list)",
@@ -1705,7 +1718,7 @@
       ],
       "dir": "ComfyUI-IV-Studio",
       "bundled": "comfy-nodes/ComfyUI-IV-Studio",
-      "version": 6,
+      "version": 7,
       "url": "https://github.com/hollisorg/iv-studio/tree/main/resources/comfy-nodes/ComfyUI-IV-Studio",
       "for": "Shots"
     },
@@ -1760,7 +1773,12 @@
     {
       "label": "Muse MiniMax H3 Unified Loader",
       "classes": [
-        "MuseMiniMaxH3UnifiedLoader"
+        "MuseMiniMaxH3UnifiedLoader",
+        "H3ClipLoaderAny",
+        "ModelAttentionBackend",
+        "MiniMaxChunkFeedForward",
+        "MiniMaxLowVRAMAttention",
+        "MiniMaxH3MemoryEfficientSageAttentionPatch"
       ],
       "url": "https://github.com/muse-collective-26/Muse-MiniMax-H3-Unified-Loader",
       "dir": "Muse-MiniMax-H3-Unified-Loader",
@@ -1947,6 +1965,37 @@
       "git": "https://github.com/facok/comfyui-SelfLift",
       "commit": "835c3cf7919410f71f414688f049c6ca497789d0",
       "for": "Shots"
+    },
+    {
+      "label": "LayerStyle (the Muse Director's VRAM purge)",
+      "classes": [
+        "LayerUtility: PurgeVRAM"
+      ],
+      "url": "https://github.com/chflame163/ComfyUI_LayerStyle",
+      "dir": "ComfyUI_LayerStyle",
+      "registry": "https://cdn.comfy.org/chflame163/comfyui_layerstyle/2.0.42/node.zip",
+      "for": "Muse Director"
+    },
+    {
+      "label": "iTools (the Muse Director's text preview)",
+      "classes": [
+        "iToolsPreviewText"
+      ],
+      "url": "https://github.com/MohammadAboulEla/ComfyUI-iTools",
+      "dir": "ComfyUI-iTools",
+      "registry": "https://cdn.comfy.org/makadi/comfyui-itools/0.7.8/node.zip",
+      "for": "Muse Director"
+    },
+    {
+      "label": "SolAttn triton (the Muse Director's attention speed patch)",
+      "classes": [
+        "SolAttnPatch"
+      ],
+      "url": "https://github.com/kijai/ComfyUI-SolAttn_triton",
+      "dir": "ComfyUI-SolAttn_triton",
+      "git": "https://github.com/kijai/ComfyUI-SolAttn_triton",
+      "commit": "26d816ebd4f1e43a2c6e4d4759be3137f10a7a73",
+      "for": "Muse Director"
     }
   ]
 }

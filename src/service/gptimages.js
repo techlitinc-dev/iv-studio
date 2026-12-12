@@ -5,22 +5,8 @@
 // Azure-style gateway that serves the same routes.
 import fs from 'node:fs'
 
-// The models the API serves for pictures, cheapest first: the default is the cheapest. All share the same
-// routes, sizes and edit shape. perPicture: OpenAI's list price per picture (2026-11-25), for the dashboards'
-// cost figures — Flare is made for sketches and drafts, Sunburst is the best quality.
-export const GPT_MODELS = [
-  { id: 'gpt-image-2.6-flare', label: 'GPT Image 2.6 Flare', note: 'Cheapest: made for sketches and drafts, about a fifth of Mini’s price.', perPicture: 0.002 },
-  { id: 'gpt-image-1-mini', label: 'GPT Image 1 Mini', note: 'The previous cheap one: very close to GPT Image 1 in quality.', perPicture: 0.011 },
-  { id: 'gpt-image-1', label: 'GPT Image 1', note: 'The previous generation’s best.', perPicture: 0.042 },
-  { id: 'gpt-image-2.6-sunburst', label: 'GPT Image 2.6 Sunburst', note: 'The best quality OpenAI makes, the dearest.', perPicture: 0.09 }
-]
-export const DEFAULT_GPT_MODEL = GPT_MODELS[0].id
-export const GPT_MODEL = DEFAULT_GPT_MODEL
-export const gptModelOk = (m) => GPT_MODELS.some((x) => x.id === m)
-// What one picture with this model costs on the account (null for a model without a listed price)
-export const gptPicturePrice = (m) => GPT_MODELS.find((x) => x.id === m)?.perPicture ?? null
-// gpt-image-1 makes exactly three sizes; each of Techlit Studio's aspects maps to the nearest
-export const GPT_SIZES = { '1:1': '1024x1024', '16:9': '1536x1024', '4:3': '1536x1024', '3:2': '1536x1024', '9:16': '1024x1536', '3:4': '1024x1536', '2:3': '1024x1536' }
+import { DEFAULT_GPT_MODEL, GPT_SIZES, gptModelOk } from './gptmodels.js'
+export { DEFAULT_GPT_MODEL, GPT_MODEL, GPT_MODELS, GPT_SIZES, gptModelOk, gptPicturePrice } from './gptmodels.js'
 
 // "https://api.openai.com/v1/", "https://api.openai.com/v1/images" -> the API base the routes hang off
 export const apiBase = (url) =>

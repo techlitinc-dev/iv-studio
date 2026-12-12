@@ -12,6 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { probe } from './media.js'
 import { audible, clipEnd, clipLength, shown, tracksOf, videoLayers } from './timeline.js'
+import { commitJson } from './json-store.js'
 
 export const FORMATS = {
   '1080p': { width: 1920, height: 1080, label: '1080p 16:9' },
@@ -108,21 +109,18 @@ export class Edits {
     if (!e) throw new Error(`No edit ${id}`)
     return e
   }
-  write(e) {
+  write(e, { expectedRevision = null } = {}) {
     e.updatedAt = now()
-    fs.mkdirSync(this.dir, { recursive: true })
-    fs.writeFileSync(`${this.file(e.id)}.tmp`, JSON.stringify(e, null, 2))
-    fs.renameSync(`${this.file(e.id)}.tmp`, this.file(e.id))
-    return e
+    return commitJson(this.file(e.id), e, { expectedRevision })
   }
   create(name = 'Untitled edit') {
     return this.write({ id: randomUUID().slice(0, 8), name, createdAt: now(), settings: { format: '1080p', fps: 24 }, media: {}, clips: [], exports: [] })
   }
   // The window saves the whole edit (it keeps its own undo history); media and settings come with it.
-  save(id, { name, settings, media, clips, tracks, markers }) {
+  save(id, { name, settings, media, clips, tracks, markers, expectedRevision = null, revision = null }) {
     const e = this.get(id)
     Object.assign(e, { name: name ?? e.name, settings: settings ?? e.settings, media: media ?? e.media, clips: clips ?? e.clips, tracks: tracks ?? e.tracks, markers: markers ?? e.markers ?? [] })
-    return this.write(e)
+    return this.write(e, { expectedRevision: expectedRevision ?? revision })
   }
   remove(id) {
     fs.rmSync(this.file(id), { force: true })

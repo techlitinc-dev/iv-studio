@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 
-// "Get ComfyUI for me" (comfyinstall.js): on Setup, only when this PC has no ComfyUI Techlit Studio can start. It gets
-// ComfyUI's official Windows portable build for this graphics card, checks it, unpacks it into a folder the person
-// picks and starts it. Or they point Techlit Studio at a ComfyUI they already have.
+// "Get ComfyUI for me" (comfyinstall.js): on Setup and Settings → ComfyUI, only when this PC has no ComfyUI Techlit
+// Studio can start. It gets ComfyUI's official Windows portable build for this graphics card — the engine only, no
+// models; those download separately in Setup — checks it, unpacks it into a folder the person picks and starts it.
+// Or they point Techlit Studio at a ComfyUI they already have.
 const GB = 1024 ** 3
 const gb = (b) => `${(b / GB).toFixed(b / GB >= 10 ? 0 : 1)} GB`
 const mins = (s) => (s == null ? '' : s < 60 ? `${Math.max(1, Math.round(s))} s left` : `about ${Math.round(s / 60)} min left`)
@@ -92,7 +93,7 @@ export default function GetComfy({ notify, recheck }) {
               {st.phase === 'error' && <p className="small pink">{st.error}</p>}
               {st.phase === 'done' && (
                 <p className="small">
-                  {st.started === false ? `Installed in ${st.dir}, but it didn’t start: ${st.startError} Use Start ComfyUI to try again.` : `Installed in ${st.dir} and running. Next: the node packs and models below.`}
+                  {st.started === false ? `Installed in ${st.dir}, but it didn’t start: ${st.startError} Use Start ComfyUI to try again.` : `Installed in ${st.dir} and running. Next: the node packs and models (Settings → Setup).`}
                 </p>
               )}
               {busy && st.phase !== 'start' && <p className="small dim">It keeps going if you leave this page. A stopped download picks up where it left off.</p>}

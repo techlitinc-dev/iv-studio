@@ -12,6 +12,7 @@ import { explainRenderError } from '../src/service/studio.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'resources', 'models.json'), 'utf8'))
+const own = manifest.node_packs.find((p) => p.classes.includes('IVShotList'))
 let n = 0
 const ok = async (name, fn) => {
   await fn()
@@ -20,6 +21,10 @@ const ok = async (name, fn) => {
 }
 
 await ok('every pack has a folder name, a pinned source and the feature it is for', () => {
+  assert.ok(own, 'the IV Studio pack is located by its stable IVShotList class')
+  assert.ok(own.bundled, 'the IV Studio pack has a bundled source')
+  assert.equal(path.basename(own.bundled), own.dir, 'the bundled source and install directory agree')
+  assert.ok(fs.existsSync(path.join(ROOT, 'resources', own.bundled, '__init__.py')), own.bundled)
   for (const p of manifest.node_packs) {
     assert.ok(p.dir && p.for && p.classes.length, p.label)
     assert.ok(p.bundled || p.registry || (p.git && /^[0-9a-f]{40}$/.test(p.commit)), `${p.label}: needs a registry release, a full commit or bundled`)
@@ -40,15 +45,31 @@ await ok('missing packs: any absent node, and never the other OS’s pack', () =
   assert.deepEqual(missingPacks(manifest, all), [])
   const noIv = { ...all }
   delete noIv.IVShotList
-  assert.deepEqual(missingPacks(manifest, noIv).map((p) => p.dir), ['ComfyUI-Techlit-Studio'])
+  assert.deepEqual(missingPacks(manifest, noIv).map((p) => p.dir), [own.dir])
   const none = missingPacks(manifest, {}).map((p) => p.dir)
   assert.ok(none.includes('comfyui-dlss5-enhancer-v15') && !none.includes('comfyui-frame-interpolation'))
   const linux = missingPacks(manifest, {}, { linux: true }).map((p) => p.dir)
   assert.ok(!linux.includes('comfyui-dlss5-enhancer-v15') && linux.includes('comfyui-frame-interpolation'))
 })
 
-await ok('requirements keep ComfyUI’s torch and skip git+ lines without git', () => {
-  const text = '# comment\ntorch\ntorchvision>=0.20\nnumpy\n\nxformers\nopencv-python\ngit+https://github.com/facebookresearch/sam2\n'
+await ok('every node type the Director template uses is core or claimed by a pack', () => {
+  // the check that would have caught LayerStyle/iTools/SolAttn missing: a shipped workflow whose nodes no
+  // pack owns opens with "missing custom nodes" on the pod and the design canvas alike.
+  const CORE = new Set([
+    'SetNode', 'GetNode', 'PrimitiveNode', 'PrimitiveBoolean', 'PrimitiveStringMultiline', 'PrimitiveInteger',
+    'PrimitiveFloat', 'MarkdownNote', 'PreviewImage', 'PreviewAudio', 'LoadImage', 'LoadImageMask',
+    'UNETLoader', 'UnetLoaderGGUF', 'VAELoader', 'CLIPLoader', 'DualCLIPLoader', 'TripleCLIPLoader',
+    'CheckpointLoaderSimple', 'LoraLoader', 'LoraLoaderModelOnly', 'ControlNetLoader',
+    'ImageFromBatch', 'ImageBatchToImageList', 'RepeatImageBatch', 'ImageScale'
+  ])
+  const claimed = new Set(manifest.node_packs.flatMap((p) => p.classes))
+  const graph = JSON.parse(fs.readFileSync(path.join(ROOT, 'resources', 'workflows', 'muse_minimax_h3_director_V1.2.json'), 'utf8'))
+  const types = [...new Set(graph.nodes.map((node) => node.type))].filter((type) => !CORE.has(type))
+  const uncovered = types.filter((type) => !claimed.has(type))
+  assert.deepEqual(uncovered, [], `no pack claims: ${uncovered.join(', ')}`)
+})
+
+await ok('requirements keep ComfyUI’s torch and skip git+ lines without git', () => {  const text = '# comment\ntorch\ntorchvision>=0.20\nnumpy\n\nxformers\nopencv-python\ngit+https://github.com/facebookresearch/sam2\n'
   assert.deepEqual(requirementsFor(text), { kept: ['numpy', 'opencv-python', 'git+https://github.com/facebookresearch/sam2'], skipped: ['torch', 'torchvision>=0.20', 'xformers'] })
   assert.deepEqual(requirementsFor(text, { git: false }).kept, ['numpy', 'opencv-python'])
 })
@@ -72,13 +93,13 @@ try {
     const customNodes = path.join(tmp, 'custom_nodes')
     fs.mkdirSync(path.join(customNodes, 'rgthree-comfy'), { recursive: true })
     fs.writeFileSync(path.join(customNodes, 'rgthree-comfy', 'mine.txt'), 'keep me')
-    const packs = manifest.node_packs.filter((p) => p.dir === 'ComfyUI-Techlit-Studio' || p.dir === 'rgthree-comfy')
+    const packs = manifest.node_packs.filter((p) => p === own || p.dir === 'rgthree-comfy')
     const steps = []
     const results = await installPacks(packs, { customNodes, python: null, resourcesDir: path.join(ROOT, 'resources'), onProgress: (u) => steps.push(`${u.dir}:${u.step}`) })
-    assert.deepEqual(results.map((r) => [r.dir, r.status]), [['rgthree-comfy', 'skipped'], ['ComfyUI-Techlit-Studio', 'installed']].sort((a, b) => packs.findIndex((p) => p.dir === a[0]) - packs.findIndex((p) => p.dir === b[0])))
-    assert.ok(fs.existsSync(path.join(customNodes, 'ComfyUI-Techlit-Studio', '__init__.py')))
+    assert.deepEqual(results.map((r) => [r.dir, r.status]), [['rgthree-comfy', 'skipped'], [own.dir, 'installed']].sort((a, b) => packs.findIndex((p) => p.dir === a[0]) - packs.findIndex((p) => p.dir === b[0])))
+    assert.ok(fs.existsSync(path.join(customNodes, own.dir, '__init__.py')))
     assert.equal(fs.readFileSync(path.join(customNodes, 'rgthree-comfy', 'mine.txt'), 'utf8'), 'keep me')
-    assert.ok(steps.includes('ComfyUI-Techlit-Studio:done') && steps.includes('rgthree-comfy:skipped'))
+    assert.ok(steps.includes(`${own.dir}:done`) && steps.includes('rgthree-comfy:skipped'))
   })
 
   // GitHub #36: the DLSS pack's nodes load without its runtime, and every DLSS finish then fails
@@ -124,14 +145,12 @@ try {
   })
 
   await ok("an older copy of Techlit Studio's own pack is updated even when every node loads", async () => {
-    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'resources', 'models.json'), 'utf8'))
-    const own = manifest.node_packs.find((p) => p.dir === 'ComfyUI-Techlit-Studio')
     const customNodes = path.join(tmp, 'outdated')
     const dir = path.join(customNodes, own.dir)
     fs.mkdirSync(dir, { recursive: true })
     fs.writeFileSync(path.join(dir, 'VERSION'), String(own.version - 1))
     fs.writeFileSync(path.join(dir, '__init__.py'), '# old')
-    assert.deepEqual(packsOutdated(manifest, customNodes).map((p) => p.dir), ['ComfyUI-Techlit-Studio'])
+    assert.deepEqual(packsOutdated(manifest, customNodes).map((p) => p.dir), [own.dir])
     const [r] = await installPacks([own], { customNodes, python: null, resourcesDir: path.join(ROOT, 'resources') })
     assert.equal(r.status, 'installed')
     assert.equal(fs.readFileSync(path.join(dir, 'VERSION'), 'utf8').trim(), String(own.version))

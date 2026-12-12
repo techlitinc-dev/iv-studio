@@ -11,8 +11,28 @@ export const MUSE_EXAMPLE_URL =
 // models.json's dmad entry: the speed LoRA the app renders with, already on the cloud volume.
 export const DMAD_LORA = 'loras/MiniMax H3/Turbo/minimax_h3_DMAD_4step_full_lora_avg_rank_39_bf16.safetensors'
 
-const DIRECTOR_TYPE = 'MuseMinimaxDirectorV1_2'
+export const DIRECTOR_TYPE = 'MuseMinimaxDirectorV1_2'
 export const TIMELINE_WIDGET = 26 // the Director node's timeline_data JSON widget
+
+export async function locateScene(productions, filmId, sceneId, shotId = null) {
+  const film = await productions.view(filmId)
+  if (!film) throw new Error('Film not found.')
+  const scene = (film.scenes || []).find((sc) => sc.id === sceneId || (shotId && (sc.shots || []).some((sh) => sh.id === shotId)))
+  if (!scene) throw new Error('Scene not found in this film. Reopen the project and try again.')
+  const shot = shotId ? (scene.shots || []).find((sh) => sh.id === shotId) : null
+  if (shotId && !shot) throw new Error('Shot not found in this scene. Reopen the project and try again.')
+  return { film, scene, shot }
+}
+
+export const widgetValue = (node, index) => {
+  const value = node?.widgets_values?.[index]
+  return Array.isArray(value) && value[0] === index && value.length === 2 ? value[1] : value
+}
+
+export function setWidgetValue(node, index, value) {
+  const current = node.widgets_values[index]
+  node.widgets_values[index] = Array.isArray(current) && current[0] === index && current.length === 2 ? [index, value] : value
+}
 
 // A shot -> one CUT segment's prompt text: camera words, then the action, then the spoken line.
 export const segmentText = (shot) =>
@@ -26,7 +46,7 @@ const maxId = (graph) => Math.max(0, ...graph.nodes.map((n) => n.id || 0), ...gr
 export function patchDirector(graph, { segments, characters = [], refVideos = [], refAudios = [], background = null }) {
   const node = graph.nodes.find((n) => n.type === DIRECTOR_TYPE)
   if (!node) throw new Error('The Director workflow has no MuseMinimaxDirector node.')
-  const t = JSON.parse(node.widgets_values[TIMELINE_WIDGET] || '{}')
+  const t = JSON.parse(widgetValue(node, TIMELINE_WIDGET) || '{}')
   t.characters = characters.map((c) => ({ name: c.name, file: c.file, description: '' }))
   t.background = background ? { file: background, description: '' } : null
   t.refVideos = refVideos.map((v) => ({ file: v.file, name: v.name || '', description: '' }))
@@ -44,14 +64,14 @@ export function patchDirector(graph, { segments, characters = [], refVideos = []
       non_diegetic_music: prev.non_diegetic_music ?? '\n'
     }
   ]
-  node.widgets_values[TIMELINE_WIDGET] = JSON.stringify(t)
+  setWidgetValue(node, TIMELINE_WIDGET, JSON.stringify(t))
   return graph
 }
 
-// The speed LoRA slot on every plain LoRA loader the example carries (there is one).
+// The speed LoRA slot on the example's own loaders. Call before chainLoras adds character loaders.
 export function setSpeedLora(graph, name = DMAD_LORA) {
   for (const n of graph.nodes) {
-    if (n.type === 'LoraLoaderModelOnly' && Array.isArray(n.widgets_values)) n.widgets_values[0] = name
+    if (n.type === 'LoraLoaderModelOnly' && Array.isArray(n.widgets_values)) setWidgetValue(n, 0, name)
   }
   return graph
 }
@@ -101,8 +121,8 @@ export function chainLoras(graph, loras) {
 
 // The whole patch, in order.
 export function buildSceneWorkflow(graph, bundle) {
-  chainLoras(graph, bundle.loras || [])
   setSpeedLora(graph, bundle.speedLora)
+  chainLoras(graph, bundle.loras || [])
   patchDirector(graph, bundle)
   return graph
 }

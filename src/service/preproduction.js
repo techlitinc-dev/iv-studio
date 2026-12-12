@@ -7,7 +7,7 @@ import { cleanIntent, cleanLocks, cleanMotionStyle } from './contract.js'
 import { cleanBeats } from './beats.js'
 import { normalizeFraming, SHOT_SIZES } from './camera.js'
 import { beatFingerprint, normalizeBeats } from './storyOperations.js'
-import { storyboardPrompt } from './storyboard.js'
+import { STORYBOARD_STYLE, storyboardPrompt } from './storyboard.js'
 import { EXAMPLE_PREPRODUCTION, PREPRODUCTION_AGENT_INSTRUCTIONS, PREPRODUCTION_FORMAT, PREPRODUCTION_JSON_SCHEMA, PREPRODUCTION_README, PREPRODUCTION_VERSION } from './preproduction-kit.js'
 
 const MAX_MANIFEST = 50 * 1024 * 1024
@@ -586,6 +586,9 @@ export class Preproductions {
             status: 'ready',
             file: assetPaths.get(sourceBeat.image),
             model: 'external',
+            // Package storyboard images are external previz references, not native-generation claims. The package
+            // contract migrates them into the current review format while model: 'external' preserves provenance.
+            style: STORYBOARD_STYLE,
             prompt: sourceBeat.storyboardPrompt || storyboardPrompt({ ...data.film, locations }, scene, shot, beat),
             sourceFingerprint: beatFingerprint(shot, normalizeBeats(shot)[index]),
             approved: sourceBeat.approved === true,

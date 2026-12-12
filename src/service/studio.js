@@ -1804,6 +1804,17 @@ export class Studio {
       }
       return list
     }
+    if (job.plan?.muse) {
+      for (const [nid, out] of Object.entries(outputs)) {
+        for (const f of [...(out.gifs || []), ...(out.videos || []), ...(out.images || [])]) {
+          if (f.type === 'input' || f.type === 'temp') continue
+          if (/\.(mp4|webm|mov|mkv)$/i.test(f.filename)) list.push(file(f, list.some((o) => o.kind === 'final') ? 'video' : 'final', { node: nid }))
+          else if (/\.(png|jpe?g|webp)$/i.test(f.filename)) list.push(file(f, 'image', { node: nid }))
+        }
+        for (const a of out.audio || []) list.push(file(a, 'audio', { node: nid }))
+      }
+      return list
+    }
     if (job.plan?.custom) {
       // an imported ComfyUI workflow (customflows.js): everything its save nodes wrote — videos, pictures, audio
       for (const [nid, out] of Object.entries(outputs)) {

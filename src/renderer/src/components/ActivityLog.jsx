@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { activityOpen } from '../../../service/activity-links'
 
 // What agents did in Techlit Studio (src/service/activity.js): the chat, Dashboard ideas, and Claude Desktop, Codex or any
 // other agent using Techlit Studio's MCP server from outside. Each step that changed something, spent or failed, newest
@@ -20,21 +21,7 @@ const dayName = (at) => {
 }
 const timeOf = (at) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
 
-// where a step's result can be opened, best first
-const OPENS = [
-  ['editId', 'edit', 'Open the edit'],
-  ['projectId', 'shot', 'Open the shot'],
-  ['filmId', 'film', 'Open the film'],
-  ['sequenceId', 'sequence', 'Open the sequence'],
-  ['imageId', 'images', 'Open pictures'],
-  ['songId', 'music', 'Open Music'],
-  ['lineId', 'lines', 'Open Lines'],
-  ['voiceId', 'voices', 'Open Voices']
-]
-export const openOf = (refs = {}) => {
-  for (const [key, kind, label] of OPENS) if (refs[key]) return { kind, id: refs[key], label }
-  return null
-}
+export const openOf = activityOpen
 
 export default function ActivityLog({ notify, openRef }) {
   const [items, setItems] = useState(null)

@@ -47,7 +47,7 @@ function DesignOffline({ notify }) {
         {working && st?.detail && <p className="small mono dim">{st.detail}</p>}
         {state === 'ready' && st?.url && (
           <p className="small dim">
-            Running at <span className="mono">{st.url}</span> — leave this app open; the canvas stops with it. To run the workflow: save it in the canvas, then load that file on your pod’s ComfyUI (Cloud page → Open ComfyUI).
+            Running at <span className="mono">{st.url}</span> — leave this app open; the canvas stops with it. Director presets save straight back to IV Studio: return to Director or Projects to queue them or generate them on RunPod.
           </p>
         )}
       </div>

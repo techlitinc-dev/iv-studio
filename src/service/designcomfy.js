@@ -17,6 +17,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { comfyState, waitUp } from './comfylauncher.js'
+import { Cloud } from './cloud.js'
 import { findPython, installPacks, requirementsFor } from './nodepacks.js'
 
 export const DESIGN_PORTS = [8199, 8200, 8201, 8202, 8299, 8298, 8297]
@@ -62,6 +63,7 @@ export class DesignComfy {
   // onProgress: ({ state, detail }) as the install and the start move.
   constructor({ dataDir, resourcesDir, onProgress = () => {} }) {
     this.dir = path.join(dataDir, 'design-comfy')
+    this.dataDir = dataDir
     this.venv = path.join(this.dir, 'venv')
     this.comfy = path.join(this.dir, 'comfy')
     this.resourcesDir = resourcesDir
@@ -94,10 +96,11 @@ export class DesignComfy {
   }
 
   // Cheap: what's there right now. Never installs or starts anything.
-  async status() {
-    const installed = fs.existsSync(this.py() || '') && fs.existsSync(path.join(this.comfy, 'main.py'))
+  async status({ ports = DESIGN_PORTS } = {}) {
+    const packsReady = designPacks(this.manifest()).every((pack) => fs.existsSync(path.join(this.comfy, 'custom_nodes', pack.dir)))
+    const installed = fs.existsSync(this.py() || '') && fs.existsSync(path.join(this.comfy, 'main.py')) && packsReady
     if (!installed) return { state: 'missing' }
-    const running = this.child || (await runningDesignUrl(DESIGN_PORTS))
+    const running = this.child || (await runningDesignUrl(ports))
     if (running) return { state: 'ready', url: running.url ?? `http://127.0.0.1:${running.port}` }
     return { state: 'installed' }
   }
@@ -143,7 +146,10 @@ export class DesignComfy {
         await run(py0, ['-m', 'venv', this.venv])
       } catch (err) {
         fs.rmSync(this.venv, { recursive: true, force: true })
-        throw new Error(`Python 3 with the venv module is needed (${err.message.split('\n')[0]}). On Ubuntu/Debian: sudo apt install python3-venv.`)
+        this.say('installing', 'This PC has no Python venv module; using IV Studio’s own Python manager instead…')
+        const manager = new Cloud({ dataDir: this.dataDir, resourcesDir: this.resourcesDir, onLog: (line) => this.say('installing', line) })
+        const uv = await manager.ensureUv()
+        await run(uv, ['venv', '--seed', this.venv, '--python', '3.12'], { env: { ...process.env, ...manager.uvEnv() }, timeout: 10 * 60000 })
       }
     }
     const py = this.py()
@@ -190,12 +196,14 @@ export class DesignComfy {
     this.say('installing', 'Installing the node packs (the cloud’s list)…')
     const packs = designPacks(this.manifest())
     fs.rmSync(path.join(this.comfy, 'custom_nodes'), { recursive: true, force: true })
-    await installPacks(packs, {
+    const results = await installPacks(packs, {
       customNodes: path.join(this.comfy, 'custom_nodes'),
       python: py,
       resourcesDir: this.resourcesDir,
       onProgress: ({ label, step }) => this.say('installing', `${label}: ${step}`)
     })
+    const failed = results.filter((result) => result.status === 'failed')
+    if (failed.length) throw new Error(`Some node packs did not install: ${failed.map((result) => `${result.label} (${result.detail || 'download failed'})`).join('; ')}`)
     fs.writeFileSync(this.stampFile(), this.wantStamp())
     this.say('installed', 'The design ComfyUI is installed.')
   }
@@ -208,7 +216,7 @@ export class DesignComfy {
     if (!py) throw new Error('The design ComfyUI isn’t installed.')
     this.say('starting', `Starting the design canvas on port ${port}…`)
     const log = fs.openSync(this.logFile(), 'a')
-    this.child = spawn(py, [path.join(this.comfy, 'main.py'), '--cpu', '--listen', '127.0.0.1', '--port', String(port)], { cwd: this.comfy, detached: true, stdio: ['ignore', log, log] })
+    this.child = spawn(py, [path.join(this.comfy, 'main.py'), '--cpu', '--listen', '127.0.0.1', '--port', String(port)], { cwd: this.comfy, detached: true, stdio: ['ignore', log, log], env: { ...process.env, IV_MUSE_DIR: path.join(this.dataDir, 'muse') } })
     fs.closeSync(log)
     const url = `http://127.0.0.1:${port}`
     this.child.on('exit', () => (this.child = null))

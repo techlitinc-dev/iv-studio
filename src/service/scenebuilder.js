@@ -372,37 +372,53 @@ export class SceneBuilder {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-scenebuilder-'))
     const glbs = doc.cast.map((c) => c.glb)
     const srv = await serve(this.page, glbs, path.join(this.assetsDir, 'poses'))
-    const proc = spawn(browser, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${path.join(work, 'profile')}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--ignore-gpu-blocklist', '--enable-webgl', `--window-size=${width},${height}`, 'about:blank'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
-    // the DevTools port: the profile's DevToolsActivePort file, or the "DevTools listening on ws://…" line —
-    // snap Chromium keeps its /tmp (and so the profile) private, where the file can't be seen
-    let said = ''
-    proc.stderr.on('data', (d) => (said = (said + d).slice(-4000)))
-    let cdp
+    const drawFrames = async (software) => {
+      const profile = path.join(work, software ? 'profile-software' : 'profile')
+      const flags = software ? ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []
+      const proc = spawn(browser, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--ignore-gpu-blocklist', '--enable-webgl', ...flags, `--window-size=${width},${height}`, 'about:blank'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
+      // the DevTools port: the profile's DevToolsActivePort file, or the "DevTools listening on ws://…" line —
+      // snap Chromium keeps its /tmp (and so the profile) private, where the file can't be seen
+      let said = ''
+      proc.stderr.on('data', (d) => (said = (said + d).slice(-4000)))
+      let cdp
+      try {
+        const port = await waitFor(async () => {
+          try {
+            return fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0].trim()
+          } catch {}
+          return said.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/)?.[1] || null
+        }, 25000, 'start')
+        const page = await waitFor(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page'), 10000, 'open a page')
+        cdp = await devtools(page.webSocketDebuggerUrl)
+        const evaluate = async (expression) => {
+          const r = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+          if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'The Scene Builder page failed.')
+          return r.result?.value
+        }
+        await cdp.send('Page.navigate', { url: `http://127.0.0.1:${srv.address().port}/index.html` })
+        await waitFor(() => evaluate('window.ready === true'), 15000, 'load the Scene Builder page')
+        await evaluate(`window.setup(${JSON.stringify({ doc, from, width, height, naturalMotion })})`)
+        for (let i = 0; i < frames; i++) {
+          const data = await evaluate(`window.draw(${(i / FPS).toFixed(4)})`)
+          fs.writeFileSync(path.join(work, `f${String(i).padStart(4, '0')}.png`), Buffer.from(data.split(',')[1], 'base64'))
+          if (i % FPS === 0) onProgress({ kind: 'rendering', i: i + 1, total: frames, label: `frame ${i + 1}/${frames}` })
+        }
+      } finally {
+        cdp?.close()
+        proc.kill()
+      }
+    }
     try {
-      const port = await waitFor(async () => {
-        try {
-          return fs.readFileSync(path.join(work, 'profile', 'DevToolsActivePort'), 'utf8').split('\n')[0].trim()
-        } catch {}
-        return said.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/)?.[1] || null
-      }, 25000, 'start')
-      const page = await waitFor(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page'), 10000, 'open a page')
-      cdp = await devtools(page.webSocketDebuggerUrl)
-      const evaluate = async (expression) => {
-        const r = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
-        if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'The Scene Builder page failed.')
-        return r.result?.value
+      try {
+        await drawFrames(false)
+      } catch (error) {
+        if (!/webgl context/i.test(error.message)) throw error
+        await drawFrames(true)
       }
-      await cdp.send('Page.navigate', { url: `http://127.0.0.1:${srv.address().port}/index.html` })
-      await waitFor(() => evaluate('window.ready === true'), 15000, 'load the Scene Builder page')
-      await evaluate(`window.setup(${JSON.stringify({ doc, from, width, height, naturalMotion })})`)
-      for (let i = 0; i < frames; i++) {
-        const data = await evaluate(`window.draw(${(i / FPS).toFixed(4)})`)
-        fs.writeFileSync(path.join(work, `f${String(i).padStart(4, '0')}.png`), Buffer.from(data.split(',')[1], 'base64'))
-        if (i % FPS === 0) onProgress({ kind: 'rendering', i: i + 1, total: frames, label: `frame ${i + 1}/${frames}` })
-      }
+    } catch (error) {
+      if (/webgl context/i.test(error.message)) throw new Error(`Scene Builder could not create a WebGL context in ${path.basename(browser)}, including its software-rendering fallback. Update the browser or use a Chrome, Chromium or Edge installation with SwiftShader available.`)
+      throw error
     } finally {
-      cdp?.close()
-      proc.kill()
       srv.close()
     }
     fs.mkdirSync(this.dir, { recursive: true })

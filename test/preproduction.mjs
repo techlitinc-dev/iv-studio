@@ -5,7 +5,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import JSZip from 'jszip'
 import { Productions } from '../src/service/productions.js'
-import { Storyboards } from '../src/service/storyboard.js'
+import { Storyboards, beatAnimaticPlan } from '../src/service/storyboard.js'
 import { EXAMPLE_PREPRODUCTION, Preproductions, safePackagePath, validatePreproduction } from '../src/service/preproduction.js'
 
 let n = 0
@@ -122,8 +122,14 @@ await ok('inspection checks media and import creates a complete editable product
     assert.equal(Object.keys(film.storyboard.images).length, 2)
     assert.ok(Object.values(film.storyboard.images).every((image) => image.status === 'ready'))
     assert.equal(Object.values(film.storyboard.images).filter((image) => image.approved).length, 1)
-    const board = new Storyboards({ films: () => productions, images: () => ({}) }).get(film.id)
+    const storyboards = new Storyboards({ films: () => productions, images: () => ({}) })
+    const board = storyboards.get(film.id)
     assert.ok(board.images.every((image) => image.status === 'ready' && !image.stale), 'imported beat fingerprints match the current storyboard')
+    const unapproved = board.images.find((image) => !image.approved)
+    assert.doesNotThrow(() => storyboards.approve(film.id, { beatId: unapproved.beatId }))
+    const used = storyboards.useImage(film.id, unapproved.beatId)
+    assert.equal(productions.get(film.id).scenes.flatMap((s) => s.shots).find((s) => s.id === used.shotId).sketch, used.file)
+    assert.ok(beatAnimaticPlan(productions.get(film.id)).every((beat) => beat.image), 'every imported image joins the animatic without regeneration')
     assert.ok(fs.existsSync(film.preproduction.sourcePackage))
     assert.equal(Object.keys(film.preproduction.assetPaths).length, 3, 'unreferenced package media is preserved too')
     const castId = film.cast[0].id

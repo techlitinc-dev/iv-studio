@@ -497,7 +497,7 @@ await (async (name, fn) => (await fn(), n++, console.log(`ok  ${name}`)))('a fil
   assert.equal(r.projectId, 'proj1')
   assert.equal(films.find(films.get(p.id), 'a').sh.projectId, 'proj1', 'the shot keeps the project, so its takes are the film shot\'s')
   assert.equal(r.from, 'film')
-  assert.deepEqual(r.film, { id: p.id, name: 'Ramen', scene: 1, shot: 1 })
+  assert.deepEqual(r.film, { id: p.id, name: 'Ramen', sceneId: 's1', shotId: 'a', scene: 1, shot: 1 })
   assert.equal(r.asked.mode, 'reference', 'a made-up face comes along in References mode')
   assert.deepEqual(r.asked.media.map((m) => m.file), [sketch, face], 'the sketch first, then Tom\'s face')
   assert.match(r.asked.prompt, /Tom wears a dark green button-up shirt throughout/)

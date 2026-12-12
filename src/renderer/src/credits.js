@@ -94,6 +94,7 @@ export const CREDITS = [
       { name: 'ComfyUI-Easy-Use', by: 'yolain', use: 'Seeds', url: 'https://github.com/yolain/ComfyUI-Easy-Use' },
       { name: 'ComfyUI_essentials', by: 'cubiq', use: 'Maths nodes', url: 'https://github.com/cubiq/ComfyUI_essentials' },
       { name: 'ComfyUI-KJNodes', by: 'Kijai', use: 'Live previews, utility nodes, and the sage attention patch behind Pika’s fast render', url: 'https://github.com/kijai/ComfyUI-KJNodes' },
+      { name: 'ComfyUI-GGUF', by: 'city96', use: 'The GGUF model-loading route in Director workflows', url: 'https://github.com/city96/ComfyUI-GGUF' },
       { name: 'comfyui-SelfLift', by: 'facok', use: 'Pika H3 Flex fast renders: progressive-resolution (two-stage) sampling for H3', url: 'https://github.com/facok/comfyui-SelfLift' },
       { name: 'ComfyUI-H3-Multishot', by: 'jlucasmcrell', use: 'Sequences: one continuous take, retakes', url: 'https://github.com/jlucasmcrell/ComfyUI-H3-Multishot' },
       { name: 'MiniMax H3 Context Loop', by: 'ethanfel', use: 'Replace and Reframe', url: 'https://github.com/ethanfel/ComfyUI-MiniMaxH3-Context-Loop' },

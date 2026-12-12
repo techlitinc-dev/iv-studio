@@ -98,7 +98,8 @@ import { Civitai, CIVITAI_SITES, LORA_FAMILIES, LORA_SORTS, LORA_TAGS } from '..
 import { preflight } from '../service/preflight'
 import { shotState } from '../service/shotstatus'
 import { Comfy } from '../service/comfy'
-import { DMAD_LORA, MUSE_EXAMPLE_URL, buildSceneWorkflow, segmentText } from '../service/muse'
+import { DMAD_LORA, MUSE_EXAMPLE_URL, buildSceneWorkflow, locateScene, segmentText } from '../service/muse'
+import { MuseWorkflows, validateMuseWorkflow } from '../service/museworkflows'
 import { afterPrompt, getBalance } from '../service/comfyaccount'
 import { budgetOf, readLedger, spentToday, startSpendDesk, todayLabel } from '../service/spending'
 import { listRecipes, removeRecipe } from '../service/recipes'
@@ -1017,7 +1018,7 @@ app.whenReady().then(() => {
     const track = m.kind === 'audio' ? (type === 'sound' ? 'A2' : 'A1') : 'V1'
     const start = Math.max(0, ...e.clips.filter((c) => c.track === track).map((c) => c.start + (c.out - c.in)))
     const clip = { id: `c${m.id}`, track, media: m.id, start, in: 0, out: m.duration || 4, fadeIn: 0, fadeOut: 0, volume: 1, muted: false }
-    return edits.save(e.id, { media: { ...e.media, [m.id]: m }, clips: [...e.clips, clip] })
+    return edits.save(e.id, { media: { ...e.media, [m.id]: m }, clips: [...e.clips, clip], expectedRevision: e.revision || 1 })
   }
   handle('music:toEdit', async (id, editId = null) => {
     const song = await music.get(id)
@@ -1168,7 +1169,7 @@ app.whenReady().then(() => {
   const editWith = async (video, name, type) => {
     const e = edits.create(name || 'Untitled edit')
     const m = await edits.addMedia(video, { type, label: name })
-    return edits.save(e.id, { media: { [m.id]: m }, clips: [{ id: 'c1', track: 'V1', media: m.id, start: 0, in: 0, out: m.duration || 4, fadeIn: 0, fadeOut: 0, volume: 1, muted: false }] })
+    return edits.save(e.id, { media: { [m.id]: m }, clips: [{ id: 'c1', track: 'V1', media: m.id, start: 0, in: 0, out: m.duration || 4, fadeIn: 0, fadeOut: 0, volume: 1, muted: false }], expectedRevision: e.revision || 1 })
   }
   handle('shinobi:addToEdit', (video, name) => editWith(video, name || 'Shinobi cut', 'shinobi'))
 
@@ -1431,12 +1432,18 @@ app.whenReady().then(() => {
   // kind 'saved' renders the person's saved shots (savedshots.js) instead. When a run ends — done, failed or
   // cancelled — the cloud GPU is shut down (queueEnded, with the cloud handlers below), never left billing.
   const savedShots = new SavedShots({ dataDir: DATA })
-  const renderQueue = new RenderQueue({ studio: () => studio, productions: () => productions, features: () => features, savedShots: () => savedShots, onEvent: (s) => send('renderqueue:state', s), onEnd: () => queueEnded(), file: path.join(DATA, 'render-queue.json') })
+  const renderQueue = new RenderQueue({ studio: () => studio, productions: () => productions, features: () => features, savedShots: () => savedShots, muse: () => museWorkflows, onEvent: (s) => send('renderqueue:state', s), onEnd: () => queueEnded(), file: path.join(DATA, 'render-queue.json') })
   handle('renderqueue:pending', (kind, id, mode = 'previz', speed = 'balanced', retakes = false) => {
     const items = renderQueue.board(kind, id, mode, retakes)
     return { items, estimate: queueEstimate(items.filter((i) => i.queueable), speed, mode) }
   })
   handle('renderqueue:start', (opts) => renderQueue.start(opts))
+  handle('renderqueue:startPrepared', async () => {
+    const s = readSettings(BASE)
+    if (s.target !== 'cloud' || (s.cloudProvider || 'modal') !== 'runpod') throw new Error('Choose RunPod and Render on the cloud on the Cloud page first.')
+    if (!s.runpod?.url || (await runpod.health(s.runpod.url))?.stage !== 'ready') throw new Error('Start the RunPod GPU first, then start the prepared Director queue.')
+    return renderQueue.startPrepared()
+  })
   handle('renderqueue:cancel', () => renderQueue.cancel())
   handle('renderqueue:state', () => renderQueue.state())
   // the app closed mid-night: follow the jobs still on ComfyUI and run what's left; and failures only, again
@@ -2167,16 +2174,60 @@ app.whenReady().then(() => {
     await shell.openExternal(`${url.replace(/\/$/, '')}/?iv_token=${runpodToken()}${hash}`)
     return { ok: true }
   })
+  const museWorkflows = new MuseWorkflows({
+    dataDir: DATA,
+    templateFile: path.join(resourcesDir(path.join(app.getAppPath(), 'resources')), 'workflows', 'muse_minimax_h3_director_V1.2.json'),
+    productions: () => productions,
+    characters: () => studio.characters(),
+    localInputDir: () => path.join(design.comfy, 'input')
+  })
+  handle('muse:workflow', (opts) => museWorkflows.get(opts))
+  handle('muse:save', (opts) => museWorkflows.save(opts))
+  handle('muse:validate', (graph) => validateMuseWorkflow(graph))
+  handle('muse:queue', (opts) => renderQueue.prepareMuse(opts))
+  handle('muse:generate', async ({ filmId, sceneId, shotId = null }) => {
+    if (renderQueue.state().running) throw new Error('The render queue is already running. Add this workflow after it finishes.')
+    const s = readSettings(BASE)
+    if (s.target !== 'cloud' || (s.cloudProvider || 'modal') !== 'runpod') throw new Error('Choose RunPod and Render on the cloud on the Cloud page first.')
+    studio.comfy.url = await wakeRunpod({ create: true })
+    await renderQueue.prepareMuse({ filmId, scope: shotId ? 'shot' : 'scene', sceneIds: [sceneId], shotIds: shotId ? [shotId] : null })
+    return renderQueue.startPrepared()
+  })
+  handle('muse:browser', async ({ filmId, sceneId, shotId = null }) => {
+    const s = readSettings(BASE)
+    const url = s.runpod?.url
+    if (s.target !== 'cloud' || (s.cloudProvider || 'modal') !== 'runpod') throw new Error('Choose RunPod and Render on the cloud on the Cloud page, or use Edit offline.')
+    if (!url || (await runpod.health(url))?.stage !== 'ready') throw new Error('Start the RunPod GPU on the Cloud page first, or use Edit offline without starting it.')
+    const source = await museWorkflows.get({ filmId, sceneId, shotId })
+    const comfy = new Comfy(url, 'iv-studio-muse', runpodToken())
+    const graph = await museWorkflows.stage(source, comfy)
+    const base = url.replace(/\/$/, '')
+    const slug = museWorkflows.slug(filmId, source.iv_muse.sceneId, shotId)
+    const address = `${base}/iv/flow?name=${encodeURIComponent(slug)}`
+    const saved = await fetch(address, { method: 'PUT', headers: { Authorization: `Bearer ${runpodToken()}` }, body: JSON.stringify(graph) })
+    if (!saved.ok) throw new Error(`Saving the workflow for ComfyUI failed (${saved.status}).`)
+    await shell.openExternal(`${base}/?iv_token=${runpodToken()}#iv-workflow=${encodeURIComponent(address)}`)
+    return { ok: true, scope: source.iv_muse.scope }
+  })
+  handle('muse:local', async ({ filmId, sceneId, shotId = null }) => {
+    let source = await museWorkflows.get({ filmId, sceneId, shotId })
+    const running = await design.ensure()
+    source = museWorkflows.stageLocal(source)
+    source = museWorkflows.save({ filmId, sceneId: source.iv_muse.sceneId, shotId, graph: source, expectedRevision: source.revision || null, touch: false })
+    const query = new URLSearchParams({ film: filmId, scene: source.iv_muse.sceneId, ...(shotId ? { shot: shotId } : {}) })
+    const address = `${running.url}/iv/muse-flow?${query}`
+    const check = await fetch(address)
+    if (!check.ok) throw new Error('The local ComfyUI needs the latest IV Studio node pack. Reopen it from Workflows → Design a workflow, then try again.')
+    await shell.openExternal(`${running.url}/#iv-workflow=${encodeURIComponent(address)}`)
+    return { ok: true, url: running.url, scope: source.iv_muse.scope }
+  })
   // The Muse Director bridge (a film scene -> its Director workflow in cloud ComfyUI): the scene's shots become
   // the timeline's CUT segments; cast faces, the location picture, previz guidance videos and voice lines are
   // uploaded into the pod's input folder and attached; character LoRAs chain in and the speed LoRA is pre-filled
   // with the DMAD 4-step. The patched graph is saved per scene (this PC and the volume) so it can be opened and
-  // edited again. RefMod characters aren't injected (the example has no RefMod nodes): they're named in notes.
+  // edited again in the cloud. RefMod characters aren't injected (the example has no RefMod nodes): they're named in notes.
   handle('muse:open', async (filmId, sceneId, { regen = false } = {}) => {
-    const p = productions.view(filmId)
-    if (!p) throw new Error('Film not found.')
-    const scene = (p.scenes || []).find((sc) => sc.id === sceneId)
-    if (!scene) throw new Error('Scene not found.')
+    const { film: p, scene } = await locateScene(productions, filmId, sceneId)
     const s = readSettings(BASE)
     const url = s.runpod?.url
     if (!url || (await runpod.health(url))?.stage !== 'ready') throw new Error('The cloud GPU isn’t up — start it on the Cloud page, then open this again.')
@@ -2266,6 +2317,20 @@ app.whenReady().then(() => {
       loras,
       speedLora: DMAD_LORA
     })
+    // the same metadata the offline builder stamps (MuseWorkflows.metadata): the canvas names its tab after
+    // iv_muse.title (iv_open_workflow.js), and the RefMod/missing-file notes travel with the workflow
+    graph.iv_muse = {
+      version: 1,
+      filmId,
+      sceneId,
+      shotId: null,
+      scope: 'scene',
+      title: scene.heading || scene.location || 'Scene',
+      filmName: p.name,
+      notes,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    }
 
     // saved per scene — locally and on the volume — so it stays openable and editable
     const localDir = path.join(DATA, 'muse', filmId)
@@ -2275,7 +2340,7 @@ app.whenReady().then(() => {
     if (!up.ok) throw new Error(`Saving the workflow in the cloud failed (${up.status}): ${(await up.text()).slice(0, 200)}`)
     return openSaved('built')
   })
-  handle('muse:saved', (filmId, sceneId) => fs.existsSync(path.join(DATA, 'muse', filmId, `${sceneId}.json`)))
+  handle('muse:saved', (filmId, sceneId, shotId = null) => museWorkflows.saved(filmId, sceneId, shotId))
   // The render queue ended (done, failed or cancelled): shut the cloud GPU down, so a finished night never
   // leaves a pod billing. This PC and Comfy Cloud have nothing to stop.
   const queueEnded = async () => {
@@ -4132,8 +4197,8 @@ app.whenReady().then(() => {
   // The guide: the bundled PDF (resources/guide), copied to the data folder first so it opens from a normal
   // path (an AppImage's resources live in a temporary mount), then opened in the PC's PDF viewer.
   handle('learn:openGuide', async () => {
-    const src = path.join(resourcesDir(path.join(app.getAppPath(), 'resources')), 'guide', 'Techlit Studio Guide.pdf')
-    const dest = path.join(BASE, 'guide', `Techlit Studio Guide ${app.getVersion()}.pdf`)
+    const src = path.join(resourcesDir(path.join(app.getAppPath(), 'resources')), 'guide', 'IV Studio Guide.pdf')
+    const dest = path.join(BASE, 'guide', `IV Studio Guide ${app.getVersion()}.pdf`)
     if (!fs.existsSync(dest)) {
       fs.mkdirSync(path.dirname(dest), { recursive: true })
       fs.copyFileSync(src, dest)

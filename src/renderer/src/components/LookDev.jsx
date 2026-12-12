@@ -619,7 +619,7 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
   )
 }
 
-export default function LookDev({ notify, filmShotToCreate, go }) {
+export default function LookDev({ notify, filmShotToCreate, go, openBlender }) {
   const [films, setFilms] = useState([])
   const [filmId, setFilmId] = useState('')
   const [view, setView] = useState(null)
@@ -688,7 +688,7 @@ export default function LookDev({ notify, filmShotToCreate, go }) {
           <button className={tab === 'progress' ? 'on' : ''} onClick={() => setTab('progress')}>Progress</button>
         </div>
         {running && <button className="btn btn-small" onClick={() => act(() => L().cancel(filmId), 'Cancelled.')}>Cancel</button>}
-        <button className="btn btn-small" disabled={!filmId} onClick={() => go('blender')}>Blender</button>
+        <button className="btn btn-small" disabled={!filmId} onClick={() => openBlender({ filmId, sceneId: view?.acts.flatMap((a) => a.scenes).find((sc) => sc.shots.some((sh) => sh.beats.some((b) => b.beatId === beatId)))?.id })}>Blender</button>
       </header>
       {!films.length && <p className="dim">Create a project first, then open it here.</p>}
       {view && tab === 'work' && <FilterBar acts={view.acts} beatId={beatId} onSelect={setBeatId} />}

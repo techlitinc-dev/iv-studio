@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import { buildPrompt, checkPrompt } from '../src/service/graph.js'
 
-if (!process.env.IV_STUDIO_WORKFLOWS) { console.log('skip: set IV_STUDIO_WORKFLOWS to the folder with the GUI exports'); process.exit(0) }
+if (!process.env.IV_STUDIO_WORKFLOWS) { console.error('Graph parity requires IV_STUDIO_WORKFLOWS to point to the folder with the GUI exports.'); process.exit(1) }
 const W = process.env.IV_STUDIO_WORKFLOWS.replace(/[\/]?$/, '/')
 const template = JSON.parse(fs.readFileSync('resources/workflows/iv_studio_api.json', 'utf8'))
 const meta = JSON.parse(fs.readFileSync('resources/workflows/iv_studio_api.groups.json', 'utf8'))

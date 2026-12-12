@@ -153,7 +153,7 @@ const withLine = (prompt, text) => {
   return m ? prompt.replace(m[0], `<d>[${m[1]}] ${text}</d>`) : prompt
 }
 
-export default function Create({ setup, characters, notify, openShot, go, incomingLine, clearIncomingLine, incomingLora, clearIncomingLora, incomingPicture, clearIncomingPicture, incomingCharacter, clearIncomingCharacter, incomingRun, clearIncomingRun, kindSwitch }) {
+export default function Create({ setup, characters, notify, openShot, go, openMuseWorkflow, openMuseBrowser, openMuseLocal, incomingLine, clearIncomingLine, incomingLora, clearIncomingLora, incomingPicture, clearIncomingPicture, incomingCharacter, clearIncomingCharacter, incomingRun, clearIncomingRun, kindSwitch }) {
   // the speed preset saved in Settings → Your PC (service/speed.js)
   const [savedId, setSavedId] = useState('quality')
   const [form, setForm] = useState(() => structuredClone(FRESH_FORM))
@@ -206,6 +206,19 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
   const [plan, setPlan] = useState(null)
   const [planError, setPlanError] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [filmCtx, setFilmCtx] = useState(null)
+  const openMuse = (scope) => {
+    if (!filmCtx || !openMuseWorkflow) return
+    openMuseWorkflow({ filmId: filmCtx.filmId, sceneId: filmCtx.sceneId, shotId: scope === 'shot' ? filmCtx.shotId : null })
+  }
+  const browseMuse = (scope) => {
+    if (!filmCtx || !openMuseBrowser) return
+    openMuseBrowser({ filmId: filmCtx.filmId, sceneId: filmCtx.sceneId, shotId: scope === 'shot' ? filmCtx.shotId : null })
+  }
+  const localMuse = (scope) => {
+    if (!filmCtx || !openMuseLocal) return
+    openMuseLocal({ filmId: filmCtx.filmId, sceneId: filmCtx.sceneId, shotId: scope === 'shot' ? filmCtx.shotId : null })
+  }
   const set = (patch) => setForm((f) => ({ ...f, ...patch }))
 
   // Create's memory (src/service/createmem.js): Create opens set up as it was last left or run, unless something
@@ -266,6 +279,7 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
     return () => clearTimeout(t)
   }, [form])
   function startNew() {
+    setFilmCtx(null)
     setForm({ ...structuredClone(FRESH_FORM), ...previewFor(savedId) })
     setStarter(null)
     setLast(null)
@@ -278,12 +292,14 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
     return rest
   }
   async function applyTemplate(t) {
+    setFilmCtx(null)
     const patch = await filled(t.form)
     setForm((f) => ({ ...f, ...patch, ...(!t.form.media && patch.mode !== f.mode ? { media: [] } : {}) }))
     setStarter(null)
   }
   // a saved shot (savedshots.js) loads whole: every setting back, as a new shot (no run to join)
   async function loadSavedShot(shot) {
+    setFilmCtx(null)
     const patch = await filled(shot.form)
     setForm({ ...structuredClone(FRESH_FORM), ...patch, projectId: null, projectName: '' })
     setStarter(null)
@@ -467,6 +483,7 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
   // "Edit and run again" from a shot: its run as written (mentions and local files), to change and render into that shot
   useEffect(() => {
     if (!incomingRun) return
+    setFilmCtx(null)
     const { request: q, asked, projectId, projectName } = incomingRun
     const media = (asked?.media || q.media || []).map((m) => ({
       kind: m.kind,
@@ -514,12 +531,21 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
     // from a finished version (Continue from this, or its last frame): a new shot that starts where it ended
     if (incomingRun.from === 'continue') notify('A new shot that carries the finished version on. Say what happens next, or let Write it for me look at its last frame.', 'info')
     else if (incomingRun.from === 'frames') notify('A new shot that opens on the last frame. Say what happens next, or let Write it for me look at it.', 'info')
-    else if (incomingRun.from === 'film' && incomingRun.film) notify(`Scene ${incomingRun.film.scene}, shot ${incomingRun.film.shot} of ${incomingRun.film.name} — What happens and the prompt are filled from the story, with everything Film it would use. Change anything and hunt: the takes go back to the film's storyboard.`, 'info')
+    else if (incomingRun.from === 'film' && incomingRun.film) {
+      // remember the film scene this shot belongs to, so the page can open the scene's Director workflow
+      const { id, name, sceneId, shotId, scene, shot } = incomingRun.film
+      if (sceneId) setFilmCtx({ filmId: id, filmName: name, sceneId, shotId, sceneN: scene, shotN: shot })
+      else window.ivstudio.productions
+        .get(id)
+        .then((p) => setFilmCtx((p?.scenes?.[scene - 1]?.id ? { filmId: id, filmName: name, sceneId: p.scenes[scene - 1].id, shotId, sceneN: scene, shotN: shot } : null)), () => setFilmCtx(null))
+      notify(`Scene ${incomingRun.film.scene}, shot ${incomingRun.film.shot} of ${incomingRun.film.name} — What happens and the prompt are filled from the story, with everything Film it would use. Change anything and hunt: the takes go back to the film's storyboard.`, 'info')
+    }
     clearIncomingRun?.()
   }, [incomingRun])
   // Start from an example (starters.js): the row on this page, or the welcome wizard's "Make your first shot"
   const [starter, setStarter] = useState(null)
   const applyStarter = (s) => {
+    setFilmCtx(null)
     setForm((f) => ({ ...f, ...starterForm(s) }))
     setStarter(s.id)
   }
@@ -773,9 +799,19 @@ export default function Create({ setup, characters, notify, openShot, go, incomi
       {form.projectId && (
         <p className="notice editing-run">
           Editing a run of <b>{form.projectName}</b>: the new run joins that shot, next to the others.{' '}
-          <button className="link-btn" onClick={() => set({ projectId: null, projectName: '' })}>
+          <button className="link-btn" onClick={() => (setFilmCtx(null), set({ projectId: null, projectName: '' }))}>
             Make it a new shot instead
           </button>
+        </p>
+      )}
+
+      {filmCtx && (
+        <p className="notice editing-run">
+          This shot is scene {filmCtx.sceneN}, shot {filmCtx.shotN} of <b>{filmCtx.filmName}</b>.{' '}
+          {filmCtx.shotId && <><button className="link-btn" onClick={() => browseMuse('shot')}>Shot in ComfyUI ↗</button>{' '}<button className="link-btn" onClick={() => localMuse('shot')}>Local ComfyUI</button>{' '}<button className="link-btn" onClick={() => openMuse('shot')}>Edit shot offline</button>{' · '}</>}
+          <button className="link-btn" onClick={() => browseMuse('scene')}>Scene in ComfyUI ↗</button>{' '}
+          <button className="link-btn" onClick={() => localMuse('scene')}>Local ComfyUI</button>{' '}
+          <button className="link-btn" onClick={() => openMuse('scene')}>Edit scene offline</button>
         </p>
       )}
 

@@ -3,11 +3,8 @@ import { SPEEDS, SPEED_IDS } from '../../../service/speed'
 import { Step, Choices, Summary, SummaryDock, SummaryFrame } from './FlowKit'
 import Stage from './Stage'
 
-// Render queue (its own sidebar page, renderqueue.js): the shots you pick, rendered one after another —
-// a film's storyboard shots, or your saved shots (savedshots.js) with every setting they were saved with.
-// Previz mode hunts takes; final mode also finishes. Progress per shot and overall; the sounds (a tick per
-// finished video, the done chime) play app-wide from App.jsx. In cloud mode the GPU starts only from here
-// (or the Cloud page) — never on its own — and shuts down when the queue ends.
+// Render queue: ordinary shots and upscales, plus offline-prepared Muse Director workflows at saved revisions.
+// The person explicitly starts the cloud GPU; the queue shuts it down when its work ends.
 const TAKES = [
   [1, '1 take', 'Quickest; reroll later if it misses'],
   [2, '2 takes', 'A choice per shot'],
@@ -126,6 +123,7 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
   const finishes = mode === 'final' && !upscaling ? chosen.length : 0
   // an upscale is one enhance job a shot: SeedVR2 minutes, DLSS seconds, faces about five minutes (rough)
   const estSeconds = upscaling ? chosen.length * (up.engine === 'dlss' ? 20 : up.engine === 'faces' ? 300 : 240) : hunts * e.hunt + finishes * e.finish
+  const runSeconds = prepared ? q.total * e.hunt : estSeconds
   const toggle = (shotId) => setPicked((s) => (s.has(shotId) ? new Set([...s].filter((x) => x !== shotId)) : new Set([...s, shotId])))
   const toggleGroup = (g) =>
     setPicked((s) => {
@@ -175,6 +173,14 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
       notify(err.message)
     }
   }
+  async function startPreparedQueue() {
+    try {
+      await window.ivstudio.renderQueue.startPrepared()
+      notify('The saved Director queue is running on RunPod.', 'info')
+    } catch (err) {
+      notify(err.message)
+    }
+  }
   async function cancel() {
     await window.ivstudio.renderQueue.cancel().catch(() => {})
     notify('Stopping after the current render…', 'info')
@@ -212,18 +218,23 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
   const upLabel = up.engine === 'dlss' ? `DLSS 5 · ${up.scale}×` : up.engine === 'faces' ? `Refine faces · ${up.strength.toFixed(2)}` : `SeedVR2 · ${up.resolution}p`
   const facts = [
     [saved ? 'Shots' : 'Film', film?.name || 'none yet'],
-    ['Mode', upscaling ? 'Upscale' : mode === 'final' ? 'Final render' : 'Previz render'],
-    ['Shots picked', `${chosen.length} of ${items.length}`],
+    ['Mode', prepared ? `Director · ${q.opts.scope === 'scene' ? 'scene workflows' : q.opts.scope === 'mixed' ? 'mixed workflows' : 'shot workflows'}` : upscaling ? 'Upscale' : mode === 'final' ? 'Final render' : 'Previz render'],
+    ['Shots picked', prepared ? String(q.total) : `${chosen.length} of ${items.length}`],
     ...(upscaling ? [['Sharpener', upLabel], ['Final size', up.engine === 'dlss' ? `${up.scale}× the take` : up.engine === 'faces' ? 'the take’s own size' : `${up.resolution}p short side`]] : saved ? [['Setup', chain ? 'Chained — each continues the last' : 'As saved per shot']] : [['Takes', String(takes)], ['Quality', SPEEDS[speed].label]]),
-    ['About', fmtDur(estSeconds)],
-    ...(remote && !gpu?.hosted && gpu?.perHour ? [['Costs about', `$${((estSeconds / 3600) * gpu.perHour).toFixed(2)}`]] : []),
+    ['About', fmtDur(runSeconds)],
+    ...(remote && !gpu?.hosted && gpu?.perHour ? [['Costs about', `$${((runSeconds / 3600) * gpu.perHour).toFixed(2)}`]] : []),
     ...(remote ? [['Cloud GPU', gpu?.hosted ? 'Comfy Cloud · per run' : gpuUp ? 'on — shuts down when the queue ends' : 'off — start it first']] : [])
   ]
+  const prepared = !!q?.prepared
   const action = running
     ? { label: 'Stop the queue', onClick: cancel, disabled: false }
-    : !gpuUp
+    : prepared && !gpuUp
       ? { label: 'Start the cloud GPU first', onClick: startGpu, disabled: starting }
-      : { label: chosen.length ? `${upscaling ? 'Upscale' : 'Render'} ${chosen.length} shot${chosen.length === 1 ? '' : 's'}${upscaling ? '' : ' overnight'}` : 'Pick at least one shot', onClick: start, disabled: !chosen.length }
+      : prepared
+        ? { label: `Start ${q.total} saved Director workflow${q.total === 1 ? '' : 's'}`, onClick: startPreparedQueue, disabled: false }
+        : !gpuUp
+          ? { label: 'Start the cloud GPU first', onClick: startGpu, disabled: starting }
+          : { label: chosen.length ? `${upscaling ? 'Upscale' : 'Render'} ${chosen.length} shot${chosen.length === 1 ? '' : 's'}${upscaling ? '' : ' overnight'}` : 'Pick at least one shot', onClick: start, disabled: !chosen.length }
   return (
     <div className="rqueue-page create-v2 flow-page">
       <Stage effect="cogs" art="queue" title="Render queue" kicker="The shots you pick, all at once">
@@ -477,7 +488,8 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
           )}
 
           {(running || q?.total > 0) && (
-            <Step n={4} title="The night so far" sub={running ? 'Rendering one shot after another. Stop lands after the current render.' : 'The last run.'}>
+            <Step n={4} title={prepared ? 'Saved Director queue — ready offline' : 'The night so far'} sub={running ? 'Rendering one shot after another. Stop lands after the current render.' : prepared ? 'No GPU has started. Review the saved jobs, start RunPod above, then start this queue.' : 'The last run.'}>
+              {q?.persistenceError && <p className="notice" role="alert">{q.persistenceError} Keep the app open and check the data folder’s free space and permissions before relying on Resume.</p>}
               {q?.interrupted && !running && (
                 <div className="rqueue-resume small">
                   <span>The app closed while this queue was running. The renders on ComfyUI kept going; resume to collect them and run what’s left.</span>

@@ -20,7 +20,7 @@ const TESTS = [
   'recommended', 'describe', 'softmouth', 'dailies', 'terms', 'continue-full', 'portable-update', 'chat-extras',
   'picture-setup', 'chat-text', 'hermes-acp', 'ollama-start', 'writer-pick', 'agent-names', 'writer-json', 'codex-images',
   'createmem', 'localchat', 'cloudspend', 'customflows', 'gptimages', 'beats', 'preflight', 'shotstatus', 'look', 'camera',
-  'contract', 'motion', 'grammar', 'review', 'planner', 'film-contract', 'previz', 'claypreviz', 'renderqueue',
+  'contract', 'motion', 'grammar', 'review', 'planner', 'film-contract', 'previz', 'claypreviz', 'renderqueue', 'muse', 'muse-workflows', 'activity-links', 'persistence', 'workflow-contracts',
   'design-comfy',
   'savedshots', 'promptenhance', 'production-explorer', 'blender', 'blender-mcp', 'blender-design', 'breakdown', 'acts', 'slate', 'guidance', 'story-operations', 'storyboard', 'lookdev', 'preproduction', 'review-document', 'storybuilder-ref2va', 'scenebuilder', 'director'
 ]

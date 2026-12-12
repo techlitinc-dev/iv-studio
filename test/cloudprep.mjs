@@ -191,12 +191,14 @@ async function comfyTests() {
 
 function bundleTests() {
   console.log('what the cloud is given')
+  const ivPack = manifest.node_packs.find((p) => p.classes.includes('IVShotList'))
+  const vigglePack = manifest.node_packs.find((p) => p.classes.includes('RemakeConditioning'))
   const rp = new RunPod({ resourcesDir: RES, key: () => 'k' })
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-bundle-'))
   fs.writeFileSync(path.join(dir, 'b.tgz'), Buffer.from(rp.bundle(), 'base64'))
   const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar'
   execFileSync(tar, ['-xzf', path.join(dir, 'b.tgz'), '-C', dir])
-  ok(['ivcloud.py', 'gate.py', 'runpod_boot.py', 'models.json', 'cloud.json', path.join('ComfyUI-Techlit-Studio', '__init__.py'), path.join('ComfyUI-Viggle-Remake', 'nodes.py')].every((f) => fs.existsSync(path.join(dir, f))), 'RunPod: the pod gets ivcloud.py and both packs that ship inside Techlit Studio')
+  ok(ivPack && vigglePack && ['ivcloud.py', 'gate.py', 'runpod_boot.py', 'models.json', 'cloud.json', path.join(ivPack.dir, '__init__.py'), path.join(vigglePack.dir, 'nodes.py')].every((f) => fs.existsSync(path.join(dir, f))), 'RunPod: the pod gets ivcloud.py and the manifest-selected IV Studio and Viggle packs')
   fs.rmSync(dir, { recursive: true, force: true })
   const body = rp.podBody({ gpu: 'NVIDIA L40S', volume: { id: 'v', dataCenter: 'X' }, token: 't', idleSeconds: 300, hf: 'hf_x' })
   ok(body.env.HF_TOKEN === 'hf_x' && !('HF_TOKEN' in rp.podBody({ gpu: 'NVIDIA L40S', volume: { id: 'v', dataCenter: 'X' }, token: 't', idleSeconds: 300 }).env), 'RunPod: the Hugging Face token goes to the pod only when there is one')

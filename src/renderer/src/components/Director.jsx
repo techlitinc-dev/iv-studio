@@ -8,7 +8,7 @@ import Stage from './Stage'
 const D = () => window.ivstudio.director
 const P = () => window.ivstudio.productions
 
-export default function DirectorPage({ notify, go }) {
+export default function DirectorPage({ notify, go, openMuseWorkflow, openMuseBrowser, openMuseLocal }) {
   const [films, setFilms] = useState([])
   const [filmId, setFilmId] = useState('')
   const [production, setProduction] = useState(null)
@@ -89,38 +89,17 @@ export default function DirectorPage({ notify, go }) {
     }
   }
 
-  // The Muse Director bridge: this scene's shots become the CUTs of a Director workflow in cloud ComfyUI,
-  // with faces, previz, voice lines and LoRAs already attached — the person queues (and edits) it there.
-  // Rebuild regenerates the workflow from the scene's current data; otherwise the saved one (with any canvas
-  // edits, which the canvas writes back automatically) is what opens.
-  const [museBusy, setMuseBusy] = useState('')
-  const [museSaved, setMuseSaved] = useState({}) // sceneId -> a saved workflow exists
+  const [museSaved, setMuseSaved] = useState({})
   useEffect(() => {
     if (!production) return
     setMuseSaved({})
     for (const sc of production.scenes || []) {
-      window.ivstudio.muse.museSaved(filmId, sc.id).then((yes) => yes && setMuseSaved((m) => ({ ...m, [sc.id]: true })), () => {})
+      window.ivstudio.muse.saved(filmId, sc.id).then((yes) => yes && setMuseSaved((m) => ({ ...m, [sc.id]: true })), () => {})
     }
   }, [production, filmId])
-  const openMuse = async (sceneId, regen = false) => {
-    setMuseBusy(sceneId)
-    try {
-      const out = await window.ivstudio.muse.openMuse(filmId, sceneId, { regen })
-      setMuseSaved((m) => ({ ...m, [sceneId]: true }))
-      notify(
-        out.reused === 'saved'
-          ? 'Opened this scene’s saved Director workflow (with your edits) in your cloud ComfyUI.'
-          : out.reused === 'built'
-            ? `Director workflow rebuilt in your cloud ComfyUI — ${out.shots} shot${out.shots === 1 ? '' : 's'} as CUTs, ${out.characters} character${out.characters === 1 ? '' : 's'}, ${out.videos} previz, ${out.audios} voice line${out.audios === 1 ? '' : 's'}, ${out.loras} LoRA${out.loras === 1 ? '' : 's'} attached.` + (out.notes?.length ? ` Note: ${out.notes.join(' ')}` : '')
-            : 'Director workflow opened in your cloud ComfyUI.',
-        'info'
-      )
-    } catch (err) {
-      notify(err.message)
-    } finally {
-      setMuseBusy('')
-    }
-  }
+  const openMuse = (sceneId, shotId = null, regen = false) => openMuseWorkflow({ filmId, sceneId, shotId, regen })
+  const browseMuse = (sceneId, shotId = null) => openMuseBrowser({ filmId, sceneId, shotId })
+  const localMuse = (sceneId, shotId = null) => openMuseLocal({ filmId, sceneId, shotId })
 
   const acts = production?.acts || []
   const scenes = production?.scenes || []
@@ -140,6 +119,9 @@ export default function DirectorPage({ notify, go }) {
           <button className="btn btn-small btn-primary" disabled={!!busy || !status?.installed} title="Open this scene in Topview 3D Builder (your browser). The previz video you export there attaches to this shot automatically." onClick={() => direct(scene.id, shot.id)}>
             {busy === shot.id ? 'Opening…' : session ? 'Open studio ↗' : 'Direct'}
           </button>
+          <button className="btn btn-small" onClick={() => browseMuse(scene.id, shot.id)} title="Open this shot’s saved Director workflow in ComfyUI’s real canvas, in your default browser.">ComfyUI ↗</button>
+          <button className="link-btn small" onClick={() => localMuse(scene.id, shot.id)}>Local ComfyUI</button>
+          <button className="link-btn small" onClick={() => openMuse(scene.id, shot.id)}>Edit offline</button>
           <button className="link-btn small" title="Already have a previz video? Attach it as this shot's guidance." onClick={() => attachManual(scene.id, shot.id)}>Attach video…</button>
         </div>
       </div>
@@ -152,11 +134,13 @@ export default function DirectorPage({ notify, go }) {
         <strong>{scene.heading || scene.location || 'Untitled scene'}</strong>
         <span className="small dim">{(scene.shots || []).length} shot{(scene.shots || []).length === 1 ? '' : 's'}</span>
         <span className="scenebuilder-spacer" />
-        <button className="btn btn-small" disabled={!!busy || !!museBusy || (!(scene.shots || []).length && !museSaved[scene.id])} title="Open this scene as a Muse Director workflow in your cloud ComfyUI: the shots become the timeline’s CUTs, with cast faces, previz, voice lines and LoRAs attached. You press Queue there — edits save back to the app automatically." onClick={() => openMuse(scene.id)}>
-          {museBusy === scene.id ? 'Opening…' : 'Director workflow ↗'}
+        <button className="btn btn-small" disabled={!!busy || (!(scene.shots || []).length && !museSaved[scene.id])} title="Open the whole scene in ComfyUI’s real canvas, in your default browser." onClick={() => browseMuse(scene.id)}>
+          Director workflow ↗
         </button>
+        <button className="link-btn small" disabled={!!busy || !(scene.shots || []).length} onClick={() => localMuse(scene.id)}>Local ComfyUI</button>
+        <button className="link-btn small" disabled={!!busy || !(scene.shots || []).length} onClick={() => openMuse(scene.id)}>Edit offline</button>
         {museSaved[scene.id] && (
-          <button className="link-btn small" disabled={!!busy || !!museBusy} title="Regenerate this scene’s Director workflow from its current shots, faces, previz and LoRAs — overwrites the saved one, including any canvas edits." onClick={() => openMuse(scene.id, true)}>
+          <button className="link-btn small" disabled={!!busy} title="Regenerate this scene’s Director workflow from its current shots, faces, previz and LoRAs — overwrites the saved local workflow." onClick={() => openMuse(scene.id, null, true)}>
             Rebuild
           </button>
         )}

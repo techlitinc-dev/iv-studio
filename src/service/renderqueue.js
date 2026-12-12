@@ -1,19 +1,13 @@
-// The overnight render queue (its own sidebar page): the shots you pick, rendered one after another — a film's
-// storyboard shots through the film's own flow (productions.filmShots), the person's saved shots
-// (savedshots.js) through Create's own render path, or the saved shots' takes through the one common sharpener
-// setup (kind 'upscale'). Progress per shot and overall, errors skip to the next shot instead of ending the
-// night, and cancel stops after the current render.
-//
-// The night is kept on disk (render-queue.json): an app that closes mid-queue comes back interrupted, and the
-// page's Resume re-attaches to the jobs still on ComfyUI and runs what's left. Retry re-runs only the failures.
-// A render whose progress stops advancing is cancelled as stalled instead of holding the night for hours.
-// parallel (1-3, saved/upscale only) runs that many shots at once; chain (saved only) renders each shot as a
-// Continue of the previous shot's take. The queue only drives the existing flows; it changes nothing about how
-// shots render.
+// The persistent render queue: ordinary film/saved-shot runs, upscaling, and saved Muse Director workflows.
+// Director jobs can be prepared offline at a fixed workflow revision, then started together on RunPod. Progress
+// is per item and overall, errors skip ahead, cancel stops after the current render, and an interrupted run can
+// reconnect to jobs still on ComfyUI. Every queue ends by shutting down its own cloud GPU through onEnd.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { SPEEDS, isSpeed, speedOf } from './speed.js'
+import { commitJson } from './json-store.js'
+import { validateMuseWorkflow } from './museworkflows.js'
 
 const DONE = ['success', 'error', 'cancelled']
 const MODES = ['previz', 'final']
@@ -25,11 +19,12 @@ export class RenderQueue {
   // studio/productions/features/savedShots: () => the app's instances. onEvent: the window's state updates.
   // onEnd: called with the final state when a run ends (done, failed or cancelled) — the app shuts the cloud
   // GPU down there, so a finished night never leaves a pod billing. file: where the night is kept (resume).
-  constructor({ studio, productions, features, savedShots = null, onEvent, onEnd = null, file = null }) {
+  constructor({ studio, productions, features, savedShots = null, muse = null, onEvent, onEnd = null, file = null }) {
     this.studio = studio
     this.productions = productions
     this.features = features
     this.savedShots = savedShots
+    this.muse = muse
     this.onEvent = onEvent || (() => {})
     this.onEnd = onEnd
     this.file = file
@@ -43,6 +38,8 @@ export class RenderQueue {
     this.opts = null
     this.claimed = new Set() // shotIds being worked right now (parallel lanes)
     this.chainSource = null // chain: the last good take's file, the next shot's Continue source
+    this.persistenceError = null
+    this.prepared = false
     this.load()
   }
 
@@ -57,6 +54,7 @@ export class RenderQueue {
       this.startedAt = s.startedAt || null
       this.finishedAt = s.finishedAt || null
       this.cancelled = !!s.cancelled
+      this.prepared = !!s.prepared && !s.running
       if (s.running) {
         // closed mid-night: the jobs on ComfyUI may still be going — the page offers Resume
         this.interrupted = true
@@ -67,8 +65,11 @@ export class RenderQueue {
   save() {
     if (!this.file) return
     try {
-      fs.writeFileSync(this.file, JSON.stringify({ items: this.items, opts: this.opts, startedAt: this.startedAt, finishedAt: this.finishedAt, running: this.running, cancelled: this.cancelled }, null, 1))
-    } catch {}
+      commitJson(this.file, { items: this.items, opts: this.opts, startedAt: this.startedAt, finishedAt: this.finishedAt, running: this.running, cancelled: this.cancelled, prepared: this.prepared }, { revisioned: false })
+      this.persistenceError = null
+    } catch (error) {
+      this.persistenceError = `The queue’s recovery state could not be saved: ${error.message}`
+    }
   }
 
   // ---------- what can join ----------
@@ -204,6 +205,89 @@ export class RenderQueue {
     }
   }
 
+  museItems(id, scope = 'shot') {
+    const film = this.productions().get(id)
+    if (scope === 'scene') {
+      return film.scenes.filter((scene) => scene.shots?.length).map((scene) => ({
+        seqId: id,
+        filmId: id,
+        seqTitle: film.name,
+        sceneId: scene.id,
+        sceneTitle: scene.heading || scene.location || 'Scene',
+        shotId: `scene:${scene.id}`,
+        title: scene.heading || scene.location || 'Scene',
+        seconds: scene.shots.reduce((sum, shot) => sum + (Number(shot.seconds) || 0), 0),
+        workflowScope: 'scene',
+        projectId: null,
+        status: 'waiting',
+        progress: null,
+        error: null
+      }))
+    }
+    return film.scenes.flatMap((scene) => scene.shots.filter((shot) => !shot.cut).map((shot, index) => ({
+      seqId: id,
+      filmId: id,
+      seqTitle: film.name,
+      sceneId: scene.id,
+      sceneTitle: scene.heading || scene.location || 'Scene',
+      shotId: shot.id,
+      title: `${scene.heading || scene.location || 'Scene'} · shot ${index + 1}`,
+      seconds: Number(shot.seconds) || 5,
+      workflowScope: 'shot',
+      projectId: shot.projectId || null,
+      status: 'waiting',
+      progress: null,
+      error: null
+    })))
+  }
+
+  async prepareMuse({ filmId, scope = 'shot', sceneIds = null, shotIds = null }) {
+    if (this.running) throw new Error('The queue is already running.')
+    const scenes = sceneIds?.length ? new Set(sceneIds) : null
+    const shots = shotIds?.length ? new Set(shotIds) : null
+    const fresh = this.museItems(filmId, scope === 'scene' ? 'scene' : 'shot').filter((item) => (!scenes || scenes.has(item.sceneId)) && (!shots || shots.has(item.shotId)))
+    if (!fresh.length) throw new Error('No Director workflows match that selection.')
+    for (const item of fresh) {
+      const graph = await this.muse().get({ filmId, sceneId: item.sceneId, shotId: item.workflowScope === 'shot' ? item.shotId : null })
+      const checked = validateMuseWorkflow(graph)
+      if (checked.issues.length) throw new Error(`${item.title}: ${checked.issues.join(' ')}`)
+      item.workflowRevision = graph.revision || 1
+      item.seconds = checked.seconds || item.seconds
+    }
+    const previous = this.prepared && this.opts?.kind === 'muse' ? this.items : []
+    const existing = new Set(previous.map((item) => `${item.filmId}:${item.shotId}`))
+    const items = [...previous, ...fresh.filter((item) => !existing.has(`${item.filmId}:${item.shotId}`))]
+    const films = new Set(items.map((item) => item.filmId))
+    const scopes = new Set(items.map((item) => item.workflowScope))
+    this.items = items
+    this.opts = { kind: 'muse', id: films.size === 1 ? filmId : null, mode: 'previz', scope: scopes.size === 1 ? scope : 'mixed', parallel: 1 }
+    this.running = false
+    this.cancelled = false
+    this.interrupted = false
+    this.prepared = true
+    this.current = null
+    this.startedAt = null
+    this.finishedAt = null
+    this.claimed = new Set()
+    this.emit()
+    return this.state()
+  }
+
+  async startPrepared() {
+    if (this.running) throw new Error('The queue is already running.')
+    if (!this.prepared || !this.items.length || this.opts?.kind !== 'muse') throw new Error('No prepared Director queue.')
+    this.prepared = false
+    this.cancelled = false
+    this.interrupted = false
+    this.running = true
+    this.startedAt = new Date().toISOString()
+    this.finishedAt = null
+    this.claimed = new Set()
+    this.emit()
+    this.loop().catch(() => {})
+    return this.state()
+  }
+
   pending(kind, id, mode = 'previz', retakes = false) {
     if (kind === 'saved') return this.savedItems().filter((i) => i.hasPrompt)
     if (kind === 'upscale') return this.upscaleItems(id ? this.upscaleFilmKind(id) : 'saved', id).filter((i) => i.hasTakes)
@@ -284,8 +368,10 @@ export class RenderQueue {
     const failed = this.items.filter((i) => i.status === 'error').length
     return {
       running: this.running,
+      prepared: this.prepared && !this.running,
       cancelled: this.cancelled,
       interrupted: this.interrupted,
+      persistenceError: this.persistenceError,
       canResume: this.interrupted && this.items.some((i) => i.status === 'waiting' || (IN_FLIGHT.includes(i.status) && i.jobId)),
       startedAt: this.startedAt,
       finishedAt: this.finishedAt,
@@ -339,6 +425,7 @@ export class RenderQueue {
     // storyboard shots can depend on the shot before them (continues), and a chain is a sequence by definition:
     // both run single file
     this.opts.parallel = kind === 'saved' || kind === 'upscale' ? (this.opts.chain ? 1 : Math.min(3, Math.max(1, Math.round(parallel) || 1))) : 1
+    this.prepared = false
     this.running = true
     this.cancelled = false
     this.interrupted = false
@@ -392,6 +479,7 @@ export class RenderQueue {
     await Promise.all(Array.from({ length: lanes }, () => this.work()))
     for (const item of this.items) if (this.cancelled && !['done', 'error', 'cancelled'].includes(item.status)) item.status = 'cancelled'
     this.running = false
+    this.prepared = false
     this.current = null
     this.finishedAt = new Date().toISOString()
     this.emit()
@@ -432,6 +520,19 @@ export class RenderQueue {
       const was = item.status
       await this.wait(item.jobId, item)
       if (was === 'rendering' && o.mode === 'final' && o.kind !== 'upscale' && !this.cancelled) await this.finishStep(item)
+      return
+    }
+    if (o.kind === 'muse') {
+      const job = await this.muse().run(
+        { filmId: item.filmId || o.id, sceneId: item.sceneId, shotId: item.workflowScope === 'shot' ? item.shotId : null },
+        this.studio(),
+        { expectedRevision: item.workflowRevision }
+      )
+      item.status = 'rendering'
+      item.projectId = job.projectId || item.projectId
+      item.jobId = job.id
+      this.emit()
+      await this.wait(job.id, item)
       return
     }
     if (o.kind === 'upscale') {

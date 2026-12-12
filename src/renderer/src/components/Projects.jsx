@@ -407,7 +407,7 @@ export function ProjectsList({ notify, openProject, openStoryMap }) {
 }
 
 // ---------- one film ----------
-export function ProjectPage({ productionId, notify, go, openShot, openEdit, characters, filmShotToCreate, filmShotToPreviz, openStoryMap }) {
+export function ProjectPage({ productionId, notify, go, openShot, openEdit, characters, filmShotToCreate, filmShotToPreviz, openStoryMap, openMuseWorkflow, openMuseBrowser, openMuseLocal }) {
   const [v, setV] = useState(null)
   const top = useRef(null)
   const timer = useRef(null)
@@ -450,7 +450,7 @@ export function ProjectPage({ productionId, notify, go, openShot, openEdit, char
     setBoardFocus({ sceneId, shotId, at: Date.now() })
   }
   const at = STEPS.findIndex(([id]) => id === v.step)
-  const ctx = { v, setV, act, load, notify, go, openShot, openEdit, characters, setStep, filmShotToCreate, filmShotToPreviz, boardFocus, clearBoardFocus: () => setBoardFocus(null) }
+  const ctx = { v, setV, act, load, notify, go, openShot, openEdit, characters, setStep, filmShotToCreate, filmShotToPreviz, openMuseWorkflow, openMuseBrowser, openMuseLocal, boardFocus, clearBoardFocus: () => setBoardFocus(null) }
   const t = v.totals
   const filmed = t.finished + t.pick
   const status = {
@@ -1046,7 +1046,7 @@ function FilmSettings({ v, act }) {
 }
 
 // ---------- 4 · Storyboard and 5 · Film it: one board of panels ----------
-function Board({ v, act, characters, openShot, setStep, mode, filmShotToCreate, filmShotToPreviz, boardFocus, clearBoardFocus }) {
+function Board({ v, act, characters, openShot, setStep, mode, filmShotToCreate, filmShotToPreviz, openMuseWorkflow, openMuseBrowser, openMuseLocal, boardFocus, clearBoardFocus }) {
   const [open, setOpen] = useState(null) // { sceneId, shotId } in the drawer
   const [takes, setTakes] = useState(null) // shot id whose takes are being picked
   // takes per shot, remembered on this PC
@@ -1106,6 +1106,10 @@ function Board({ v, act, characters, openShot, setStep, mode, filmShotToCreate, 
     if (added) setOpen({ sceneId: sc.id, shotId: added.id })
   }
   // the picked shots, worked on together from the bulk bar
+  const queueDirector = (scope) => act(
+    () => window.ivstudio.muse.queue({ filmId: v.id, scope }),
+    (q) => `${q.total} Director ${scope === 'shot' ? 'shot' : 'scene'} workflow${q.total === 1 ? '' : 's'} saved in the offline queue. Start them from Render queue.`
+  )
   const filmPicked = async () => {
     const r = await act(() => P().renderShots(v.id, [...fb.selected], { previews, fromSketch }), (jobs) => (jobs?.length ? `Filming ${plural(jobs.length, 'shot')}.` : 'Nothing new to film: those shots are filming already or have no prompt yet.'))
     if (r) fb.clear()
@@ -1178,6 +1182,8 @@ function Board({ v, act, characters, openShot, setStep, mode, filmShotToCreate, 
                 </button>
               ))}
             </div>
+            <button className="btn btn-small" disabled={!all.length} onClick={() => queueDirector('shot')} title="Build or reuse each shot’s saved Director workflow and prepare the whole film offline.">Queue all Director shots</button>
+            <button className="btn btn-small" disabled={!v.scenes.length} onClick={() => queueDirector('scene')} title="Build or reuse each scene’s multi-CUT Director workflow and prepare the whole film offline.">Queue all Director scenes</button>
             <button className="btn btn-primary" disabled={!toFilm.length || !!v.filming} onClick={() => act(() => P().renderScene(v.id, null, { previews, fromSketch }), (jobs) => `Filming ${plural(jobs.length, 'shot')}.`)}>
               {v.filming ? 'Getting the shots ready…' : toFilm.length ? `Film ${toFilm.length === all.length ? 'every shot' : `the ${plural(toFilm.length, 'shot')} left`} · about ${estimate(toFilm, previews)} min` : 'Every shot is filmed'}
             </button>
@@ -1298,6 +1304,7 @@ function Board({ v, act, characters, openShot, setStep, mode, filmShotToCreate, 
                   </span>
                 )}
                 {sc.stale && <span className="mono small pink">script changed</span>}
+                {sc.shots.length > 0 && <><button className="link-btn mono small" onClick={() => openMuseBrowser({ filmId: v.id, sceneId: sc.id })}>ComfyUI ↗</button><button className="link-btn mono small" onClick={() => openMuseLocal({ filmId: v.id, sceneId: sc.id })}>Local ComfyUI</button><button className="link-btn mono small" onClick={() => openMuseWorkflow({ filmId: v.id, sceneId: sc.id })}>Edit offline</button></>}
                 {film && sc.shots.some((s) => s.prompt && !s.projectId) && (
                   <button className="link-btn mono small" onClick={() => act(() => P().renderScene(v.id, sc.id, { previews, fromSketch }), (jobs) => `Filming ${plural(jobs.length, 'shot')}.`)}>
                     Film this scene
@@ -1355,7 +1362,7 @@ function Board({ v, act, characters, openShot, setStep, mode, filmShotToCreate, 
       ) : (
         <Foot back={() => setStep('cast')} next={() => setStep('film')} label="Next: film it" disabled={planning || !all.some((s) => s.prompt)} />
       )}
-      {shotAt && <ShotDrawer v={v} sceneId={open.sceneId} sh={shotAt} act={act} characters={characters} face={face} openShot={openShot} toCreate={filmShotToCreate} toPreviz={filmShotToPreviz} film={film} previews={previews} fromSketch={fromSketch} onTakes={() => (setOpen(null), setTakes(shotAt.id))} onClose={() => setOpen(null)} />}
+      {shotAt && <ShotDrawer v={v} sceneId={open.sceneId} sh={shotAt} act={act} characters={characters} face={face} openShot={openShot} toCreate={filmShotToCreate} toPreviz={filmShotToPreviz} openMuseWorkflow={openMuseWorkflow} openMuseBrowser={openMuseBrowser} openMuseLocal={openMuseLocal} film={film} previews={previews} fromSketch={fromSketch} onTakes={() => (setOpen(null), setTakes(shotAt.id))} onClose={() => setOpen(null)} />}
       {takesShot && <Takes v={v} sh={takesShot} act={act} onClose={() => setTakes(null)} onOpen={() => (setTakes(null), setOpen({ sceneId: v.scenes.find((s) => s.shots.some((x) => x.id === takesShot.id)).id, shotId: takesShot.id }))} />}
       {(animatic?.open || (animatic?.making && animatic.voice)) && <Animatic v={v} a={animatic} unvoiced={unvoiced} onVoice={() => playAnimatic(true)} onClose={() => setAnimatic(null)} />}
       {previz?.open && <Previz v={v} act={act} onClose={() => setPreviz(null)} />}
@@ -1659,7 +1666,7 @@ function Panel({ v, sh, n, film, ch, face, onClick, picking = false, picked = fa
 }
 
 // A shot opened from the board: what happens, the camera, the line and its length, plus its sketch and prompt.
-function ShotDrawer({ v, sceneId, sh, act, characters, face, openShot, toCreate, toPreviz, film, previews, fromSketch, onTakes, onClose }) {
+function ShotDrawer({ v, sceneId, sh, act, characters, face, openShot, toCreate, toPreviz, openMuseWorkflow, openMuseBrowser, openMuseLocal, film, previews, fromSketch, onTakes, onClose }) {
   const [changed, setChanged] = useState(false)
   const slate = useSlate()
   const [working, setWorking] = useState('')
@@ -1958,6 +1965,9 @@ function ShotDrawer({ v, sceneId, sh, act, characters, face, openShot, toCreate,
               </button>
             </>
           )}
+          <button className="btn btn-small" onClick={() => openMuseBrowser({ filmId: v.id, sceneId, shotId: sh.id })} title="Open this shot in ComfyUI’s real canvas, in your default browser.">ComfyUI ↗</button>
+          <button className="btn btn-small" onClick={() => openMuseLocal({ filmId: v.id, sceneId, shotId: sh.id })} title="Open this shot in the CPU-only ComfyUI on this PC; no models or GPU needed.">Local ComfyUI ↗</button>
+          <button className="btn btn-small" onClick={() => openMuseWorkflow({ filmId: v.id, sceneId, shotId: sh.id })} title="Edit this shot’s Muse Director workflow without starting RunPod.">Edit offline</button>
           {/* GitHub #35: every one of Create's controls for this shot; its takes come back here */}
           {(sh.prompt || (v.preproduction && (sh.action || sh.beats?.length))) && toCreate && !['rendering', 'finishing'].includes(st.status) && (
             <button

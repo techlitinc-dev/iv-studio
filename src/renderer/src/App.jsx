@@ -33,6 +33,7 @@ import Previz from './components/Previz'
 import Blender from './components/Blender'
 import BlenderMcpDashboard from './components/BlenderMcpDashboard'
 import DirectorPage from './components/Director'
+import MuseEditor from './components/MuseEditor'
 import OvernightQueue from './components/OvernightQueue'
 import StoryExplorer from './components/StoryExplorer'
 import StoryBuilder from './components/StoryBuilder'
@@ -196,8 +197,37 @@ export default function App() {
   const [characterForCreate, setCharacterForCreate] = useState(null)
   // a shot's run on its way back to Create to be edited and run again in the same shot
   const [runForCreate, setRunForCreate] = useState(null)
+  const [museIntent, setMuseIntent] = useState(null)
+  const openMuseWorkflow = (target) => {
+    setMuseIntent({ ...target, returnPage: page })
+    switchSection('video')
+    setPage('muse-workflow')
+  }
+  const openMuseBrowser = async (target) => {
+    try {
+      await window.ivstudio.muse.openBrowser(target)
+      notify('The Director workflow opened in ComfyUI in your browser.', 'info')
+    } catch (err) {
+      notify(err.message)
+    }
+  }
+  const openMuseLocal = async (target) => {
+    notify('Preparing the local ComfyUI editor. The first setup installs CPU-only ComfyUI and its node packs, with no model downloads.', 'info')
+    try {
+      await window.ivstudio.muse.openLocal(target)
+      notify('The preset opened in your local ComfyUI browser. Save there, then queue it or generate it on RunPod.', 'info')
+    } catch (err) {
+      notify(err.message)
+    }
+  }
   // a film shot on its way to Previz, 100% prefilled from the story (Previz this video)
   const [shotForPreviz, setShotForPreviz] = useState(null)
+  const [blenderIntent, setBlenderIntent] = useState(null)
+  const openBlender = ({ filmId = null, sceneId = null } = {}) => {
+    setBlenderIntent({ filmId, sceneId })
+    switchSection('video')
+    setPage('blender')
+  }
   const [projectId, setProjectId] = useState(null)
   const [sequenceId, setSequenceId] = useState(null)
   const [sequenceFocus, setSequenceFocus] = useState(null)
@@ -603,7 +633,7 @@ export default function App() {
     window.addEventListener('iv:cloud-wizard', cloud)
     return () => (window.removeEventListener('iv:welcome', open), window.removeEventListener('iv:cloud-wizard', cloud), window.removeEventListener('iv:settings', words))
   }, [])
-  const ctx = { setup, caps: setup?.caps, remote: !!setup?.remote, ownCloud: !!setup?.remote && !setup?.hosted, recheck, checking, characters, setCharacters, notify, openShot, editRun, filmShotToCreate, filmShotToPreviz, openSequence, openProject, openStoryMap, openEdit, openCharacter, openShinobi, jobs, setJobs, info, go: setPage, sendToCreate, addLoraToCreate, pictureToShot, shotFromVersion, videoToCreate, pictureToEdit, focus, setFocus, openSizzle, openRebuild, openSetupWizard: () => setSetupWizard(true), remakeClip, replaceSeed }
+  const ctx = { setup, caps: setup?.caps, remote: !!setup?.remote, ownCloud: !!setup?.remote && !setup?.hosted, recheck, checking, characters, setCharacters, notify, openShot, editRun, filmShotToCreate, filmShotToPreviz, openSequence, openProject, openStoryMap, openEdit, openCharacter, openShinobi, jobs, setJobs, info, go: setPage, openBlender, blenderIntent, openMuseWorkflow, openMuseBrowser, openMuseLocal, sendToCreate, addLoraToCreate, pictureToShot, shotFromVersion, videoToCreate, pictureToEdit, focus, setFocus, openSizzle, openRebuild, openSetupWizard: () => setSetupWizard(true), remakeClip, replaceSeed }
   const missing = setup?.items?.filter((i) => i.status === 'missing').length || 0
   // ComfyUI on this PC isn't there: the title bar offers to start it (not when it's running but busy)
   const comfyDown = !setup?.remote && setup?.items?.some((i) => i.id === 'comfyui' && i.status !== 'ok' && !i.busy)
@@ -642,6 +672,11 @@ export default function App() {
     if (kind === 'edit') return openEdit(id)
     if (kind === 'film') return openProject(id)
     if (kind === 'sequence') return openSequence(id)
+    if (kind === 'character') return openCharacter(id)
+    if (kind === 'sizzle') return openSizzle(id)
+    if (kind === 'rebuild') return openRebuild(id)
+    if (kind === 'shinobi') return openShinobi(id)
+    if (kind === 'queue') return (switchSection('video'), setPage('queue'))
     if (kind === 'shots') return (switchSection('video'), setPage('library'))
     if (kind === 'images') return (pickCreateKind('image'), switchSection('video'), setPage('create'))
     if (['music', 'lines', 'voices'].includes(kind)) return (switchSection('audio'), setPage(kind))
@@ -776,6 +811,7 @@ export default function App() {
         {page === 'blender' && <Blender {...ctx} />}
         {page === 'blender-mcp' && <BlenderMcpDashboard {...ctx} />}
         {page === 'director' && <DirectorPage {...ctx} />}
+        {page === 'muse-workflow' && museIntent && <MuseEditor key={`${museIntent.filmId}:${museIntent.sceneId}:${museIntent.shotId || ''}`} target={museIntent} {...ctx} />}
         {page === 'queue' && <OvernightQueue {...ctx} />}
         {page === 'story' && <StoryExplorer {...ctx} />}
         {page === 'shinobi' && <ShinobiList {...ctx} />}
@@ -809,7 +845,7 @@ export default function App() {
       <CloudModels />
       <H3TermsHost />
       {cloudWiz && <CloudWizard onClose={() => (setCloudWiz(false), recheck?.(), window.dispatchEvent(new CustomEvent('iv:cloud-changed')))} notify={notify} recheck={recheck} info={info} />}
-      <TourHost />
+      <TourHost notify={notify} />
       {welcome && <Welcome first={welcome === 'first'} onClose={() => (setWelcome(null), recheck?.())} go={setPage} notify={notify} />}
       {toast && (
         <div className={`toast ${toast.kind}`} onClick={() => setToast(null)}>
