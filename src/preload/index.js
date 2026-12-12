@@ -349,6 +349,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
     validate: call('muse:validate'),
     saved: call('muse:saved'),
     queue: call('muse:queue'),
+    rebuildAll: call('muse:rebuildAll'),
     generate: call('muse:generate'),
     openBrowser: call('muse:browser'),
     openLocal: call('muse:local')

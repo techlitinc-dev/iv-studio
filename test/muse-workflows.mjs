@@ -3,8 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { museGraphToApi } from '../src/service/museapi.js'
-import { directorTimeline, MuseWorkflows, validateMuseWorkflow } from '../src/service/museworkflows.js'
-import { DMAD_LORA, setWidgetValue } from '../src/service/muse.js'
+import { directorTimeline, directorTimelineIsBlank, MuseWorkflows, validateMuseWorkflow } from '../src/service/museworkflows.js'
+import { DMAD_LORA, setWidgetValue, TIMELINE_WIDGET, timelineWidgetIndex, widgetValue } from '../src/service/muse.js'
 import { cloudCatalog, planFor } from '../src/service/cloudprep.js'
 
 let passed = 0
@@ -105,7 +105,7 @@ await ok('GUI conversion resolves Get/Set routes and preserves Director widgets'
       { id: 1, type: 'UNETLoader', widgets_values: ['model.safetensors'], outputs: [{ type: 'MODEL' }] },
       { id: 2, type: 'SetNode', widgets_values: ['MODEL'], inputs: [{ name: 'MODEL', type: 'MODEL', link: 1 }] },
       { id: 3, type: 'GetNode', widgets_values: ['MODEL'], outputs: [{ type: 'MODEL', links: [2] }] },
-      { id: 4, type: 'MuseMinimaxDirectorV1_2', inputs: [{ name: 'model', type: 'MODEL', link: 2 }], widgets_values: Array.from({ length: 27 }, (_, i) => i === 26 ? timeline : i === 0 ? 'Reference' : i === 1 ? 5 : i === 2 ? 5 : 0), outputs: [{ type: 'IMAGE' }] },
+      { id: 4, type: 'MuseMinimaxDirectorV1_2', inputs: [{ name: 'model', type: 'MODEL', link: 2 }], widgets_values: Array.from({ length: 29 }, (_, i) => i === TIMELINE_WIDGET ? timeline : i === 0 ? 'Reference' : i === 1 ? 5 : i === 2 ? 5 : 0), outputs: [{ type: 'IMAGE' }] },
       { id: 5, type: 'VHS_VideoCombine', inputs: [{ name: 'images', type: 'IMAGE', link: 3 }], widgets_values: { frame_rate: 24, filename_prefix: 'Muse/test' } }
     ],
     links: [[1, 1, 0, 2, 0, 'MODEL'], [2, 3, 0, 4, 0, 'MODEL'], [3, 4, 0, 5, 0, 'IMAGE']]
@@ -170,7 +170,7 @@ await ok('the bundled Director template converts with aligned widgets, no unused
   const required = {}
   for (const name of directorOrder) required[name] = combos[name] || (['model', 'clip', 'vae', 'audio_vae'].includes(name) ? [name.toUpperCase()] : ['FLOAT'])
   const known = {
-    MuseMinimaxDirectorV1_2: { input: { required, optional: { model_fl2va: ['MODEL'], prompt_override: ['STRING'] } }, input_order: { required: directorOrder, optional: ['model_fl2va', 'prompt_override'] } },
+    MuseMinimaxDirectorV1_2: { input: { required, optional: { model_fl2va: ['MODEL'], prompt_override: ['STRING', { forceInput: true }] } }, input_order: { required: directorOrder, optional: ['model_fl2va', 'prompt_override'] } },
     LazySwitchKJ: { input: { required: { switch: ['BOOLEAN'], on_false: ['*', { lazy: true }], on_true: ['*', { lazy: true }] } } },
     MuseModelRoute: { input: { required: { model: ['MODEL'], switch: ['BOOLEAN'] } } },
     UNETLoader: { input: { required: { unet_name: [['Minimax H3/minimax_h3_ref2va_pruned_int8_convrot.safetensors', 'Minimax H3/minimax_h3_fl2va_pruned_int8_convrot.safetensors']], weight_dtype: [['default']] } } },
@@ -218,6 +218,23 @@ await ok('the bundled Director template converts with aligned widgets, no unused
   for (const id of [319, 320, 321, 322, 325, 327, 328, 329]) assert.ok(!cleanIds.has(id), `unavailable GGUF branch node #${id} removed from the GUI canvas`)
   for (const id of [245, 162, 127, 128]) assert.ok(cleanIds.has(id), `live node #${id} kept on the GUI canvas`)
   assert.equal(cleanGui.nodes.find((n) => n.id === 146).widgets_values_named.tiny_vae, 'none')
+  const probe = structuredClone(cleanGui.nodes.find((n) => n.type === 'MuseMinimaxDirectorV1_2'))
+  assert.equal(probe.widgets_values.length, 29, 'positional widgets_values omit serialize:false control_after_generate')
+  assert.equal(probe.widgets_values[13], false, 'seed_hunt sits at serializable index 13')
+  assert.equal(probe.widgets_values[TIMELINE_WIDGET], probe.widgets_values_named.timeline_data, 'timeline_data sits at serializable index 25')
+  assert.equal(widgetValue(probe, TIMELINE_WIDGET), probe.widgets_values_named.timeline_data)
+  setWidgetValue(probe, TIMELINE_WIDGET, '{"chunks":[]}')
+  assert.equal(probe.widgets_values[25], '{"chunks":[]}')
+  assert.equal(probe.widgets_values_named.timeline_data, '{"chunks":[]}')
+  const legacy = {
+    widgets_values: [...probe.widgets_values.slice(0, 13), 'fixed', ...probe.widgets_values.slice(13)],
+    widgets_values_named: { ...probe.widgets_values_named }
+  }
+  assert.equal(timelineWidgetIndex(legacy), 26)
+  assert.equal(widgetValue(legacy, TIMELINE_WIDGET), '{"chunks":[]}')
+  setWidgetValue(legacy, TIMELINE_WIDGET, '{"chunks":[1]}')
+  assert.equal(legacy.widgets_values[26], '{"chunks":[1]}')
+  assert.equal(legacy.widgets_values_named.timeline_data, '{"chunks":[1]}')
   const cleanLinks = new Set(cleanGui.links.map((l) => l[0]))
   for (const n of cleanGui.nodes) {
     for (const inp of n.inputs || []) if (inp.link != null) assert.ok(cleanLinks.has(inp.link), `input link ${inp.link} exists`)
@@ -236,6 +253,333 @@ await ok('the bundled Director template converts with aligned widgets, no unused
   assert.deepEqual(plan.download.map((d) => d.id), ['taeltx2_3'], 'only the 23 MB preview VAE is missing from the setup models')
   assert.deepEqual(plan.upload.map((u) => u.remote), ['loras/mara.safetensors'], 'only the cast LoRA uploads from this PC')
   assert.deepEqual(plan.missing, [])
+})
+
+await ok('a saved workflow with a blank Director timeline is automatically repopulated from the shot', async () => {
+  const shot = await store.get({ filmId: 'film1', sceneId: 'scene1', shotId: 'shot1' })
+  const d = shot.nodes.find((n) => n.type === 'MuseMinimaxDirectorV1_2')
+  const blank = JSON.stringify({ characters: [null], background: {}, chunks: [{ segments: [{ prompt: '', weight: 1, duration_hint: '2.5' }] }] })
+  d.widgets_values_named.timeline_data = blank
+  d.widgets_values[timelineWidgetIndex(d)] = blank
+  store.save({ filmId: 'film1', sceneId: 'scene1', shotId: 'shot1', graph: shot, expectedRevision: shot.revision })
+  assert.equal(directorTimelineIsBlank(shot), true)
+  const reopened = await store.get({ filmId: 'film1', sceneId: 'scene1', shotId: 'shot1' })
+  assert.equal(directorTimelineIsBlank(reopened), false)
+  const { timeline } = directorTimeline(reopened)
+  assert.equal(timeline.characters[0].name, 'Mara')
+  assert.equal(timeline.chunks[0].segments[0].prompt, 'Wide. Mara waits.')
+  assert.equal(timeline.chunks[0].segments[0].duration_hint, '5')
+})
+
+await ok('rebuildAll regenerates every scene (and optionally every shot), skips empty scenes, and regen works on edited revisions', async () => {
+  const withEmpty = {
+    ...film,
+    scenes: [...film.scenes, { id: 'scene-empty', heading: 'EXT. NOWHERE', shots: [] }]
+  }
+  const bulk = new MuseWorkflows({
+    dataDir: path.join(dir, 'bulk'),
+    templateFile,
+    productions: () => ({ view: async () => withEmpty }),
+    characters: () => [{ id: 'char1', name: 'Mara', lora: 'mara.safetensors' }]
+  })
+  // Make scene1 revision > 1 first, as happens after a ComfyUI edit
+  const first = await bulk.get({ filmId: 'film1', sceneId: 'scene1' })
+  bulk.save({ filmId: 'film1', sceneId: 'scene1', graph: first, expectedRevision: first.revision })
+  const regenerated = await bulk.get({ filmId: 'film1', sceneId: 'scene1', regen: true })
+  assert.ok(regenerated.revision > 2, 'regen on an edited workflow rebuilds instead of throwing a revision conflict')
+
+  const scenesOnly = await bulk.rebuildAll({ filmId: 'film1' })
+  assert.equal(scenesOnly.total, 1)
+  assert.equal(scenesOnly.rebuilt[0].cuts, 2)
+  assert.equal(scenesOnly.skipped.length, 1)
+  assert.equal(scenesOnly.skipped[0].sceneId, 'scene-empty')
+
+  const withShots = await bulk.rebuildAll({ filmId: 'film1', includeShots: true })
+  assert.equal(withShots.total, 3, '1 scene workflow + 2 shot workflows')
+  assert.deepEqual(withShots.rebuilt.map((r) => r.scope), ['scene', 'shot', 'shot'])
+  const shotOne = await bulk.get({ filmId: 'film1', sceneId: 'scene1', shotId: 'shot1' })
+  assert.equal(directorTimeline(shotOne).timeline.chunks[0].segments.length, 1)
+  assert.equal(directorTimeline(shotOne).timeline.characters[0].name, 'Mara')
+})
+
+await ok('Muse Director uses Create’s exact images, videos, audio, prompt sections and LoRAs', async () => {
+  const face = path.join(dir, 'mira.png')
+  const room = path.join(dir, 'bedroom.png')
+  const sketch = path.join(dir, 'sketch.png')
+  const clip = path.join(dir, 'guide.mp4')
+  const line = path.join(dir, 'voice.wav')
+  for (const f of [face, room, sketch, clip, line]) fs.writeFileSync(f, 'x')
+  const createFilm = {
+    id: 'film-c', name: 'Create Film', look: { loras: [{ name: 'Look/cinematic.safetensors', strength: 0.5 }] },
+    cast: [{ as: 'Mira', face, description: 'a young woman with dark hair', outfit: 'coral shirt' }],
+    locations: [{ name: 'Bedroom', description: 'a small sunlit bedroom', pictures: [room] }],
+    scenes: [{ id: 'sc-c', heading: 'INT. BEDROOM - DAY', location: 'Bedroom', shots: [{ id: 'sh-c', action: 'Mira taps her phone.', seconds: 5, characters: ['Mira'], prompt: 'Mira taps her phone.' }] }]
+  }
+  const createStore = new MuseWorkflows({
+    dataDir: path.join(dir, 'create-backed'),
+    templateFile,
+    productions: () => ({
+      view: async () => createFilm,
+      shotRequest: async () => ({
+        input: {
+          seconds: 5,
+          extraLoras: [{ name: 'Look/cinematic.safetensors', strength: 0.5 }],
+          prompt: [
+            'subject_definitions:',
+            '<Picture 1> is the opening storyboard frame reference for [Shot 1].',
+            '<Subject 1> is the setting in <Picture 2>, Bedroom: a small sunlit bedroom.',
+            '<Subject 2> is Mira, defined by <Picture 3>: a young woman with dark hair, wearing coral shirt.',
+            '',
+            'detailed_description:',
+            'Live-action 35mm cinematic film style, warm daylight.',
+            '[Shot 1] Opening seamlessly from <Picture 1>, the scene unfolds inside <Subject 1>. <Subject 2> taps her phone.',
+            '',
+            'overall_soundscape:',
+            'Curtains stirring in the breeze, quiet room tone.',
+            '',
+            'non_diegetic_music:',
+            'Light playful piano.'
+          ].join('\n')
+        },
+        storyBuilderRefs: {
+          pictures: [
+            { kind: 'picture', role: 'sketch', file: sketch, tag: '<Picture 1>' },
+            { kind: 'picture', role: 'location', file: room, tag: '<Picture 2>', location: createFilm.locations[0] },
+            { kind: 'picture', role: 'person', file: face, tag: '<Picture 3>', person: { name: 'Mira', description: 'a young woman with dark hair', outfit: 'coral shirt' } }
+          ],
+          videos: [{ kind: 'video', role: 'guidance', file: clip, tag: '<Video 1>', roleHint: 'camera movement reference' }],
+          audios: [{ kind: 'audio', role: 'voice', file: line, tag: '<Audio 1>', speaker: 'Mira', roleHint: 'voice timbre for Mira' }],
+          people: [{ name: 'Mira', outfit: 'coral shirt' }]
+        }
+      })
+    }),
+    characters: () => [{ id: 'mira-char', name: 'Mira', lora: 'Characters/mira.safetensors', strength: 0.8 }]
+  })
+  const wf = await createStore.get({ filmId: 'film-c', sceneId: 'sc-c', shotId: 'sh-c' })
+  const { timeline } = directorTimeline(wf)
+  assert.deepEqual(timeline.characters.map((c) => c.file), [sketch, face], 'sketch and Mira face fill Picture 1 and Picture 2 in Create order')
+  assert.match(timeline.characters[1].description, /coral shirt/)
+  assert.equal(timeline.background.file, room, 'location fills Picture 3')
+  assert.equal(timeline.refVideos[0].file, clip)
+  assert.equal(timeline.refAudios[0].file, line)
+  const chunk = timeline.chunks[0]
+  assert.match(chunk.style_line, /Live-action 35mm cinematic film style/)
+  assert.match(chunk.overall_soundscape, /Curtains stirring in the breeze/)
+  assert.match(chunk.non_diegetic_music, /Light playful piano/)
+  assert.match(chunk.segments[0].prompt, /Opening seamlessly from <Picture 1>, the scene unfolds inside <Subject 3>\. <Subject 2> taps her phone\./)
+  assert.deepEqual(chunk.segments[0].speakerCharIdxs, [1], 'Mira (characters[1]) is marked as the CUT speaker')
+  const loraNames = wf.nodes.filter((n) => n.type === 'LoraLoaderModelOnly').map((n) => n.widgets_values[0])
+  assert.ok(loraNames.includes('Characters/mira.safetensors') && loraNames.includes('Look/cinematic.safetensors'), 'character and look LoRAs chain in')
+})
+
+await ok('multi-shot Director workflows deduplicate shared cast/location images and remap every CUT tag', async () => {
+  const face = path.join(dir, 'mira.png')
+  const room = path.join(dir, 'bedroom.png')
+  const sketch1 = path.join(dir, 'sketch-1.png')
+  const sketch2 = path.join(dir, 'sketch-2.png')
+  for (const f of [face, room, sketch1, sketch2]) fs.writeFileSync(f, 'x')
+  const location = { name: 'Bedroom', description: 'a small sunlit bedroom', pictures: [room] }
+  const promptFor = (sketchTag, action) => [
+    'subject_definitions:',
+    `${sketchTag} is the opening storyboard frame reference for [Shot 1].`,
+    '<Subject 1> is the setting in <Picture 2>, Bedroom: a small sunlit bedroom.',
+    '<Subject 2> is Mira, defined by <Picture 3>: a young woman with dark hair, wearing coral shirt.',
+    '',
+    'detailed_description:',
+    'Live-action 35mm cinematic film style, warm daylight.',
+    `[Shot 1] Opening seamlessly from ${sketchTag}, the scene unfolds inside <Subject 1>. <Subject 2> ${action}`,
+    '',
+    'overall_soundscape:',
+    'Quiet room tone.',
+    '',
+    'non_diegetic_music:',
+    'N/A'
+  ].join('\n')
+  const refsFor = (sketch) => ({
+    pictures: [
+      { kind: 'picture', role: 'sketch', file: sketch, tag: '<Picture 1>' },
+      { kind: 'picture', role: 'location', file: room, tag: '<Picture 2>', location },
+      { kind: 'picture', role: 'person', file: face, tag: '<Picture 3>', person: { name: 'Mira', description: 'a young woman with dark hair', outfit: 'coral shirt' } }
+    ],
+    videos: [],
+    audios: [],
+    people: [{ name: 'Mira' }]
+  })
+  const shots = [
+    { id: 'sh-1', action: 'Mira taps her phone.', seconds: 5, characters: ['Mira'], prompt: 'Mira taps her phone.' },
+    { id: 'sh-2', action: 'Mira looks up.', seconds: 4, characters: ['Mira'], prompt: 'Mira looks up.' }
+  ]
+  const multiStore = new MuseWorkflows({
+    dataDir: path.join(dir, 'multi-shot'),
+    templateFile,
+    productions: () => ({
+      view: async () => ({
+        id: 'film-m', name: 'Multi',
+        cast: [{ as: 'Mira', face, description: 'a young woman with dark hair', outfit: 'coral shirt' }],
+        locations: [location],
+        scenes: [{ id: 'sc-m', heading: 'INT. BEDROOM - DAY', location: 'Bedroom', shots }]
+      }),
+      shotRequest: async (_filmId, shotId) => ({
+        input: { seconds: shotId === 'sh-1' ? 5 : 4, prompt: promptFor('<Picture 1>', shotId === 'sh-1' ? 'taps her phone.' : 'looks up.') },
+        storyBuilderRefs: refsFor(shotId === 'sh-1' ? sketch1 : sketch2)
+      })
+    }),
+    characters: () => []
+  })
+  const wf = await multiStore.get({ filmId: 'film-m', sceneId: 'sc-m' })
+  const { timeline } = directorTimeline(wf)
+  assert.deepEqual(timeline.characters.map((c) => c.file), [sketch1, face, sketch2], 'Mira is stored once at Picture 2; shot 2 sketch takes Picture 3')
+  assert.equal(timeline.background.file, room)
+  const segs = timeline.chunks[0].segments
+  assert.equal(segs.length, 2)
+  assert.equal(segs[0].prompt, 'Opening seamlessly from <Picture 1>, the scene unfolds inside <Subject 4>. <Subject 2> taps her phone.')
+  assert.equal(segs[1].prompt, 'Opening seamlessly from <Picture 3>, the scene unfolds inside <Subject 4>. <Subject 2> looks up.')
+  assert.deepEqual(segs.map((s) => s.speakerCharIdxs), [[1], [1]])
+  assert.equal(Number(segs[1].duration_hint), 4)
+  assert.match(timeline.chunks[0].style_line, /Live-action 35mm cinematic film style/)
+  assert.equal(validateMuseWorkflow(wf).issues.length, 0)
+})
+
+await ok('multiple LoRAs (character + bible + look) chain in Create order with exact strengths and triggers', async () => {
+  const room = path.join(dir, 'l-room.png')
+  const miraFace = path.join(dir, 'l-mira.png')
+  const leoFace = path.join(dir, 'l-leo.png')
+  for (const f of [room, miraFace, leoFace]) fs.writeFileSync(f, 'x')
+  const miraLora = 'Characters/Mira/mira.safetensors'
+  const catalog = [
+    {
+      id: 'mira-char', name: 'Mira', lora: 'Characters\\Mira\\mira.safetensors', strength: 0.8, trigger: 'm1r4',
+      models: { h3: { loras: [{ name: 'Outfits/coral_shirt.safetensors', strength: 0.6 }, { name: 'Styles/soft_skin.safetensors', strength: 0 }] } }
+    },
+    { id: 'leo-char', name: 'Leo', lora: 'Characters/leo.safetensors', strength: 0.9, trigger: 'l30' }
+  ]
+  const lookLoras = [
+    { name: 'Look/cinematic.safetensors', strength: 0.5 },
+    { name: 'Look/grain.safetensors', strength: 0.3 },
+    { name: miraLora, strength: 0.7 },
+    { name: DMAD_LORA, strength: 1 }
+  ]
+  const location = { name: 'Bedroom', description: 'a sunlit bedroom', pictures: [room] }
+  const shots = [
+    { id: 'sh-l1', character: 'mira-char', characters: ['Mira', 'Leo'], action: 'Mira taps her phone.', seconds: 5 },
+    { id: 'sh-l2', character: 'leo-char', characters: ['Mira', 'Leo'], action: 'Leo looks up.', seconds: 5 }
+  ]
+  const loraFilm = {
+    id: 'film-l', name: 'LoRA Film', look: { loras: lookLoras },
+    cast: [{ as: 'Mira', characterId: 'mira-char', face: miraFace }, { as: 'Leo', characterId: 'leo-char', face: leoFace }],
+    locations: [location],
+    scenes: [{ id: 'sc-l', heading: 'INT. BEDROOM - DAY', location: 'Bedroom', shots }]
+  }
+  const loraStore = new MuseWorkflows({
+    dataDir: path.join(dir, 'multi-lora'),
+    templateFile,
+    productions: () => ({
+      view: async () => loraFilm,
+      shotRequest: async (_filmId, shotId) => {
+        const sh = shots.find((s) => s.id === shotId)
+        return {
+          input: {
+            character: sh.character,
+            seconds: 5,
+            extraLoras: lookLoras,
+            prompt: [
+              'detailed_description:',
+              'Live-action 35mm cinematic film style.',
+              `[Shot 1] Inside <Subject 1>, {char} moves across the room.`,
+              '',
+              'overall_soundscape:',
+              'Quiet room tone.',
+              '',
+              'non_diegetic_music:',
+              'N/A'
+            ].join('\n')
+          },
+          storyBuilderRefs: {
+            pictures: [
+              { kind: 'picture', role: 'location', file: room, tag: '<Picture 1>', location },
+              { kind: 'picture', role: 'person', file: miraFace, tag: '<Picture 2>', person: { name: 'Mira' } },
+              { kind: 'picture', role: 'person', file: leoFace, tag: '<Picture 3>', person: { name: 'Leo' } }
+            ],
+            videos: [],
+            audios: [],
+            people: [{ name: 'Mira' }, { name: 'Leo' }]
+          }
+        }
+      }
+    }),
+    characters: () => catalog
+  })
+  const wf = await loraStore.get({ filmId: 'film-l', sceneId: 'sc-l' })
+  const expected = [
+    [DMAD_LORA, 1],
+    [miraLora, 0.8],
+    ['Outfits/coral_shirt.safetensors', 0.6],
+    ['Styles/soft_skin.safetensors', 0],
+    ['Characters/leo.safetensors', 0.9],
+    ['Look/cinematic.safetensors', 0.5],
+    ['Look/grain.safetensors', 0.3]
+  ]
+  const loraNodes = wf.nodes.filter((n) => n.type === 'LoraLoaderModelOnly')
+  assert.deepEqual(loraNodes.map((n) => n.widgets_values), expected, 'speed → character main + bible → look LoRAs, deduped, zero strength kept, speed not doubled')
+  for (const n of loraNodes) {
+    assert.deepEqual(n.widgets_values_named, { lora_name: n.widgets_values[0], strength_model: n.widgets_values[1] })
+  }
+  assert.equal(wf.iv_muse.loras.length, 6)
+  assert.ok(wf.iv_muse.notes.some((n) => /mira\.safetensors is listed more than once; using strength 0\.8/.test(n)))
+
+  const { timeline } = directorTimeline(wf)
+  const segs = timeline.chunks[0].segments
+  assert.match(segs[0].prompt, /m1r4 moves across the room\./)
+  assert.match(segs[1].prompt, /l30 moves across the room\./)
+  assert.ok(!segs.some((s) => s.prompt.includes('{char}')), '{char} is replaced by each shot character’s trigger')
+
+  const checked = validateMuseWorkflow(wf)
+  assert.deepEqual(checked.issues, [])
+  assert.ok(checked.warnings.some((w) => /6 LoRAs stacked/.test(w)), 'heavy stacking (>4 LoRAs) is flagged in preflight')
+
+  // Walk the MODEL chain end-to-end from the active UNETLoader to ModelAttentionBackend.
+  const byId = new Map(wf.nodes.map((n) => [n.id, n]))
+  const linkById = new Map(wf.links.map((l) => [l[0], l]))
+  const chain = []
+  let cur = loraNodes[0]
+  while (cur) {
+    chain.push(cur.widgets_values[0])
+    const outId = cur.outputs[0].links?.[0]
+    if (!outId) break
+    const next = byId.get(linkById.get(outId)[3])
+    if (next?.type === 'LoraLoaderModelOnly') cur = next
+    else {
+      assert.equal(next?.type, 'ModelAttentionBackend', 'the last chained LoRA feeds ModelAttentionBackend')
+      break
+    }
+  }
+  assert.deepEqual(chain, expected.map(([name]) => name))
+
+  const manifest = JSON.parse(fs.readFileSync('resources/models.json', 'utf8'))
+  const allLoraNames = expected.map(([name]) => name)
+  const schemas = new Proxy({
+    LoraLoaderModelOnly: { input: { required: { model: ['MODEL'], lora_name: [allLoraNames], strength_model: ['FLOAT'] } } }
+  }, {
+    get: (target, key) => {
+      if (target[key]) return target[key]
+      if (key === 'MuseMinimaxDirectorV1_2') {
+        const d = wf.nodes.find((n) => n.type === key)
+        const required = {}
+        for (const k of Object.keys(d.widgets_values_named)) required[k] = ['FLOAT']
+        required.mode = [['Reference']]; required.seed_hunt = ['BOOLEAN']; required.timeline_data = ['STRING']
+        for (const k of ['model', 'clip', 'vae', 'audio_vae', 'model_fl2va']) required[k] = ['MODEL']
+        return { input: { required } }
+      }
+      const sample = wf.nodes.find((n) => n.type === key)
+      const required = {}
+      for (const inp of sample?.inputs || []) if (inp.link != null) required[inp.name] = [inp.type === '*' ? '*' : inp.type || '*']
+      for (const k of Object.keys(sample?.widgets_values_named || {})) if (!(k in required)) required[k] = ['FLOAT']
+      return { input: { required, optional: {} }, ...(key === 'VHS_VideoCombine' || key === 'PreviewImage' ? { output_node: true } : {}) }
+    }
+  })
+  const api = museGraphToApi(wf, schemas, { manifest })
+  const apiLoras = Object.values(api).filter((n) => n.class_type === 'LoraLoaderModelOnly').map((n) => [n.inputs.lora_name, n.inputs.strength_model])
+  assert.deepEqual(apiLoras, expected, 'every chained LoRA survives GUI → API conversion for RunPod')
 })
 
 fs.rmSync(dir, { recursive: true, force: true })

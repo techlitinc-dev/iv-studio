@@ -45,12 +45,83 @@ app.registerExtension({
         const named = await openNamed(graph)
         const loaded = named || (await app.loadGraphData(graph))
         if (!loaded) return
+        restoreNamedWidgets(graph)
         if (url.includes('/iv/flow?') || url.includes('/iv/muse-flow?')) {
           const path = typeof loaded === 'object' ? loaded.path : null
-          watchAndSave(url, graph.revision || null, Array.isArray(graph.nodes) ? graph.nodes.length : 0, path)
+          watchAndSave(url, graph.revision || null, Array.isArray(graph.nodes) ? graph.nodes.length : 0, path, graph)
         }
       })
       .catch((err) => console.error('[iv-studio] opening the workflow failed:', err))
+
+const CONTROL_VALUES = new Set(['fixed', 'increment', 'decrement', 'randomize'])
+const rawAt = (node, index) => {
+  const v = node?.widgets_values?.[index]
+  return Array.isArray(v) && v[0] === index && v.length === 2 ? v[1] : v
+}
+
+// Positional widget restore can drift when a frontend version changes which widgets serialize (e.g.
+// control_after_generate). After loadGraphData, re-apply every saved widget by its widget NAME and rebuild
+// the Muse Director's DOM timeline editor from the file's timeline_data so images, references and CUTs show.
+function restoreNamedWidgets(graph) {
+  const root = app.rootGraph || app.graph
+  if (!root?.getNodeById) return
+  for (const saved of graph.nodes || []) {
+    const live = root.getNodeById(saved.id)
+    if (!live?.widgets) continue
+    const byName = new Map(live.widgets.map((w) => [w.name, w]))
+    const named = saved.widgets_values_named && typeof saved.widgets_values_named === 'object' ? saved.widgets_values_named : null
+    if (named) {
+      for (const [name, value] of Object.entries(named)) {
+        const w = byName.get(name)
+        if (w && w.serialize !== false && name !== 'mmd_timeline_ui') w.value = value
+      }
+    } else if (Array.isArray(saved.widgets_values)) {
+      const includesControl = saved.widgets_values.length === live.widgets.length
+      const targets = includesControl ? live.widgets : live.widgets.filter((w) => w.serialize !== false)
+      targets.forEach((w, at) => {
+        if (w.name === 'mmd_timeline_ui' || w.serialize === false || at >= saved.widgets_values.length) return
+        w.value = rawAt(saved, at)
+      })
+    }
+    if (live.type === 'MuseMinimaxDirectorV1_2' || live._museMinimaxEditor) {
+      let timeline = named?.timeline_data
+      if (typeof timeline !== 'string') {
+        const at = CONTROL_VALUES.has(rawAt(saved, 13)) ? 26 : 25
+        timeline = rawAt(saved, at)
+      }
+      const tw = byName.get('timeline_data')
+      if (tw && typeof timeline === 'string' && timeline.trim()) tw.value = timeline
+      const editor = live._museMinimaxEditor
+      if (editor) {
+        try {
+          editor.timeline = editor._loadState()
+          editor.build()
+          editor._scheduleNodeResize?.()
+        } catch (err) {
+          console.error('[iv-studio] rebuilding the Director timeline UI failed:', err)
+        }
+      }
+    }
+    live.setDirtyCanvas?.(true, true)
+  }
+}
+
+function directorTimelinesBlank(graph) {
+  const directors = (graph?.nodes || []).filter((n) => n.type === 'MuseMinimaxDirectorV1_2')
+  if (!directors.length) return false
+  return directors.every((n) => {
+    try {
+      const named = n.widgets_values_named?.timeline_data ?? rawAt(n, CONTROL_VALUES.has(rawAt(n, 13)) ? 26 : 25)
+      const t = typeof named === 'string' ? JSON.parse(named) : named
+      const hasChar = (t?.characters || []).some((c) => c && (c.file || c.image_b64))
+      const hasBg = !!(t?.background && (t.background.file || t.background.image_b64))
+      const hasCuts = (t?.chunks || []).some((c) => (c.segments || []).some((s) => String(s?.prompt || '').trim()))
+      return !(hasChar || hasBg || hasCuts)
+    } catch {
+      return false
+    }
+  })
+}
 
 // Opens a temporary tab named after the scene/shot and paints its graph onto the canvas. Selecting a tab
 // through workflowStore.openWorkflow alone does NOT load the graph in newer ComfyUI frontends (the canvas
@@ -81,10 +152,11 @@ async function openNamed(graph) {
 // authenticates on RunPod; the local route listens only on 127.0.0.1. Polls — ComfyUI's facade has no save event —
 // but only PUTs on real change while our own tab is active, and only after the canvas has shown nodes once when
 // the saved workflow had nodes (so neither another tab nor a blank startup canvas can overwrite it).
-function watchAndSave(url, revision = null, expectedNodes = 0, workflowPath = null) {
+function watchAndSave(url, revision = null, expectedNodes = 0, workflowPath = null, sourceGraph = null) {
   let last = null
   let sawNodes = expectedNodes === 0
   let saving = false
+  const sourceHadTimeline = !!sourceGraph && !directorTimelinesBlank(sourceGraph)
   setInterval(async () => {
     if (saving || !app.graph) return
     if (workflowPath && workflowStore()?.activeWorkflow?.path !== workflowPath) return
@@ -99,6 +171,10 @@ function watchAndSave(url, revision = null, expectedNodes = 0, workflowPath = nu
     const count = Array.isArray(data?.nodes) ? data.nodes.length : 0
     if (count > 0) sawNodes = true
     if (!sawNodes) return
+    if (sourceHadTimeline && directorTimelinesBlank(data)) {
+      console.warn('[iv-studio] skipped saving: the Director timeline on canvas is blank while the saved workflow has content')
+      return
+    }
     if (last === null) {
       last = now
       return

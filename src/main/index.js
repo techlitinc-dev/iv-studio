@@ -2293,6 +2293,7 @@ app.whenReady().then(() => {
   handle('muse:save', (opts) => museWorkflows.save(opts))
   handle('muse:validate', (graph) => validateMuseWorkflow(graph))
   handle('muse:queue', (opts) => (Array.isArray(opts) ? renderQueue.prepareMuseSelection(opts) : renderQueue.prepareMuse(opts)))
+  handle('muse:rebuildAll', (opts) => museWorkflows.rebuildAll(opts))
   handle('muse:generate', async ({ filmId, sceneId, shotId = null }) => {
     if (renderQueue.state().running) throw new Error('The render queue is already running. Add this workflow after it finishes.')
     const s = readSettings(BASE)

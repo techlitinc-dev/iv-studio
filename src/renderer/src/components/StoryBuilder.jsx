@@ -3,6 +3,7 @@ import { MOVEMENTS, normalizeFraming, PACES, SHOT_SIZES } from '../../../service
 import { normalizeBeats } from '../../../service/storyOperations'
 import { agentPromptFor, LANGUAGE_CHOICES } from '../../../service/agent-prompt'
 import { Cell } from './FilmBoard'
+import { ask } from './Confirm'
 import { fileUrl } from './edit/model'
 
 const P = () => window.ivstudio.productions
@@ -220,6 +221,42 @@ function MuseMenu({ label, what, disabled, saved, target, onLocal, onRunpod }) {
   )
 }
 
+function RebuildDirectorMenu({ disabled, busy, onRebuild }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef(null)
+  useEffect(() => {
+    if (!open) return
+    const away = (e) => !box.current?.contains(e.target) && setOpen(false)
+    const key = (e) => e.key === 'Escape' && setOpen(false)
+    window.addEventListener('pointerdown', away)
+    window.addEventListener('keydown', key)
+    return () => (window.removeEventListener('pointerdown', away), window.removeEventListener('keydown', key))
+  }, [open])
+  const pick = (includeShots) => {
+    setOpen(false)
+    onRebuild(includeShots)
+  }
+  return (
+    <div className="sb-package" ref={box}>
+      <button className="btn btn-small" disabled={disabled || busy} onClick={() => setOpen((v) => !v)} title="Regenerate Director workflows for every scene in this film from its current storyboard">
+        {busy ? 'Rebuilding…' : 'Rebuild Director ▾'}
+      </button>
+      {open && (
+        <div className="sb-package-popover sb-muse-popover">
+          <button onClick={() => pick(false)}>
+            <strong>Rebuild all scene workflows</strong>
+            <span>Every scene with shots · cast faces, location, CUT prompts, durations &amp; LoRAs</span>
+          </button>
+          <button onClick={() => pick(true)}>
+            <strong>Rebuild all scenes &amp; shots</strong>
+            <span>Also regenerate a single-shot Director workflow for every shot</span>
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender, openMuseBrowser, openMuseLocal }) {
   const [films, setFilms] = useState([])
   const [filmId, setFilmId] = useState('')
@@ -245,6 +282,7 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
   const [pdfProgress, setPdfProgress] = useState(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [museSaved, setMuseSaved] = useState({ scene: false, shot: false })
+  const [rebuildBusy, setRebuildBusy] = useState(false)
 
   const loadBoard = (id = filmId) => id && S().get(id).then(setBoard, (e) => notify(e.message))
   const load = async (id = filmId) => {
@@ -300,7 +338,32 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
       if (live) setMuseSaved({ scene: sceneSaved, shot: shotSaved })
     })
     return () => { live = false }
-  }, [filmId, sceneId, shotId, film?.revision])
+  }, [filmId, sceneId, shotId, film?.revision, rebuildBusy])
+
+  async function rebuildDirector(includeShots) {
+    if (!film) return
+    const scenes = (film.scenes || []).filter((sc) => (sc.shots || []).length)
+    if (!scenes.length) return notify('This film has no scenes with shots yet.', 'info')
+    const shotCount = scenes.reduce((n, sc) => n + sc.shots.length, 0)
+    const ok = await ask({
+      title: includeShots ? `Rebuild all scene and shot Director workflows in "${film.name}"?` : `Rebuild all scene Director workflows in "${film.name}"?`,
+      message: includeShots
+        ? `This regenerates ${scenes.length} scene workflow${scenes.length === 1 ? '' : 's'} and ${shotCount} shot workflow${shotCount === 1 ? '' : 's'} from the current storyboard (cast faces, locations, prompts, durations, LoRAs, previz and voice lines). Any manual node edits in those saved workflows are replaced.`
+        : `This regenerates ${scenes.length} scene Director workflow${scenes.length === 1 ? '' : 's'} from the current storyboard (cast faces, locations, CUT prompts, durations, LoRAs, previz and voice lines). Any manual node edits in those scene workflows are replaced. Shot workflows are left alone.`,
+      confirm: 'Rebuild'
+    })
+    if (!ok) return
+    setRebuildBusy(true)
+    try {
+      const r = await window.ivstudio.muse.rebuildAll({ filmId, includeShots })
+      const skipped = r.skipped.length ? ` (${r.skipped.length} empty scene${r.skipped.length === 1 ? '' : 's'} skipped)` : ''
+      notify(`Rebuilt ${r.total} Director workflow${r.total === 1 ? '' : 's'} in "${film.name}"${skipped}. Open one in Local or RunPod ComfyUI to review it.`, 'ok')
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setRebuildBusy(false)
+    }
+  }
   const beats = useMemo(() => shot ? normalizeBeats(shot) : [], [shot])
   const selectedBeat = beats.find((beat) => beat.id === beatId) || beats[0]
   const selectedImage = board?.images.find((item) => item.beatId === selectedBeat?.id)
@@ -469,6 +532,7 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
             </details>
             <MuseMenu label="Edit Shot in ComfyUI" what="shot" disabled={!shot} saved={museSaved.shot} target={{ filmId, sceneId, shotId }} onLocal={openMuseLocal} onRunpod={openMuseBrowser} />
             <MuseMenu label="Edit Scene in ComfyUI" what="scene" disabled={!scene} saved={museSaved.scene} target={{ filmId, sceneId }} onLocal={openMuseLocal} onRunpod={openMuseBrowser} />
+            <RebuildDirectorMenu disabled={!film || !film.scenes?.length} busy={rebuildBusy} onRebuild={rebuildDirector} />
             <button className="btn btn-small" disabled={!shot || !selectedBeat || selectedImage?.status !== 'ready' || !!busy} onClick={directVideo} title="Attach the selected beat image as the opening frame and open Create">Use image & generate video</button>
             <button className="btn btn-small btn-primary" disabled={!shot || !!busy} onClick={() => openInCreate(true)} title="Open Create with all references (characters, environments, props, beat images, video, audio), beats, and detailed Ref2VA body-movement prompt">Open in Create</button>
             <button className="btn btn-small" disabled={!film} onClick={() => openBlender({ filmId, sceneId })}>Export to Blender</button>

@@ -11,9 +11,9 @@ const base = (file) => String(file || '').split(/[\\/]/).pop()
 const DIRECTOR_LABELS = {
   0: 'Mode', 1: 'Aspect ratio', 2: 'Megapixels', 3: 'Resolution multiple', 4: 'Reference fit', 5: 'Total seconds', 6: 'Chunk seconds',
   7: 'Reference image size', 8: 'Hybrid continuation', 9: 'Seam interpolation frames', 10: 'VAE re-encode carry', 11: 'Carry frames',
-  12: 'Seed', 13: 'After seed', 14: 'Seed Hunt (all 4 candidates)', 15: 'Use prompt override', 16: 'Steps', 17: 'Sampler', 18: 'Scheduler',
-  19: 'Two-stage sampling', 20: 'First-pass steps', 21: 'Upscale factor', 22: 'Upscale method', 23: 'Latent-only scouting',
-  24: 'Shift video', 25: 'Shift audio', 27: 'Candidate 2', 28: 'Candidate 3', 29: 'Candidate 4', 30: 'Timeline UI state'
+  12: 'Seed', 13: 'Seed Hunt (all 4 candidates)', 14: 'Use prompt override', 15: 'Steps', 16: 'Sampler', 17: 'Scheduler',
+  18: 'Two-stage sampling', 19: 'First-pass steps', 20: 'Upscale factor', 21: 'Upscale method', 22: 'Latent-only scouting',
+  23: 'Shift video', 24: 'Shift audio', 26: 'Candidate 2', 27: 'Candidate 3', 28: 'Candidate 4'
 }
 
 function timelineOf(graph) {

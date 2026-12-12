@@ -13,7 +13,17 @@ export const MUSE_EXAMPLE_URL =
 export const DMAD_LORA = 'MiniMax H3/Turbo/minimax_h3_DMAD_4step_full_lora_avg_rank_39_bf16.safetensors'
 
 export const DIRECTOR_TYPE = 'MuseMinimaxDirectorV1_2'
-export const TIMELINE_WIDGET = 26 // the Director node's timeline_data JSON widget
+// timeline_data's serializable widget index: 25 in ComfyUI v0.45.6+ (control_after_generate is serialize:false),
+// 26 in older saves that still carry a "fixed"/"randomize" entry after seed.
+export const TIMELINE_WIDGET = 25
+const CONTROL_VALUES = new Set(['fixed', 'increment', 'decrement', 'randomize'])
+const unwrap = (value, index) => (Array.isArray(value) && value[0] === index && value.length === 2 ? value[1] : value)
+
+export const timelineWidgetIndex = (node) => {
+  const values = node?.widgets_values
+  if (Array.isArray(values) && values.length >= 27 && CONTROL_VALUES.has(unwrap(values[13], 13))) return 26
+  return 25
+}
 
 export async function locateScene(productions, filmId, sceneId, shotId = null) {
   const film = await productions.view(filmId)
@@ -26,16 +36,30 @@ export async function locateScene(productions, filmId, sceneId, shotId = null) {
 }
 
 export const widgetValue = (node, index) => {
-  const value = node?.widgets_values?.[index]
-  return Array.isArray(value) && value[0] === index && value.length === 2 ? value[1] : value
+  if (index === TIMELINE_WIDGET) {
+    if (node?.widgets_values_named && typeof node.widgets_values_named.timeline_data === 'string') return node.widgets_values_named.timeline_data
+    return unwrap(node?.widgets_values?.[timelineWidgetIndex(node)], index)
+  }
+  return unwrap(node?.widgets_values?.[index], index)
 }
 
 export function setWidgetValue(node, index, value) {
+  if (!Array.isArray(node.widgets_values)) node.widgets_values = []
+  if (index === TIMELINE_WIDGET) {
+    const at = timelineWidgetIndex(node)
+    const current = node.widgets_values[at]
+    node.widgets_values[at] = Array.isArray(current) && current[0] === at && current.length === 2 ? [at, value] : value
+    if (node.widgets_values_named && typeof node.widgets_values_named === 'object') node.widgets_values_named.timeline_data = value
+    return
+  }
   const current = node.widgets_values[index]
   node.widgets_values[index] = Array.isArray(current) && current[0] === index && current.length === 2 ? [index, value] : value
   if (node.widgets_values_named && typeof node.widgets_values_named === 'object') {
-    const key = Object.keys(node.widgets_values_named)[index]
-    if (key !== undefined) node.widgets_values_named[key] = value
+    const keys = Object.keys(node.widgets_values_named)
+    const aligned = keys.length === node.widgets_values.length
+    const at = aligned ? index : index > 12 && 'control_after_generate' in node.widgets_values_named ? index + 1 : index
+    const key = keys[at]
+    if (key !== undefined && key !== 'control_after_generate') node.widgets_values_named[key] = value
   }
 }
 
@@ -52,10 +76,16 @@ export function patchDirector(graph, { segments, characters = [], refVideos = []
   const node = graph.nodes.find((n) => n.type === DIRECTOR_TYPE)
   if (!node) throw new Error('The Director workflow has no MuseMinimaxDirector node.')
   const t = JSON.parse(widgetValue(node, TIMELINE_WIDGET) || '{}')
-  t.characters = characters.map((c) => ({ name: c.name, file: c.file, description: '' }))
-  t.background = background ? { file: background, description: '' } : null
-  t.refVideos = refVideos.map((v) => ({ file: v.file, name: v.name || '', description: '' }))
-  t.refAudios = refAudios.map((a) => ({ file: a.file, name: a.name || '', description: '' }))
+  t.characters = characters.map((c) => ({
+    name: c.name,
+    file: c.file,
+    description: c.description || '',
+    ...(c.retention ? { retention: c.retention } : {})
+  }))
+  const bg = typeof background === 'string' ? { file: background } : background
+  t.background = bg?.file ? { file: bg.file, description: bg.description || '' } : null
+  t.refVideos = refVideos.map((v) => ({ file: v.file, name: v.name || '', description: v.description || '', ...(v.retention ? { retention: v.retention } : {}) }))
+  t.refAudios = refAudios.map((a) => ({ file: a.file, name: a.name || '', description: a.description || '', ...(a.retention ? { retention: a.retention } : {}) }))
   const prev = (t.chunks && t.chunks[0]) || {}
   t.chunks = [
     {
@@ -81,11 +111,19 @@ export function setSpeedLora(graph, name = DMAD_LORA) {
   return graph
 }
 
-// Character (and any other) LoRAs, chained in after the example's own loader: each new LoraLoaderModelOnly sits
-// between the previous loader and wherever its MODEL output went, so the Director ends up with every LoRA applied.
-// Both ends of every moved link are rewritten (LiteGraph keeps the link id on the input side too).
-export function chainLoras(graph, loras) {
-  if (!loras.length) return graph
+// One normalized key for a LoRA path so "MiniMax H3\tess\x.safetensors", "loras/MiniMax H3/tess/x.safetensors"
+// and case differences across ComfyUI installs don't load the same file twice.
+export const loraKey = (name) => String(name || '').replace(/\\/g, '/').replace(/^loras\//i, '').replace(/^\/+|\/+$/g, '').toLowerCase()
+const loraBase = (name) => String(name || '').replace(/\\/g, '/').split('/').pop().toLowerCase()
+
+// Character, bible and style LoRAs, chained in after the example's own speed loader in Create's order: each new
+// LoraLoaderModelOnly sits between the previous loader and wherever its MODEL output went, so the Director ends
+// up with every LoRA applied. Both ends of every moved link are rewritten (LiteGraph keeps the link id on the
+// input side too). LoRAs naming the speed loader again are skipped rather than applied twice.
+export function chainLoras(graph, loras, { skip = [] } = {}) {
+  const skipKeys = new Set(skip.flatMap((name) => [loraKey(name), loraBase(name)]).filter(Boolean))
+  const list = (loras || []).filter((l) => l?.name && !skipKeys.has(loraKey(l.name)) && !skipKeys.has(loraBase(l.name)))
+  if (!list.length) return graph
   const first = graph.nodes.find((n) => n.type === 'LoraLoaderModelOnly')
   if (!first) throw new Error('The Director workflow has no LoRA loader to chain from.')
   let id = maxId(graph)
@@ -93,15 +131,21 @@ export function chainLoras(graph, loras) {
   graph.links = graph.links.filter((l) => !moved.includes(l))
   first.outputs[0].links = []
   let prev = first
-  for (const l of loras) {
+  for (const l of list) {
+    const name = String(l.name).replace(/\\/g, '/').replace(/^loras\//i, '')
+    const num = Number(l.strength)
+    const strength = Number.isFinite(num) ? num : 0.8
     id += 1
     const node = {
       id,
       type: 'LoraLoaderModelOnly',
+      title: `LoRA · ${name.split('/').pop()}`,
       pos: [prev.pos[0], (prev.pos[1] || 0) + 140],
+      size: Array.isArray(prev.size) ? [...prev.size] : [420, 100],
       inputs: [{ name: 'model', type: 'MODEL', link: null }],
       outputs: [{ name: 'MODEL', type: 'MODEL', links: [], slot_index: 0 }],
-      widgets_values: [l.name, l.strength ?? 0.8, l.strength ?? 0.8],
+      widgets_values: [name, strength],
+      widgets_values_named: { lora_name: name, strength_model: strength },
       properties: { 'Node name for S&R': 'LoraLoaderModelOnly' }
     }
     graph.nodes.push(node)
@@ -126,8 +170,9 @@ export function chainLoras(graph, loras) {
 
 // The whole patch, in order.
 export function buildSceneWorkflow(graph, bundle) {
-  setSpeedLora(graph, bundle.speedLora)
-  chainLoras(graph, bundle.loras || [])
+  const speedLora = bundle.speedLora || DMAD_LORA
+  setSpeedLora(graph, speedLora)
+  chainLoras(graph, bundle.loras || [], { skip: [speedLora] })
   patchDirector(graph, bundle)
   return graph
 }

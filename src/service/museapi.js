@@ -1,4 +1,4 @@
-import { DIRECTOR_TYPE, TIMELINE_WIDGET, widgetValue } from './muse.js'
+import { DIRECTOR_TYPE, TIMELINE_WIDGET, timelineWidgetIndex, widgetValue } from './muse.js'
 import { modelFileMap, modelOptions, resolveModel } from './setup.js'
 
 const VIRTUAL = new Set(['GetNode', 'SetNode', 'Reroute', 'PrimitiveNode'])
@@ -175,21 +175,41 @@ export function remapMuseGuiModels(graph, schemas, { manifest, chosen = {} } = {
   }
 
   for (const node of graph.nodes) {
-    if (Array.isArray(node.widgets_values)) node.widgets_values = node.widgets_values.map((v) => remapName(v, map))
-    if (node.widgets_values_named && typeof node.widgets_values_named === 'object') {
-      const keys = Object.keys(node.widgets_values_named)
-      for (const [k, v] of Object.entries(node.widgets_values_named)) {
+    const spec = schemas[node.type]?.input
+    const named = node.widgets_values_named && typeof node.widgets_values_named === 'object' ? node.widgets_values_named : null
+    if (named) {
+      for (const [k, v] of Object.entries(named)) {
         const to = remapName(v, map)
         const opts = optionsFor(node.type, k)
-        const spec = schemas[node.type]?.input?.optional?.[k]
-        const next = opts && !schemas[node.type]?.input?.required?.[k] && !opts.includes(to) ? (spec?.[1]?.default ?? opts[0]) : to
-        node.widgets_values_named[k] = next
-        const index = keys.indexOf(k)
-        if (next !== v && Array.isArray(node.widgets_values) && index >= 0 && index < node.widgets_values.length) {
-          const cur = node.widgets_values[index]
-          node.widgets_values[index] = Array.isArray(cur) && cur[0] === index && cur.length === 2 ? [index, next] : next
-        }
+        const optSpec = spec?.optional?.[k]
+        named[k] = opts && !spec?.required?.[k] && !opts.includes(to) ? (optSpec?.[1]?.default ?? opts[0]) : to
       }
+    }
+    // ComfyUI v0.45.6 restores widgets positionally unless Comfy.Workflow.NamedValuesRestore is on, and skips
+    // widgets with serialize:false (notably control_after_generate). Rebuild the positional array in the exact
+    // serializable widget order from the node's schema so timeline_data never lands on shift_audio.
+    if (spec && Array.isArray(node.widgets_values)) {
+      const { input, names } = orderedInputs(schemas[node.type])
+      const oldValues = node.widgets_values
+      let cursor = 0
+      const readOld = () => {
+        const raw = oldValues[cursor++]
+        return Array.isArray(raw) && raw[0] === cursor - 1 && raw.length === 2 ? raw[1] : raw
+      }
+      const nextValues = []
+      for (const name of names) {
+        const def = input.required?.[name] || input.optional?.[name] || input.hidden?.[name]
+        const type = def?.[0]
+        const isWidget = Array.isArray(type) || type === 'COMBO' || (['INT', 'FLOAT', 'STRING', 'BOOLEAN'].includes(type) && !def?.[1]?.forceInput)
+        if (!isWidget) continue
+        if (name === 'seed_hunt' && CONTROL_VALUES.has(oldValues[cursor])) cursor++
+        const old = readOld()
+        const value = named && Object.hasOwn(named, name) ? named[name] : old !== undefined ? old : def?.[1]?.default
+        nextValues.push(remapName(value, map))
+      }
+      if (nextValues.length) node.widgets_values = nextValues
+    } else if (Array.isArray(node.widgets_values)) {
+      node.widgets_values = node.widgets_values.map((v) => remapName(v, map))
     }
   }
   return graph
@@ -271,7 +291,8 @@ export function museGraphToApi(source, schemas, { manifest, chosen = {} } = {}) 
       const raw = values[index]
       return Array.isArray(raw) && raw[0] === index && raw.length === 2 ? raw[1] : raw
     }
-    const directorTimeline = node.type === DIRECTOR_TYPE ? readWidget('timeline_data', TIMELINE_WIDGET, '{}') : null
+    const timelineAt = node.type === DIRECTOR_TYPE ? timelineWidgetIndex(node) : TIMELINE_WIDGET
+    const directorTimeline = node.type === DIRECTOR_TYPE ? readWidget('timeline_data', timelineAt, '{}') : null
     let widgetIndex = 0
     const inputs = {}
     const takeWidget = (name, config) => {
@@ -292,7 +313,7 @@ export function museGraphToApi(source, schemas, { manifest, chosen = {} } = {}) 
         if (!wanted && !socket) throw new Error(`LazySwitchKJ #${node.id} has no connected input.`)
       }
       if (node.type === DIRECTOR_TYPE && name === 'timeline_data') {
-        widgetIndex = Math.max(widgetIndex, TIMELINE_WIDGET + 1)
+        widgetIndex = Math.max(widgetIndex, timelineAt + 1)
         inputs[name] = directorTimeline
         continue
       }

@@ -432,7 +432,7 @@ await ok('Director workflows prepare offline, persist, then run at their queued 
   const file = path.join(dir, 'render-queue.json')
   const calls = []
   const graph = {
-    nodes: [{ id: 1, type: 'MuseMinimaxDirectorV1_2', widgets_values: Array.from({ length: 27 }, (_, i) => i === 26 ? JSON.stringify({ chunks: [{ segments: [{ prompt: 'A waits.', duration_hint: '5' }] }] }) : i) }],
+    nodes: [{ id: 1, type: 'MuseMinimaxDirectorV1_2', widgets_values: Array.from({ length: 27 }, (_, i) => i === 13 ? 'fixed' : i === 26 ? JSON.stringify({ chunks: [{ segments: [{ prompt: 'A waits.', duration_hint: '5' }] }] }) : i) }],
     links: [],
     revision: 7
   }
@@ -500,7 +500,7 @@ await ok('Muse Director selection: catalog across films, saved-only guard, prefl
     f2: { id: 'f2', name: 'Film Two', scenes: [{ id: 's9', heading: 'EXT. STREET', shots: [{ id: 'sh9', action: 'Night walk', seconds: 8 }] }] }
   }
   const graph = (rev, secs) => ({
-    nodes: [{ id: 1, type: 'MuseMinimaxDirectorV1_2', widgets_values: Array.from({ length: 27 }, (_, i) => i === 26 ? JSON.stringify({ chunks: [{ segments: [{ prompt: 'A waits.', duration_hint: String(secs) }] }] }) : i === 5 ? secs : i === 6 ? secs : 0) }],
+    nodes: [{ id: 1, type: 'MuseMinimaxDirectorV1_2', widgets_values: Array.from({ length: 27 }, (_, i) => i === 13 ? 'fixed' : i === 26 ? JSON.stringify({ chunks: [{ segments: [{ prompt: 'A waits.', duration_hint: String(secs) }] }] }) : i === 5 ? secs : i === 6 ? secs : 0) }],
     links: [],
     revision: rev
   })
