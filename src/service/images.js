@@ -428,12 +428,35 @@ export function imageGraph({ family, mode = 'generate', unet, te, vae, loras = [
 }
 
 export class Images {
-  constructor({ studio, dataDir, imageKey = () => null, imageUrl = () => '', imageModel = () => DEFAULT_GPT_MODEL }) {
+  // runpod: () => the Images bound to the person's RunPod cloud (made by the app), or null while RunPod isn't set
+  // up. uncensored: () => the title-bar Uncensored switch: on, every picture routes to RunPod's MiniMax H3 Image
+  // whatever a page picked. forceFamily: set on the RunPod instance itself — its create() ignores the requested
+  // model and draws with this family (H3 Image), and every set it makes is stamped engine 'runpod-h3' so
+  // get/cancel/refresh follow it to the cloud even after the switch is off.
+  constructor({ studio, dataDir, imageKey = () => null, imageUrl = () => '', imageModel = () => DEFAULT_GPT_MODEL, runpod = null, uncensored = null, forceFamily = null }) {
     this.studio = studio
     this.dir = path.join(dataDir, 'images')
     this.imageKey = imageKey
     this.imageUrl = imageUrl
     this.imageModel = imageModel
+    this.runpod = runpod
+    this.uncensored = uncensored
+    this.forceFamily = forceFamily
+  }
+
+  // The instance a request runs on: the RunPod one for an explicit via: 'runpod-h3', or for everything while
+  // uncensored mode is on. The RunPod instance itself never re-routes (forceFamily is set).
+  pick(req = {}) {
+    if (this.forceFamily) return this
+    if (this.runpod && (req?.via === 'runpod-h3' || this.uncensored?.())) return this.runpod() || this
+    return this
+  }
+
+  // A stored set is refreshed/cancelled where it was made: runpod-h3 sets belong to the RunPod instance even when
+  // the uncensored switch is off again (their job lives on the pod's ComfyUI).
+  _routeRec(rec) {
+    if (this.forceFamily) return this
+    return rec?.engine === 'runpod-h3' && this.runpod ? this.runpod() || this : this
   }
 
   file = () => path.join(this.dir, 'images.json')
@@ -463,8 +486,12 @@ export class Images {
   }
 
   // What each family can do on this ComfyUI: its checkpoints, the text encoder and VAE found for it, what's
-  // missing, and whether it can edit.
-  async status() {
+  // missing, and whether it can edit. opts: { via } routes the answer to the RunPod cloud (uncensored mode).
+  status(opts) {
+    const t = this.pick(opts)
+    return t === this ? this._status() : t.status(opts)
+  }
+  async _status() {
     // the person's own cloud (Modal, RunPod) answers from its saved lists plus the models it can download (one pinned
     // model per family, cloud.json); Comfy Cloud has its own, read like this PC's
     // ChatGPT Images needs Codex, not ComfyUI, so it's listed (and ready) whether or not ComfyUI answers
@@ -528,13 +555,29 @@ export class Images {
   // Queues a set of pictures. request: { mode: generate|edit, model (a checkpoint), prompt, negative, loras
   // [{name, strength}], aspect, megapixels, count 1-4, seed, steps, cfg, refs [local picture paths] (Edit), name,
   // tag (keeps the set out of the gallery), keepAspect (an edit comes out at aspect, not its picture's shape;
-  // Flux.2 and Flux 3 only) }.
-  async create({ mode = 'generate', model, prompt = '', negative = '', loras = [], aspect = IMAGE_DEFAULTS.aspect, megapixels = IMAGE_DEFAULTS.megapixels, count = IMAGE_DEFAULTS.count, seed = null, steps = null, cfg = null, refs = [], name, tag = null, keepAspect = false } = {}) {
+  // Flux.2 and Flux 3 only), via: 'runpod-h3' draws it on the RunPod cloud instead }.
+  create(opts) {
+    const t = this.pick(opts)
+    return t === this ? this._create(opts) : t.create(opts)
+  }
+  async _create({ mode = 'generate', model, prompt = '', negative = '', loras = [], aspect = IMAGE_DEFAULTS.aspect, megapixels = IMAGE_DEFAULTS.megapixels, count = IMAGE_DEFAULTS.count, seed = null, steps = null, cfg = null, refs = [], name, tag = null, keepAspect = false } = {}) {
     const text = String(prompt || '').trim()
     if (!text) throw new Error(mode === 'edit' ? 'Say what to change in the picture.' : 'Describe the picture first.')
+    // the RunPod (uncensored) route draws with its H3 Image family whatever was picked, on the cloud's own lists
+    if (this.forceFamily) {
+      const st = await this._status()
+      const fam = st.families.find((f) => f.id === this.forceFamily)
+      if (!fam || !fam.ready || !fam.models?.length)
+        throw new Error(
+          fam
+            ? `${fam.label} on your RunPod cloud isn't ready yet${fam.missing?.length ? `: it needs ${fam.missing.join(', ')}` : ''}. Set RunPod up on the Cloud page and start its GPU, then try again.`
+            : 'Set up RunPod on the Cloud page to draw pictures with MiniMax H3 Image there.'
+        )
+      model = fam.models[0]
+    }
     if (model === CODEX_MODEL || model === CODEX_FAMILY.id) return this.codexCreate({ mode, prompt: text, aspect, count, refs, name, tag })
     if (gptModelOk(model) || model === GPT_FAMILY.id) return this.gptCreate({ mode, prompt: text, aspect, count, refs, name, tag, model: gptModelOk(model) ? model : this.imageModel() })
-    const st = await this.status()
+    const st = await this._status()
     if (st.error) throw new Error(st.error)
     const fam = st.families.find((f) => f.models.includes(model)) || st.families.find((f) => f.id === familyOfModel(String(model || ''))?.id)
     if (!fam) throw new Error(`"${model}" isn't an image model Techlit Studio knows. Pick one from list_image_models.`)
@@ -567,7 +610,7 @@ export class Images {
     const graph = imageGraph({ family: fam.id, mode, unet: model, te: fam.te, vae: fam.vae, loras: loras.filter((l) => l?.name), prompt: text, negative, width, height, count, seed: s, steps: usedSteps, cfg: usedCfg, refs: uploaded, megapixels: Number(megapixels) || 1, editLora: fam.editLora, turbo: fam.turbo || null, keepAspect: keepAspect && mode === 'edit' && ['flux2', 'flux3', 'h3image'].includes(fam.id), prefix: `iv_studio/images/${slug(title)}_${id}` })
     const project = this.studio.createProject(`Image · ${title}`, null, null, 'image')
     const job = await this.studio.submitGraph({ kind: `picture:${fam.id}`, graph, projectId: project.id, name: title, plan: { images: true, request: { prompt: text } } })
-    const record = { id, name: title, mode, family: fam.id, familyLabel: fam.label, model, prompt: text, negative, loras: loras.filter((l) => l?.name), aspect, megapixels: Number(megapixels) || 1, width: mode === 'edit' ? null : width, height: mode === 'edit' ? null : height, count: Math.max(1, Math.min(4, Math.round(count))), seed: s, steps: usedSteps, cfg: usedCfg, refs, ...(tag ? { tag } : {}), projectId: project.id, jobId: job.id, status: job.status, files: [], createdAt: now() }
+    const record = { id, name: title, mode, family: fam.id, familyLabel: fam.label, model, prompt: text, negative, loras: loras.filter((l) => l?.name), aspect, megapixels: Number(megapixels) || 1, width: mode === 'edit' ? null : width, height: mode === 'edit' ? null : height, count: Math.max(1, Math.min(4, Math.round(count))), seed: s, steps: usedSteps, cfg: usedCfg, refs, ...(tag ? { tag } : {}), ...(this.forceFamily ? { engine: 'runpod-h3' } : {}), projectId: project.id, jobId: job.id, status: job.status, files: [], createdAt: now() }
     this.saveAll([record, ...this.all()])
     return record
   }
@@ -707,7 +750,11 @@ export class Images {
   }
 
   // A set brought up to date: a finished job's pictures are copied into images/ once.
-  async refresh(rec) {
+  refresh(rec) {
+    const t = this._routeRec(rec)
+    return t === this ? this._refresh(rec) : t.refresh(rec)
+  }
+  async _refresh(rec) {
     if (rec.engine === 'codex' || rec.engine === 'gptimage') {
       if (DONE.includes(rec.status)) return rec
       // still being made here, or by another Techlit Studio process that's still open
@@ -784,7 +831,7 @@ export class Images {
   async toolsStatus() {
     let info, st
     try {
-      ;[info, st] = await Promise.all([this.studio.comfy.objectInfo(), this.status()])
+      ;[info, st] = await Promise.all([this.studio.comfy.objectInfo(), this._status()])
     } catch (err) {
       return { error: err.message, tools: PICTURE_TOOLS.map((t) => ({ ...t, ready: false, missing: [] })) }
     }
@@ -891,21 +938,31 @@ export class Images {
   async get(id) {
     const r = this.all().find((x) => x.id === id)
     if (!r) throw new Error(`No picture set ${id}.`)
-    return this.refresh(r)
+    const t = this._routeRec(r)
+    return t === this ? this._get(id) : t.get(id)
+  }
+  async _get(id) {
+    const r = this.all().find((x) => x.id === id)
+    if (!r) throw new Error(`No picture set ${id}.`)
+    return this._refresh(r)
   }
 
   async cancel(id) {
     const r = this.all().find((x) => x.id === id)
     if (!r) throw new Error(`No picture set ${id}.`)
+    const t = this._routeRec(r)
+    if (t !== this) return t.cancel(id)
     if (r.engine === 'codex') return this.codexCancel(r)
     const c = await this.studio.cancelJob(r.jobId)
-    return { ...(await this.refresh(r)), result: c.result }
+    return { ...(await this._refresh(r)), result: c.result }
   }
 
   // Removes the set and its copies in images/. ComfyUI's own output files stay.
   async delete(id) {
     const r = this.all().find((x) => x.id === id)
     if (!r) throw new Error(`No picture set ${id}.`)
+    const t = this._routeRec(r)
+    if (t !== this) return t.delete(id)
     if (r.engine === 'codex') this.codexCancel(r)
     else if (!DONE.includes(r.status)) await this.studio.cancelJob(r.jobId).catch(() => {})
     for (const f of r.files || []) fs.rmSync(f, { force: true })

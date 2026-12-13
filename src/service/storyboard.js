@@ -202,7 +202,7 @@ export class Storyboards {
     })
   }
 
-  async generate(filmId, { model, beatIds = null, megapixels = 1, steps = null } = {}) {
+  async generate(filmId, { model, beatIds = null, megapixels = 1, steps = null, via = null } = {}) {
     if (this.running.has(filmId)) throw new Error('Storyboard generation is already running for this film.')
     if (!model) throw new Error('Pick an image model first.')
     const view = this.get(filmId)
@@ -210,14 +210,17 @@ export class Storyboards {
     if (!wanted.length) return { started: false, ...view }
     const run = { cancel: false, currentImageId: null }
     this.running.set(filmId, run)
-    this._run(filmId, wanted, { model, megapixels, steps, run }).catch(() => {}).finally(() => {
+    this._run(filmId, wanted, { model, megapixels, steps, via, run }).catch(() => {}).finally(() => {
       this.running.delete(filmId)
       this.onChange(this.get(filmId))
     })
     return { started: true, count: wanted.length, ...this.get(filmId) }
   }
 
-  async _run(filmId, wanted, { model, megapixels, steps, run }) {
+  async _run(filmId, wanted, { model, megapixels, steps, via, run }) {
+    // via: 'runpod-h3' (the Story Builder's MiniMax H3 Image · RunPod pick) draws on the RunPod cloud; uncensored
+    // mode routes there inside Images itself. Everything one run makes goes to the same place.
+    const imgs = this.images().pick ? this.images().pick({ via }) : this.images()
     this.films().patch(filmId, (film) => {
       film.storyboard = { ...(film.storyboard || {}), approved: false, sourceStoryRevision: film.storyboard?.sourceStoryRevision || film.revision || 1 }
       for (const item of wanted) {
@@ -237,15 +240,15 @@ export class Storyboards {
         // the prompt is computed here, at the moment of drawing, from the current story and the current style
         // words — never taken from anything stored earlier
         const prompt = storyboardPrompt(film, row.scene, row.shot, row.beat)
-        const created = await this.images().create({ model, prompt, aspect: film.aspect || '16:9', megapixels, steps, count: 1, name: `${film.name} ${row.shot.id} ${item.beatId}`, tag: `storyboard:${filmId}` })
+        const created = await imgs.create({ model, prompt, aspect: film.aspect || '16:9', megapixels, steps, count: 1, name: `${film.name} ${row.shot.id} ${item.beatId}`, tag: `storyboard:${filmId}` })
         run.currentImageId = created.id
         let result = created
         while (!run.cancel && !['success', 'error', 'cancelled'].includes(result.status)) {
           await new Promise((resolve) => setTimeout(resolve, this.pollMs))
-          result = await this.images().get(created.id)
+          result = await imgs.get(created.id)
         }
         if (run.cancel) {
-          await this.images().cancel(created.id).catch(() => {})
+          await imgs.cancel(created.id).catch(() => {})
           break
         }
         const file = result.files?.[0]

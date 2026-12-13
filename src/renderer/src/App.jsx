@@ -641,7 +641,8 @@ export default function App() {
   const comfyDown = !setup?.remote && setup?.items?.some((i) => i.id === 'comfyui' && i.status !== 'ok' && !i.busy)
 
   // Incognito: a private set of everything made, switched by restarting (see main's BASE / DATA). The eye
-  // art closes while it's on.
+  // art closes while it's on. The title bar's switch is the Uncensored mode instead (below) unless this run
+  // actually started in Incognito, in which case the old switch stays so the private space can be left.
   const incognito = !!info?.incognito
   async function switchIncognito() {
     const ok = await ask(
@@ -652,6 +653,28 @@ export default function App() {
     if (!ok) return
     try {
       await window.ivstudio.incognito.set(!incognito)
+    } catch (err) {
+      notify(err.message)
+    }
+  }
+
+  // Uncensored mode (the title-bar switch, in the Incognito button's place): every picture — Create images,
+  // storyboard beats, sketches — is drawn by MiniMax H3 Image on the person's own RunPod cloud GPU, whatever
+  // model a page picked. A setting, not a restart: the next picture made follows it.
+  const uncensored = !!info?.uncensored
+  async function switchUncensored() {
+    if (!uncensored) {
+      const ok = await ask({
+        title: 'Turn Uncensored mode on?',
+        message: 'Every picture Techlit Studio makes — Create images, storyboard beats and sketches — will be drawn by MiniMax H3 Image on your own RunPod cloud GPU, whatever model a page picked. Your RunPod cloud keeps its own rules: the GPU bills while it’s up, and a picture needs the cloud GPU started (the Cloud page’s Start).',
+        confirm: 'Turn on'
+      })
+      if (!ok) return
+    }
+    try {
+      const s = await window.ivstudio.settings.set({ uncensored: !uncensored })
+      setInfo((i) => ({ ...i, uncensored: !!s?.uncensored }))
+      notify(s?.uncensored ? 'Uncensored mode is on: every picture is drawn by MiniMax H3 Image on your RunPod cloud.' : 'Uncensored mode is off.', 'info')
     } catch (err) {
       notify(err.message)
     }
@@ -728,7 +751,7 @@ export default function App() {
             Test copy<span className="test-copy-more"> · separate data</span>
           </span>
         )}
-        {info && (
+        {info && incognito && (
           <button className={`incognito-switch mono ${incognito ? 'on' : ''}`} aria-pressed={incognito} onClick={switchIncognito} title={incognito ? 'Leave Incognito (restarts Techlit Studio)' : 'Go Incognito: a private space (restarts Techlit Studio)'}>
             {/* the Techlit mark: open in the normal space, shut in Incognito */}
             <svg className="incognito-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -747,6 +770,16 @@ export default function App() {
             </svg>
             <span className="incognito-label">Incognito</span>
             <span className="incognito-state">{incognito ? 'On' : 'Off'}</span>
+          </button>
+        )}
+        {info && !incognito && (
+          <button className={`incognito-switch mono uncensored-switch ${uncensored ? 'on' : ''}`} aria-pressed={uncensored} onClick={switchUncensored} title={uncensored ? 'Uncensored mode is on: every picture is drawn by MiniMax H3 Image on your RunPod cloud. Click to turn it off.' : 'Uncensored mode: draw every picture with MiniMax H3 Image on your RunPod cloud GPU'}>
+            {/* a flame: the uncensored mode, where nothing on screen is held back */}
+            <svg className="incognito-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z" />
+            </svg>
+            <span className="incognito-label">Uncensored</span>
+            <span className="incognito-state">{uncensored ? 'On' : 'Off'}</span>
           </button>
         )}
         <AgentPill status={agentStatus} onOpen={() => window.dispatchEvent(new CustomEvent('iv:go', { detail: { page: 'home', section: 'video' } }))} />

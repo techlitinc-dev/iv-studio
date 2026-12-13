@@ -687,7 +687,7 @@ app.whenReady().then(() => {
       return { website: 'https://infinitevariance.ai', modalSignup: null }
     }
   })()
-  handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, dataDir: DATA, dataSource: LOCATION.missing ? 'default' : LOCATION.source, portable: PORTABLE, mcp: mcpCommand(), testCopy: TEST_COPY, incognito: INCOGNITO, links }))
+  handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, dataDir: DATA, dataSource: LOCATION.missing ? 'default' : LOCATION.source, portable: PORTABLE, mcp: mcpCommand(), testCopy: TEST_COPY, incognito: INCOGNITO, uncensored: !!readSettings(BASE).uncensored, links }))
   // The window never sees the Comfy.org or Civitai key, only whether one is saved.
   const publicSettings = (s) => {
     const { comfyApiKey, cloudToken, civitaiKey, runpodKey, runpodToken, comfyCloudKey: _ck, hfToken, openaiKey, openaiAltKey, openaiHeaders, imageApiKey, ...rest } = s
@@ -1104,7 +1104,7 @@ app.whenReady().then(() => {
   })
   // ---------- Create -> Image: pictures from the person's own image models ----------
   images = new Images({ studio, dataDir: DATA, imageKey: () => unseal(readSettings(BASE).imageApiKey), imageUrl: () => readSettings(BASE).imageApiUrl, imageModel: () => readSettings(BASE).imageApiModel || 'gpt-image-1-mini' })
-  handle('images:status', () => images.status())
+  handle('images:status', async () => ({ ...(await images.status()), runpod: { setup: !!(readSettings(BASE).runpodKey && readSettings(BASE).runpod?.modelsAt) } }))
   handle('images:create', async (opts) => {
     await voices.release()
     return images.create(opts)
@@ -2747,6 +2747,33 @@ app.whenReady().then(() => {
     self.comfy = comfy
     return (preps[which] = self)
   }
+  // ---------- Uncensored mode: every picture drawn by MiniMax H3 Image on the person's RunPod ----------
+  // A second Images over a Studio bound to the RunPod pod. status() reads the cloud's saved model lists (no GPU);
+  // create() wakes a pod that's up or booting (it never creates one — a GPU starts only from the Cloud page's
+  // Start, the render queue's preflight or setup), draws with H3 Image whatever model a page picked, and stamps
+  // every set engine 'runpod-h3' so the gallery's get/cancel/refresh follow it to the pod even after the switch
+  // is off again.
+  let runpodH3 = null
+  const runpodH3Images = () => {
+    if (!runpodH3) {
+      const s = readSettings(BASE)
+      const st = new Studio({ dataDir: DATA, resourcesDir: resourcesDir(path.join(app.getAppPath(), 'resources')), comfyUrl: (s.runpod?.url || 'https://iv-studio-pod-asleep.proxy.runpod.net').replace(/\/+$/, ''), comfyToken: runpodToken() })
+      st.livePreview = false // the cloud has no websocket for step pictures
+      st.comfy.prep = { objectInfo: (cls) => cloudPrepFor('runpod', st.comfy).objectInfo(cls), prepare: (g) => cloudPrepFor('runpod', st.comfy).prepare(g) }
+      st.comfy.waker = () => wakeRunpod({ evenLocal: true })
+      runpodH3 = new Images({
+        studio: st,
+        dataDir: DATA,
+        forceFamily: 'h3image',
+        imageKey: () => unseal(readSettings(BASE).imageApiKey),
+        imageUrl: () => readSettings(BASE).imageApiUrl,
+        imageModel: () => readSettings(BASE).imageApiModel || 'gpt-image-1-mini'
+      })
+    }
+    return runpodH3
+  }
+  images.runpod = () => runpodH3Images()
+  images.uncensored = () => !!readSettings(BASE).uncensored
   // ---------- voices on the person's own cloud (cloudvoice.js, resources/cloud/voicehost.py) ----------
   const VOICE_BYTES = 12e9 // the voice engine's Python (about 5 GB) and its models (6.6 GB)
   const voiceReady = (which) => {

@@ -16,6 +16,23 @@ const MODES = [
 ]
 const ASPECTS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9']
 const SIZES = [0.5, 1, 1.5, 2]
+// The uncensored route (src/service/images.js pick): drawn by MiniMax H3 Image on the person's RunPod cloud GPU.
+// Always listed — a create with via: 'runpod-h3' says what's missing when RunPod isn't set up or the GPU is off.
+const RUNPOD_H3_FAMILY = {
+  id: 'runpod-h3',
+  label: 'MiniMax H3 Image (RunPod)',
+  engine: 'runpod',
+  ready: true,
+  edit: true,
+  canEdit: true,
+  models: ['MiniMax H3 Image on your RunPod cloud'],
+  sizes: [4, 8, 16],
+  defaultMp: 4,
+  maxRefs: 16,
+  noNegative: true,
+  licence: 'MiniMax-H3-Image Community License',
+  note: 'Draws on your RunPod cloud GPU in the H3 look — big, detailed pictures with nothing held back. Needs RunPod set up on the Cloud page, with the cloud GPU started.'
+}
 const DONE = ['success', 'error', 'cancelled']
 const FORM_KEY = 'iv.imageForm'
 const fresh = () => ({ mode: 'generate', family: null, model: null, prompt: '', negative: '', loras: [], aspect: '1:1', megapixels: 1, count: 1, seed: '', steps: '', cfg: '', refs: [] })
@@ -145,7 +162,7 @@ function FamilySetup({ f, remote, notify, go, onReady }) {
 }
 
 // Create -> Image: Generate and Edit with the person's own image models, their LoRAs, and a gallery.
-export default function Images({ kindSwitch, notify, go, pictureToShot, incomingLora = null, clearIncomingLora = () => {}, incomingPicture = null, clearIncomingPicture = () => {} }) {
+export default function Images({ kindSwitch, notify, go, pictureToShot, info, incomingLora = null, clearIncomingLora = () => {}, incomingPicture = null, clearIncomingPicture = () => {} }) {
   const [status, setStatus] = useState(null)
   const [form, setForm] = useState(savedForm)
   const [sets, setSets] = useState([])
@@ -195,7 +212,7 @@ export default function Images({ kindSwitch, notify, go, pictureToShot, incoming
     return () => clearInterval(t)
   }, [running])
 
-  const families = status?.families || []
+  const families = [...(status?.families || []), RUNPOD_H3_FAMILY]
   // a stale saved form from before Tools, or Tools picked: the model steps below stay on generate/edit
   const usable = families.filter((f) => f.ready && (form.mode !== 'edit' || f.edit))
   const fam = families.find((f) => f.id === form.family && f.ready) || null
@@ -255,7 +272,7 @@ export default function Images({ kindSwitch, notify, go, pictureToShot, incoming
   async function make() {
     setBusy(true)
     try {
-      const rec = await I().create({ ...form, seed: form.seed === '' ? null : Number(form.seed), steps: form.steps === '' ? null : Number(form.steps), cfg: form.cfg === '' ? null : Number(form.cfg) })
+      const rec = await I().create({ ...form, seed: form.seed === '' ? null : Number(form.seed), steps: form.steps === '' ? null : Number(form.steps), cfg: form.cfg === '' ? null : Number(form.cfg), ...(form.family === 'runpod-h3' ? { via: 'runpod-h3' } : {}) })
       setSets((all) => [rec, ...all])
     } catch (err) {
       notify(err.message)
@@ -321,6 +338,7 @@ export default function Images({ kindSwitch, notify, go, pictureToShot, incoming
         notify={notify}
       />
       {status?.error && <p className="notice">{status.error}</p>}
+      {info?.uncensored && <p className="notice">Uncensored mode is on — every picture is drawn by MiniMax H3 Image on your RunPod cloud, whatever model is picked below.</p>}
 
       {toolsMode ? (
         <PictureTools modeStep={modeStep} notify={notify} onQueued={(rec) => setSets((all) => [rec, ...all])} incoming={toFix} clearIncoming={() => setToFix(null)} />
@@ -362,7 +380,7 @@ export default function Images({ kindSwitch, notify, go, pictureToShot, incoming
               ))}
             {fam && (
               <>
-                {!codex && (
+                {!codex && fam.engine !== 'runpod' && (
                   <div className="create-field">
                     <span className="create-label mono">Checkpoint</span>
                     <select value={form.model || ''} onChange={(e) => set({ model: e.target.value })}>
@@ -409,7 +427,7 @@ export default function Images({ kindSwitch, notify, go, pictureToShot, incoming
               </div>
             </div>
             )}
-            {picking && <LoraPicker family={fam?.id || 'h3'} notify={notify} go={go} onClose={() => setPicking(false)} onPick={addLora} />}
+            {picking && <LoraPicker family={fam?.id === 'runpod-h3' ? 'h3image' : fam?.id || 'h3'} notify={notify} go={go} onClose={() => setPicking(false)} onPick={addLora} />}
           </section>
 
           {editMode && (
@@ -638,7 +656,7 @@ export default function Images({ kindSwitch, notify, go, pictureToShot, incoming
               setToFix(v.refs?.[0] || null)
               set({ mode: 'tools' })
             } else if (v.mode === 'frame') set({ mode: 'edit', refs: v.files || [] })
-            else set({ mode: v.mode, family: v.family, model: v.model, prompt: v.prompt, negative: v.negative || '', loras: v.loras || [], aspect: v.aspect, megapixels: v.megapixels, count: v.count, seed: '', refs: v.refs || [] })
+            else set({ mode: v.mode, family: v.engine === 'runpod-h3' ? 'runpod-h3' : v.family, model: v.engine === 'runpod-h3' ? 'runpod-h3' : v.model, prompt: v.prompt, negative: v.negative || '', loras: v.loras || [], aspect: v.aspect, megapixels: v.megapixels, count: v.count, seed: '', refs: v.refs || [] })
             setViewing(null)
           }}
         />

@@ -11,7 +11,7 @@ const S = () => window.ivstudio.storyboard
 const OPS = () => window.ivstudio.story
 const PP = () => window.ivstudio.preproduction
 
-function ModelPicker({ models, value, onChange }) {
+function ModelPicker({ models, value, onChange, uncensored }) {
   const families = (models?.families || []).filter((family) => family.ready && family.models?.length)
   return (
     <label className="sb-field">
@@ -23,8 +23,11 @@ function ModelPicker({ models, value, onChange }) {
             {family.models.map((model) => <option key={model} value={model}>{model.split(/[\\/]/).pop()}</option>)}
           </optgroup>
         ))}
+        <optgroup label="RunPod cloud">
+          <option value="runpod-h3">MiniMax H3 Image — the uncensored cloud GPU</option>
+        </optgroup>
       </select>
-      <span className="small dim">3D previz style · one image per beat · the animator’s reference in Blender</span>
+      <span className="small dim">{uncensored ? 'Uncensored mode is on — every beat image is drawn by MiniMax H3 Image on your RunPod cloud.' : '3D previz style · one image per beat · the animator’s reference in Blender'}</span>
     </label>
   )
 }
@@ -257,7 +260,7 @@ function RebuildDirectorMenu({ disabled, busy, onRebuild }) {
   )
 }
 
-export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender, openMuseBrowser, openMuseLocal }) {
+export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender, openMuseBrowser, openMuseLocal, info }) {
   const [films, setFilms] = useState([])
   const [filmId, setFilmId] = useState('')
   const [film, setFilm] = useState(null)
@@ -365,6 +368,9 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
     }
   }
   const beats = useMemo(() => shot ? normalizeBeats(shot) : [], [shot])
+  // the RunPod-cloud pick in the model picker routes beat images to MiniMax H3 Image there; uncensored mode does
+  // the same inside Images whatever is picked
+  const via = model === 'runpod-h3' ? 'runpod-h3' : null
   const selectedBeat = beats.find((beat) => beat.id === beatId) || beats[0]
   const selectedImage = board?.images.find((item) => item.beatId === selectedBeat?.id)
   const counts = useMemo(() => (board?.images || []).reduce((out, item) => ({ ...out, [item.status]: (out[item.status] || 0) + 1 }), {}), [board])
@@ -381,12 +387,12 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
     await S().finalize(filmId)
     if (scope === 'beat') {
       if (!selectedBeat) throw new Error('Pick a beat first.')
-      return S().generate(filmId, { model, beatIds: [selectedBeat.id], megapixels: 1 })
+      return S().generate(filmId, { model, beatIds: [selectedBeat.id], megapixels: 1, via })
     }
     const inScope = (board?.images || []).filter((i) => scope === 'film' || (scope === 'scene' ? i.sceneId === sceneId : i.shotId === shotId))
     const ids = inScope.filter((i) => ['missing', 'stale', 'error'].includes(i.status)).map((i) => i.beatId)
     if (!ids.length) throw new Error(`Nothing to generate in this ${scope} — every beat image is ready.`)
-    return S().generate(filmId, { model, beatIds: ids, megapixels: 1 })
+    return S().generate(filmId, { model, beatIds: ids, megapixels: 1, via })
   }, scope === 'beat' ? 'Generating this beat’s image.' : `Generating the ${scope}’s missing images.`)
   const approveFinal = () => act(() => S().approve(filmId, { final: true }), 'Storyboard approved.')
   // The storyboard played as a film: each beat image held for exactly its beat length, scoped as chosen.
@@ -617,7 +623,7 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
             </main>
             <aside className="sb-inspector">
               <div className="sb-section-head"><span className="mono small dim">STORYBOARD</span><span className={`sb-pill ${board?.approved ? 'approved' : ''}`}>{board?.approved ? 'Approved' : 'Draft'}</span></div>
-              <ModelPicker models={models} value={model} onChange={setModel} />
+              <ModelPicker models={models} value={model} onChange={setModel} uncensored={!!info?.uncensored} />
               <div className="sb-generation-actions">
                 <select className="sb-scope" value={scope} onChange={(e) => setScope(e.target.value)} title="What Generate covers" aria-label="Generation scope">
                   <option value="beat">This beat</option>
@@ -666,7 +672,7 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
                 <p className="small sb-prompt">{selectedImage?.prompt}</p>
                 <div className="media-actions">
                   <button className="btn btn-small" disabled={selectedImage?.status !== 'ready' || !!busy} onClick={approveImage}>{selectedImage?.approved ? 'Approved' : 'Approve image'}</button>
-                  <button className="btn btn-small" disabled={!model || board?.running || !!busy} onClick={() => act(() => S().generate(filmId, { model, beatIds: [selectedBeat.id], megapixels: 1 }), 'Regenerating this beat.')}>Regenerate beat</button>
+                  <button className="btn btn-small" disabled={!model || board?.running || !!busy} onClick={() => act(() => S().generate(filmId, { model, beatIds: [selectedBeat.id], megapixels: 1, via }), 'Regenerating this beat.')}>Regenerate beat</button>
                 </div>
                 <p className="small dim">{selectedImage?.model ? `Model: ${selectedImage.model}` : 'The selected model is recorded on every image.'}</p>
               </div>}

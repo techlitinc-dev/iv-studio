@@ -203,7 +203,8 @@ function SketchesCard({ n, settings, setSettings, notify }) {
   // an app whose main process predates this setting: it can't save it, and the dropdown would just snap back
   const stale = settings.sketchPicture === undefined
   const isGpt = value === 'gptimage' || GPT_MODELS.some((m) => m.id === value)
-  const picked = fams?.find((f) => f.id === value) || (isGpt ? fams?.find((f) => f.id === 'gptimage') : null)
+  const isRunpod = value === 'h3image-runpod'
+  const picked = fams?.find((f) => f.id === (isRunpod ? 'h3image' : value)) || (isGpt ? fams?.find((f) => f.id === 'gptimage') : null)
   const save = async (v) => {
     try {
       const s = await window.ivstudio.settings.set({ sketchPicture: v })
@@ -217,7 +218,7 @@ function SketchesCard({ n, settings, setSettings, notify }) {
     <SetCard id="sketches" n={n} title="Sketches" sub="The artist for every storyboard panel: a film's shot sketches, its places and the faces it makes up. A film can still pick its own (its settings → Draw with).">
       <SetField
         label="Draw every panel with"
-        hint="The GPT Image models need your OpenAI key (the card above) and bill per picture — no ComfyUI, no GPU. MiniMax H3 Image draws in ComfyUI (this PC or your cloud) and keeps each face and place in every panel; set it up in Settings → Setup."
+        hint="The GPT Image models need your OpenAI key (the card above) and bill per picture — no ComfyUI, no GPU. MiniMax H3 Image draws in ComfyUI (this PC or, with the RunPod pick, your own cloud GPU) and keeps each face and place in every panel; set it up in Settings → Setup."
       >
         <select value={value} onChange={(e) => save(e.target.value)} aria-label="Picture model for storyboard sketches">
           <option value="auto">Best on this PC (Flux Klein first)</option>
@@ -228,11 +229,13 @@ function SketchesCard({ n, settings, setSettings, notify }) {
           ))}
           <option value="gptimage">GPT Image (API) — the model from the GPT Image card</option>
           <option value="h3image">MiniMax H3 Image — big panels in your H3 look</option>
-          {value !== 'auto' && !isGpt && value !== 'h3image' && <option value={value}>{picked?.label || value}</option>}
+          <option value="h3image-runpod">MiniMax H3 Image on RunPod — the uncensored cloud GPU</option>
+          {value !== 'auto' && !isGpt && value !== 'h3image' && !isRunpod && <option value={value}>{picked?.label || value}</option>}
         </select>
       </SetField>
       {stale && <p className="set-hint">Quit Techlit Studio fully and open it again to use this — the running app is older than this page, so the choice can’t be saved yet.</p>}
-      {picked && !picked.ready && <p className="set-hint">{picked.label} isn't set up yet{picked.missing?.length ? `: it needs ${picked.missing.join(', ')}` : ' — set it up in Settings → Setup'}.</p>}
+      {isRunpod && <p className="set-hint">Draws every panel on your own RunPod cloud GPU with MiniMax H3 Image — the uncensored route (also the title-bar switch). It wakes a running cloud GPU, never starts one; set RunPod up on the Cloud page first.</p>}
+      {picked && !isRunpod && !picked.ready && <p className="set-hint">{picked.label} isn't set up yet{picked.missing?.length ? `: it needs ${picked.missing.join(', ')}` : ' — set it up in Settings → Setup'}.</p>}
     </SetCard>
   )
 }

@@ -1678,10 +1678,12 @@ export class Productions {
   // ---------- storyboard sketches ----------
   // A still per shot (all shots without one, or shotIds, or every shot with redo), in a hand-drawn sketch or
   // low-quality 3D previz style. An exact model pick overrides the automatic editor/drawer selection.
-  async sketch(id, { shotIds = null, redo = false, model = null, style = 'sketch' } = {}) {
+  // via: 'runpod-h3' draws the panels on the RunPod cloud with MiniMax H3 Image (the Settings → Sketches pick
+  // 'h3image-runpod' does the same); uncensored mode routes there inside Images whatever is picked.
+  async sketch(id, { shotIds = null, redo = false, model = null, style = 'sketch', via = null } = {}) {
     if (!SKETCH_STYLES[style]) throw new Error(`Unknown sketch style "${style}".`)
     let p = this.get(id)
-    let { images, editor, drawer, st } = await this.pictureModels('Sketches', p)
+    let { images, editor, drawer, st } = await this.pictureModels('Sketches', p, { via })
     if (model) {
       const family = st.families.find((f) => f.models?.includes(model))
       if (!family?.ready) throw new Error(`The image model "${model}" is not ready. Choose another or set it up in Settings → Setup.`)
@@ -1727,16 +1729,23 @@ export class Productions {
   // drawer (any model that draws from words).
   // p: the film; its settings.picture picks the model (GitHub #34). An editing model draws every sketch that keeps
   // a face or a place; a model that only draws from words draws them from words (faces are then not kept).
-  async pictureModels(what, p = null) {
-    const images = this.images()
+  // opts.via: 'runpod-h3' answers from (and draws on) the person's RunPod cloud with MiniMax H3 Image.
+  async pictureModels(what, p = null, { via = null } = {}) {
+    let images = this.images()
     if (!images) throw new Error(`${what} need Techlit Studio on this PC.`)
-    const st = await images.status()
-    const families = st.families || []
-    const gpt = families.find((x) => x.id === 'gptimage')
     // the film's own pick first, else the app-wide one (Settings → Sketches: GPT Image, MiniMax H3 Image, …)
     const filmPick = p?.settings?.picture && p.settings.picture !== 'auto' ? p.settings.picture : null
     const appPick = !filmPick && this.sketchPicture() && this.sketchPicture() !== 'auto' ? this.sketchPicture() : null
-    const pick = filmPick || appPick
+    let pick = filmPick || appPick
+    // 'h3image-runpod' (Settings → Sketches, or a film's Draw with) is H3 Image drawn on the RunPod cloud
+    if (pick === 'h3image-runpod') {
+      via = 'runpod-h3'
+      pick = 'h3image'
+    }
+    if (images.pick) images = images.pick({ via })
+    const st = await images.status()
+    const families = st.families || []
+    const gpt = families.find((x) => x.id === 'gptimage')
     if (pick) {
       let fam = families.find((x) => x.id === pick)
       // a GPT model picked by name (Settings → Sketches lists them): the GPT Image family drawing with that one
@@ -1749,11 +1758,11 @@ export class Productions {
       }
       return { images, editor: fam.edit ? fam : null, drawer: fam, st, picked: fam }
     }
-    // auto: the local families, which draw in ComfyUI
+    // auto: the local families, which draw in ComfyUI (H3 Image included, last: big and slow, but in the H3 look)
     if (st.error) throw new Error(gpt?.ready ? `${st.error} Or draw the panels with GPT Image (API), no ComfyUI needed: Settings → Sketches.` : st.error)
     const ready = (ids, edit) => ids.map((f) => families.find((x) => x.id === f && x.ready && x.models.length && (!edit || x.edit))).find(Boolean)
-    const editor = ready(['flux2', 'flux3'], true)
-    const drawer = ready(['flux2', 'zimage', 'flux3', 'krea2', 'qwen21', 'moss'], false)
+    const editor = ready(['flux2', 'flux3', 'h3image'], true)
+    const drawer = ready(['flux2', 'zimage', 'flux3', 'krea2', 'qwen21', 'moss', 'h3image'], false)
     if (!drawer) throw new Error(`${what} need a picture model. Set one up in Settings → Setup (Flux.2 Klein or Z-Image Turbo).`)
     return { images, editor, drawer, st }
   }

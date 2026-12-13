@@ -1011,7 +1011,8 @@ function FilmSettings({ v, act }) {
               {f.label}{f.edit ? '' : ' (from words: faces not kept)'}
             </option>
           ))}
-          {s.picture && s.picture !== 'auto' && fams && !picked?.ready && <option value={s.picture}>{picked?.label || s.picture} (not set up)</option>}
+          <option value="h3image-runpod">MiniMax H3 Image on RunPod — the uncensored cloud GPU</option>
+          {s.picture && s.picture !== 'auto' && s.picture !== 'h3image-runpod' && fams && !picked?.ready && <option value={s.picture}>{picked?.label || s.picture} (not set up)</option>}
         </select>
       </label>
       <label className="small" title="Preview size, steps and the finish for every shot of this film: Create's speed presets">
