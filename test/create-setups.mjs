@@ -6,7 +6,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { CreateSetups, requestOfForm, refsOfForm, setupKey } from '../src/service/createsetups.js'
+import { cleanForm } from '../src/service/createform.js'
 import { MuseWorkflows } from '../src/service/museworkflows.js'
 import { rewritePrevisPrompt } from '../src/service/previzrewrite.js'
 
@@ -27,6 +29,15 @@ const FORM = {
   aspect: '16:9', seconds: 5, media: [{ kind: 'video', path: '/clips/previz.mp4', previs: true }, { kind: 'picture', path: '/looks/room.png' }], voiceLine: null, extraLoras: []
 }
 const FILM = { scenes: [{ id: 's1', heading: 'EXT. GATE', shots: [{ id: 'a', action: 'Mara waits.' }, { id: 'b', action: 'The gate opens.' }, { id: 'c', action: 'She walks through.' }] }] }
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+await ok('Create uses the pure createform.js so the dev renderer never loads Node built-ins', () => {
+  const createSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/components/Create.jsx'), 'utf8')
+  assert.match(createSrc, /import \{ cleanForm \} from '\.\.\/\.\.\/\.\.\/service\/createform'/)
+  const formSrc = fs.readFileSync(path.join(ROOT, 'src/service/createform.js'), 'utf8')
+  assert.doesNotMatch(formSrc, /from ['"]node:|require\(['"]node:/)
+  assert.equal(setupKey(FORM), JSON.stringify(cleanForm(FORM)), 'window and main compute the same setup key')
+})
 
 await ok('the store persists scene defaults and shot approvals, and the gate tracks changes', () => {
   const dir = tmp()

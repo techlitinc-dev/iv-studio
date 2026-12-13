@@ -24,7 +24,7 @@ import { finishFor, previewFor, savedPreviewMp, savedSpeed, speedOf } from '../.
 import Starters from './Starters'
 import { CinemaChips, CinemaPicker, PromptTools, useSlate } from './CraftKit'
 import { withSetups, withoutSetups } from '../../../service/setuptext'
-import { cleanForm } from '../../../service/createmem'
+import { cleanForm } from '../../../service/createform'
 import { starterById, starterForm } from '../starters'
 import TemplateBar from './Templates'
 import SavedShotsBar from './SavedShots'

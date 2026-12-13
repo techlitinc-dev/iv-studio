@@ -1,30 +1,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { KINDS, check, cleanForm } from './createform.js'
+
+export { KINDS, cleanForm }
 
 // What Create remembers (create-memory.json in the data folder, so Incognito keeps its own):
 //   last:      per side (video, image), the form as it was last left or run, so Create opens set up the same way
 //   templates: per side, named setups the person saved (settings, and optionally the prompt and the media)
 // Forms are stored as the window sends them, minus what only makes sense right now (the shot a run joins,
 // probed file details). Nothing here is read by renders; it only fills the form.
-export const KINDS = ['video', 'image']
-const DROP = ['projectId', 'projectName', 'voiceItem']
 const MAX_TEMPLATES = 100
-const MAX_BYTES = 256 * 1024
-
-function check(kind) {
-  if (!KINDS.includes(kind)) throw new Error(`Unknown side "${kind}": use video or image.`)
-}
-
-// A plain copy of a form without the passing details; media keep only their kind and file (and soft mouth).
-export function cleanForm(form) {
-  const f = JSON.parse(JSON.stringify(form || {}))
-  for (const k of DROP) delete f[k]
-  if (Array.isArray(f.media)) f.media = f.media.filter((m) => m?.path || m?.file).map((m) => ({ kind: m.kind, path: m.path || m.file, ...(m.softMouth ? { softMouth: true } : {}), ...(m.previs ? { previs: true } : {}) }))
-  if (Array.isArray(f.refs)) f.refs = f.refs.filter(Boolean).map((r) => (typeof r === 'string' ? r : { ...r, info: undefined }))
-  if (JSON.stringify(f).length > MAX_BYTES) throw new Error('That setup is too large to keep.')
-  return f
-}
 
 export class CreateMemory {
   constructor({ dataDir }) {
