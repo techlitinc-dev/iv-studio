@@ -172,7 +172,7 @@ function PdfDialog({ preview, done, htmlDone, busy, progress, onClose, onCompile
         {waiting > 0 ? <p className="notice">The complete book will still include every beat. {summary.missing > 0 && `${summary.missing} images are not generated. `}{summary.stale > 0 && `${summary.stale} images are stale. `}{summary.generating > 0 && `${summary.generating} images are still generating.`} They will have clearly labelled placeholders.</p> : <p className="notice">Every timed beat has a generated reference image. The book is ready for review.</p>}
         <div className="sb-pdf-chapters"><span>01 · Story</span><span>02 · World</span><span>03 · Character Bible</span><span>04 · Screenplay</span><span>05 · Shot Book</span><span>06 · Beat Atlas</span><span>07 · Appendix</span></div>
         <p className="small dim">Includes the complete screenplay, full character bibles and reference views, cast and locations, every shot and H3 prompt, and every timed beat with its image, timing, performance, sound, motion and storyboard prompt. Compiled locally on A4 pages.</p>
-        <p className="small dim">The interactive edition ships the same content as a ready-to-host website (impress.js): one zip with the presentation, every image and the player. Unzip it anywhere, open index.html, or upload the folder to any static host and share the link.</p>
+        <p className="small dim">The web edition ships the same content as a simple ready-to-host website: one zip with the whole site and every image. Unzip it anywhere, open index.html, or upload the folder to any static host and share the link. No libraries, no player — it just scrolls.</p>
         {(busy || progress) && !done && (
           <div className="sb-pdf-progress" role="status" aria-live="polite">
             <div className="sb-pdf-progress-copy small">
@@ -185,12 +185,12 @@ function PdfDialog({ preview, done, htmlDone, busy, progress, onClose, onCompile
           </div>
         )}
         {done && <p className="notice">PDF saved: {done}</p>}
-        {htmlDone && <p className="notice">Interactive site saved: {htmlDone} — unzip and open index.html, or host the folder anywhere.</p>}
+        {htmlDone && <p className="notice">Review site saved: {htmlDone} — unzip and open index.html, or host the folder anywhere.</p>}
         <div className="modal-foot">
           <button className="btn" disabled={busy} onClick={onClose}>Close</button>
           {done && <><button className="btn" onClick={onReveal}>Show in folder</button><button className="btn btn-primary" onClick={onOpen}>Open PDF</button></>}
           {htmlDone && !done && <><button className="btn" onClick={onRevealHtml}>Show the site zip</button><button className="btn btn-primary" onClick={onOpenHtml}>Open the site zip</button></>}
-          {!done && !htmlDone && <><button className="btn" disabled={busy} onClick={onCompileHtml} title="The same review as a ready-to-host impress.js slideshow in one zip">{busy ? 'Compiling your review…' : 'Download interactive HTML'}</button><button className="btn btn-primary" disabled={busy || !summary.scenes} onClick={onCompile}>{busy ? 'Compiling your review…' : 'Download cinematic PDF'}</button></>}
+          {!done && !htmlDone && <><button className="btn" disabled={busy} onClick={onCompileHtml} title="The same review as a simple ready-to-host website in one zip">{busy ? 'Compiling your review…' : 'Download review website'}</button><button className="btn btn-primary" disabled={busy || !summary.scenes} onClick={onCompile}>{busy ? 'Compiling your review…' : 'Download cinematic PDF'}</button></>}
         </div>
       </div>
     </div>
@@ -571,7 +571,7 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
       setPdfProgress(null)
     }
   }
-  // The same review document as the PDF, as a ready-to-host impress.js slideshow in one zip.
+  // The same review document as the PDF, as a simple ready-to-host website in one zip.
   async function compileHtml() {
     setPackageBusy(true)
     setPdfProgress({ stage: 'preparing', detail: 'Preparing review data…', progress: 2 })
@@ -579,7 +579,7 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
       const result = await PP().html(filmId)
       if (result?.file) {
         setHtmlDone(result.file)
-        notify(`Interactive review saved (${result.slides} slides): ${result.file}`, 'info')
+        notify(`Review site saved (${result.cards} shot and beat cards): ${result.file}`, 'info')
       }
     } catch (error) {
       notify(error.message)

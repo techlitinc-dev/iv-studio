@@ -1,19 +1,16 @@
-// The interactive review export: the same buildReviewDocument the cinematic PDF renders, published as a
-// ready-to-host impress.js slideshow (one zip: index.html + impress.js + assets/).
+// The web review export: the same buildReviewDocument the cinematic PDF renders, published as a simple
+// ready-to-host website (one zip: index.html + assets/, no libraries).
 //   node test/review-html.mjs
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import JSZip from 'jszip'
 import { buildReviewDocument } from '../src/service/review-document.js'
-import { renderPresentationHtml, writeReviewHtmlSite } from '../src/service/review-html.js'
+import { renderSiteHtml, writeReviewHtmlSite } from '../src/service/review-html.js'
 import { assetFiles } from '../src/service/review-pdf.js'
 import { beatFingerprint } from '../src/service/storyOperations.js'
 
-const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
-const IMPRESS = path.join(REPO, 'resources', 'vendor', 'impress.js')
 // 1×1 PNG
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
 
@@ -51,27 +48,31 @@ try {
   const document = buildReviewDocument(film, { characters: [], voices: [] })
   check(document.summary.scenes === 1 && document.summary.beats === 2, 'the review document carries the film (same source as the PDF)')
 
-  const html = renderPresentationHtml(document, { assetUrl: () => 'assets/x.jpg' })
-  for (const needle of ['The Potter', 'A potter finds her best bowl', '01', 'Story', 'World', 'Character Bible', 'Screenplay', 'Shot Book', 'Beat Atlas', 'Appendix', 'She lifts the bowl into the light', 'Hands close around the bowl', 'impress.js']) {
-    check(html.includes(needle), `the presentation HTML contains "${needle}"`)
+  const html = renderSiteHtml(document, { assetUrl: () => 'assets/x.jpg' })
+  for (const needle of ['The Potter', 'A potter finds her best bowl', '>Story<', '>World<', 'Character Bible', '>Screenplay<', 'Shot Book', 'Beat Atlas', '>Appendix<', 'She lifts the bowl into the light', 'Hands close around the bowl', 'INT. STUDIO - NIGHT']) {
+    check(html.includes(needle), `the site HTML contains "${needle}"`)
   }
-  check(!/src="https?:|href="https?:/.test(html), 'no external network references in the presentation HTML')
-  check((html.match(/class="step/g) || []).length >= 12, 'the deck has a cover, chapters and content slides')
+  check(!/src="https?:|href="https?:/.test(html), 'no external network references in the site HTML')
+  check(!/impress/i.test(html), 'no impress.js anywhere in the site')
+  check((html.match(/<article class="card/g) || []).length >= 5, 'cast, world, shot and beat cards render')
+  check(/<header class="top">[\s\S]*<nav>/.test(html) && (html.match(/<section class="chapter/g) || []).length === 7, 'a sticky menu and the seven chapters')
+  check(/addEventListener\('scroll'/.test(html), 'a tiny inline script keeps the progress bar and menu')
 
   const destination = path.join(root, 'site.zip')
-  const result = await writeReviewHtmlSite({ document, destination, impressFile: IMPRESS, ffmpeg: null })
-  check(result.file === destination && fs.statSync(destination).size > 10000, 'the site zip is written')
+  const result = await writeReviewHtmlSite({ document, destination, ffmpeg: null })
+  check(result.file === destination && fs.statSync(destination).size > 2000, 'the site zip is written')
   const zip = await JSZip.loadAsync(fs.readFileSync(destination))
+  const names = Object.keys(zip.files).filter((name) => !zip.files[name].dir)
+  check(!names.includes('impress.js'), 'no presentation engine in the zip')
+  check(names.includes('index.html') && names.includes('README.txt'), 'the zip has the site and its README')
   const index = await zip.file('index.html').async('string')
-  check(/<div id="impress">/.test(index), 'the zip index.html is the impress presentation')
   check(!/src="data:|href="data:/.test(index), 'every image is a file in the zip, not a data URI')
-  check(index.includes('impress.js') && (await zip.file('impress.js').async('nodebuffer')).equals(fs.readFileSync(IMPRESS)), 'the vendored impress.js ships in the zip, byte for byte')
-  const assets = Object.keys(zip.files).filter((name) => name.startsWith('assets/') && !zip.files[name].dir)
+  const assets = names.filter((name) => name.startsWith('assets/'))
   check(assets.length === assetFiles(document).length && assets.length >= 2, `all ${assetFiles(document).length} referenced images are files under assets/`)
   for (const name of assets) check(index.includes(name), `index.html references ${name}`)
   const readme = await zip.file('README.txt').async('string')
-  check(/Open index\.html/.test(readme) && /Space move/.test(readme), 'the README explains hosting and controls')
-  check(result.slides >= 12, `the run reports its slide count (${result.slides})`)
+  check(/Open index\.html/.test(readme) && /scroll/i.test(readme), 'the README explains hosting and reading')
+  check(result.cards === 1 + 2, `the run reports its card count (${result.cards})`)
 } finally {
   fs.rmSync(root, { recursive: true, force: true })
 }

@@ -1824,26 +1824,24 @@ app.whenReady().then(() => {
     }
     return writeReviewPdf({ document: review, destination, BrowserWindow, ffmpeg: edits.ffmpeg, onProgress: progress })
   })
-  // The same review document as the PDF, published as a ready-to-host impress.js slideshow in one zip.
+  // The same review document as the PDF, published as a ready-to-host website in one zip.
   handle('preproduction:html', async (id) => {
     const progress = (payload) => send('preproduction:pdfProgress', payload ? { filmId: id, ...payload } : null)
     progress({ stage: 'preparing', detail: 'Collecting film data…', progress: 2 })
     const film = productions.get(id)
     const review = buildReviewDocument(film, { characters: studio.characters(), voices: voices.list() })
-    const impressFile = path.join(resourcesDir(path.join(app.getAppPath(), 'resources')), 'vendor', 'impress.js')
-    if (!fs.existsSync(impressFile)) throw new Error('The presentation engine (resources/vendor/impress.js) is missing from this install.')
     let destination = TEST_COPY && process.env.IV_STUDIO_PREPRODUCTION_HTML
     if (!destination) {
       progress({ stage: 'dialog', detail: 'Choose save location…', progress: 4 })
       const safe = String(film.name || 'film').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim() || 'film'
-      const r = await dialog.showSaveDialog(win, { title: 'Download the interactive preproduction review', defaultPath: path.join(app.getPath('documents'), `${safe} - presentation - revision ${review.revision}.zip`), filters: [{ name: 'HTML presentation site', extensions: ['zip'] }] })
+      const r = await dialog.showSaveDialog(win, { title: 'Download the preproduction review site', defaultPath: path.join(app.getPath('documents'), `${safe} - review site - revision ${review.revision}.zip`), filters: [{ name: 'HTML review site', extensions: ['zip'] }] })
       if (r.canceled || !r.filePath) {
         progress(null)
         return null
       }
       destination = r.filePath
     }
-    return writeReviewHtmlSite({ document: review, destination, impressFile, ffmpeg: edits.ffmpeg, onProgress: progress })
+    return writeReviewHtmlSite({ document: review, destination, ffmpeg: edits.ffmpeg, onProgress: progress })
   })
   handle('story:operate', (id, operation) => productions.operate(id, operation))
   handle('storyboard:models', () => storyboards.models())
