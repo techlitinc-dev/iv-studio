@@ -1774,7 +1774,7 @@ app.whenReady().then(() => {
   ivWorkspace = workspaceHost({appId:'studio',dataDir:DATA,disabled:INCOGNITO,receive:(h,w)=>receiveStudio(h,w,productions)})
   ivWorkspace.capture(pendingWorkspaceArgs);ivWorkspace.ready()
   const storyboards = new Storyboards({ films: () => productions, images: () => images, edits, onChange: () => send('storyboard:changed', {}) })
-  const lookdev = new LookDev({ films: () => productions, images: () => images, onChange: () => send('lookdev:changed', {}) })
+  const lookdev = new LookDev({ films: () => productions, images: () => images, onChange: () => send('lookdev:changed', {}), dataDir: DATA })
   const skillsDir = path.join(resourcesDir(path.join(app.getAppPath(), 'resources')), 'agent-skills', 'director-skills')
   const preproductions = new Preproductions({ dataDir: DATA, productions, characters: () => studio.characters(), skillsDir: fs.existsSync(skillsDir) ? skillsDir : '' })
   handle('preproduction:pick', async (directory = false) => {
@@ -1865,7 +1865,8 @@ app.whenReady().then(() => {
   handle('lookdev:get', (filmId) => lookdev.get(filmId))
   handle('lookdev:setSource', (filmId, beatId, file) => lookdev.setSource(filmId, beatId, file))
   handle('lookdev:updateBeat', (filmId, beatId, patch) => lookdev.updateBeat(filmId, beatId, patch))
-  handle('lookdev:refinePrompt', (filmId, beatId) => lookdev.refinePrompt(filmId, beatId))
+  handle('lookdev:refinePrompt', (filmId, beatId) => lookdev.refinePrompt(filmId, beatId, writerOf(readSettings(BASE))))
+  handle('lookdev:useStoryboardFrame', (filmId, beatId) => lookdev.useStoryboardFrame(filmId, beatId))
   handle('lookdev:addRef', (filmId, beatId, file) => lookdev.addRef(filmId, beatId, file))
   handle('lookdev:removeRef', (filmId, beatId, file) => lookdev.removeRef(filmId, beatId, file))
   handle('lookdev:generate', (filmId, beatId) => lookdev.generate(filmId, beatId))

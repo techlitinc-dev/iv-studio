@@ -280,4 +280,72 @@ await ok('Hermes looks at the pictures and rewrites the prompt; cinematography p
   fs.rmSync(dataDir, { recursive: true, force: true })
 })
 
+await ok('the agent harness refines the prompt and knows the beat’s LoRAs', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-harness-'))
+  const { productions, filmId, frame, face } = fixture(dataDir)
+  const seen = []
+  const writer = {
+    jpegOf: async ({ file }) => `jpeg:${file}`,
+    localWriterModel: async () => ({ name: 'unused-locally' }),
+    localChat: async () => { throw new Error('the local writer must not be called for a harness engine') }
+  }
+  const harness = {
+    isHarness: (engine) => engine === 'hermes',
+    harnessJson: async (req) => {
+      seen.push(req)
+      return { prompt: '<Picture 1> is fully preserved. Photorealistic rainy night, soaked yellow raincoat, sodium light.' }
+    }
+  }
+  const lookdev = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, []), pollMs: 1, writer, harness })
+  const [first] = beatIds(lookdev, filmId)
+  lookdev.setSource(filmId, first, frame)
+  lookdev.addRef(filmId, first, face)
+  lookdev.updateBeat(filmId, first, { loras: [{ name: 'film_look.safetensors', strength: 0.8 }] })
+  const out = await lookdev.refinePrompt(filmId, first, { engine: 'hermes', model: '' })
+  assert.equal(out.engine, 'hermes')
+  assert.match(out.prompt, /Photorealistic rainy night/)
+  assert.equal(seen.length, 1)
+  const req = seen[0]
+  assert.equal(req.engine, 'hermes')
+  assert.match(req.system, /LoRAs are listed as attached/)
+  assert.match(req.user, /film_look\.safetensors at strength 0\.8/, 'the LoRAs on the beat are named for the writer')
+  assert.match(req.user, /keep their trigger words/)
+  assert.deepEqual(req.images.map((im) => im.name), ['lookdev-1.jpg', 'lookdev-2.jpg'], 'the agent gets the frame and the reference as named pictures')
+  assert.equal(lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0].prompt, out.prompt, 'the refined prompt is saved on the beat')
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('the storyboard’s 3D-blockout frame can be the guide: it is copied, set as Picture 1 and repainted', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-sb-'))
+  const { productions, filmId, frame } = fixture(dataDir)
+  const made = []
+  const lookdev = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, made), pollMs: 1, dataDir })
+  const [first] = beatIds(lookdev, filmId)
+
+  // no storyboard frame yet: a clear error, and the upload path still works
+  assert.throws(() => lookdev.useStoryboardFrame(filmId, first), /No storyboard frame/)
+
+  // the app's 3D-blockout render for the beat
+  const sbFile = path.join(dataDir, 'storyboard-b1.png')
+  fs.writeFileSync(sbFile, 'png-blockout-frame')
+  productions.patch(filmId, (film) => {
+    film.storyboard ||= { images: {} }
+    film.storyboard.images[first] = { file: sbFile, status: 'ready', prompt: 'A low-poly 3D previz frame…' }
+  })
+  let view = lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0]
+  assert.equal(view.storyboardImage, sbFile, 'the beat view offers the storyboard frame')
+
+  lookdev.useStoryboardFrame(filmId, first)
+  view = lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0]
+  assert.ok(view.source && view.source !== sbFile, 'the source is a copy, not the storyboard file itself')
+  assert.ok(view.source.startsWith(path.join(dataDir, 'lookdev')), 'the copy lives in the data folder')
+  assert.equal(fs.readFileSync(view.source, 'utf8'), 'png-blockout-frame')
+
+  // the blockout guide drives a photoreal repaint exactly like an uploaded Blender frame
+  await lookdev.generate(filmId, first)
+  while (lookdev.running.size) await wait(5)
+  assert.deepEqual(made[0].refs[0], view.source, 'the blockout frame is Picture 1 of the repaint')
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
 console.log(`\n${n} ok`)

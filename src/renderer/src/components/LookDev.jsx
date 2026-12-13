@@ -383,14 +383,15 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
     if (!beat.source) act(() => L().setSource(filmId, beat.beatId, files[0])).then(() => addRefs(files.slice(1)))
     else addRefs(files)
   }
-  // Hermes (the writer from Settings → Prompt writer) looks at the beat frame and the references, and
-  // rewrites the prompt for a more realistic frame. It saves the beat's prompt itself.
+  // The writer from Settings → Prompt writer (Hermes when that's the choice) looks at the beat frame and the
+  // references, and rewrites the prompt for a more realistic frame. It saves the beat's prompt itself.
+  const WRITER_NAMES = { hermes: 'Hermes', claude: 'Claude', codex: 'ChatGPT', local: 'The prompt writer' }
   const refine = async () => {
     setRefining(true)
     try {
-      await L().refinePrompt(filmId, beat.beatId)
+      const out = await L().refinePrompt(filmId, beat.beatId)
       setPromptDraft(null)
-      notify('Hermes looked at the pictures and rewrote the prompt.', 'info')
+      notify(`${WRITER_NAMES[out?.engine] || 'The writer'} looked at the pictures and rewrote the prompt.`, 'info')
     } catch (e) {
       notify(e.message)
     } finally {
@@ -419,7 +420,7 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
       <div className="create-layout">
         <div className="create-steps">
           <section className="create-step">
-            <StepHead n={1} title="The beat frame" sub="The frame you rendered in Blender for this beat. Its composition, camera and staging stay; the look changes. Add pictures to bring things in from them." />
+            <StepHead n={1} title="The beat frame" sub="The 3D-blockout guide for this beat — your Blender render, or the storyboard frame. Its composition, camera and staging stay; the look changes. Add pictures to bring things in from them." />
             <div className="image-refs create-drop" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
               {beat.source && (
                 <div className="image-ref">
@@ -427,6 +428,13 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
                   <span className="mono small">Picture 1 · Blender</span>
                   <button className="lora-chip-x" title="Take it out" disabled={off} onClick={() => act(() => L().setSource(filmId, beat.beatId, null))}>×</button>
                 </div>
+              )}
+              {!beat.source && beat.storyboardImage && (
+                <button className="image-ref add" disabled={off} onClick={() => act(() => L().useStoryboardFrame(filmId, beat.beatId), 'The storyboard frame is the guide now — refine the prompt, then repaint it photorealistically.')}>
+                  <img src={fileUrl(beat.storyboardImage)} alt="Storyboard frame" />
+                  <span>Use the storyboard frame</span>
+                  <span className="small dim">the 3D-blockout render for this beat</span>
+                </button>
               )}
               {beat.refs.map((r, i) => (
                 <div key={r + i} className="image-ref">
@@ -457,7 +465,7 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
               <StepHead n={2} title="What it becomes" sub="The finished film frame: faces, wardrobe, materials, light, colour. Say what stays." />
               <span style={{ display: 'flex', gap: 10, flex: 'none' }}>
                 {beat.customPrompt && <button className="link-btn mono small" disabled={off} onClick={() => act(() => L().updateBeat(filmId, beat.beatId, { prompt: null }), 'Back to the default prompt.')}>Reset</button>}
-                <button className="link-btn mono small" disabled={refining || off || !beat.source} title="Hermes looks at the beat frame and the references, and rewrites the prompt for a more realistic frame" onClick={refine}>{refining ? 'Hermes is looking…' : 'Refine with Hermes'}</button>
+                <button className="link-btn mono small" disabled={refining || off || !beat.source} title="The writer from Settings → Prompt writer (Hermes when that's the choice) looks at the beat frame and the references, and rewrites the prompt for a more realistic frame" onClick={refine}>{refining ? 'The writer is looking…' : 'Refine the prompt'}</button>
               </span>
             </span>
             <textarea

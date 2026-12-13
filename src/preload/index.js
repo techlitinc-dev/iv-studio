@@ -98,7 +98,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
   story: { operate: call('story:operate'), open: call('story:open') },
   storyboard: { models: call('storyboard:models'), get: call('storyboard:get'), finalize: call('storyboard:finalize'), generate: call('storyboard:generate'), cancel: call('storyboard:cancel'), approve: call('storyboard:approve'), useImage: call('storyboard:useImage'), animatic: call('storyboard:animatic'), saveAnimatic: call('storyboard:saveAnimatic'), onChanged: on('storyboard:changed') },
   // Look Development (src/service/lookdev.js): upload the Blender beat frame -> MiniMax H3 Image -> approve -> video
-  lookdev: { status: call('lookdev:status'), get: call('lookdev:get'), setSource: call('lookdev:setSource'), updateBeat: call('lookdev:updateBeat'), refinePrompt: call('lookdev:refinePrompt'), addRef: call('lookdev:addRef'), removeRef: call('lookdev:removeRef'), generate: call('lookdev:generate'), cancel: call('lookdev:cancel'), approve: call('lookdev:approve'), useImage: call('lookdev:useImage'), onChanged: on('lookdev:changed') },
+  lookdev: { status: call('lookdev:status'), get: call('lookdev:get'), setSource: call('lookdev:setSource'), updateBeat: call('lookdev:updateBeat'), refinePrompt: call('lookdev:refinePrompt'), useStoryboardFrame: call('lookdev:useStoryboardFrame'), addRef: call('lookdev:addRef'), removeRef: call('lookdev:removeRef'), generate: call('lookdev:generate'), cancel: call('lookdev:cancel'), approve: call('lookdev:approve'), useImage: call('lookdev:useImage'), onChanged: on('lookdev:changed') },
   // Feature films: acts and sequences over productions, with a trailer (Sizzle) and songs (Music) (src/service/feature.js)
   features: {
     list: call('features:list'),

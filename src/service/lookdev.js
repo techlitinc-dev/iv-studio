@@ -1,14 +1,19 @@
 // Look Development: the stage between the Blender previz and video generation. For each beat the user uploads
-// the frame they rendered in Blender, writes (or refines) a prompt, adds LoRAs and any extra reference pictures,
-// and repaints the frame into the film's final look with MiniMax H3 Image — the same controls as Create → Image.
-// Every run appends to the beat's history (nothing is deleted, and any earlier image can become a reference for
-// the next run); one image is approved and sent to video, where it becomes the shot's opening frame and the
-// Ref2VA beat reference. A beat whose action, camera or timing changes goes stale: its images stay visible but
-// cannot be approved or sent until it is regenerated. Every image keeps its prompt, seed, LoRAs and references.
+// the frame they rendered in Blender (or lifts the app's own 3D-blockout storyboard frame), writes (or refines)
+// a prompt, adds LoRAs and any extra reference pictures, and repaints the frame into the film's final look with
+// MiniMax H3 Image — the same controls as Create → Image. Prompt refinement runs on the writer chosen in
+// Settings → Prompt writer: the Hermes agent when that is the choice (it sees the pictures through the agent
+// harness), the local/OpenAI-compatible writer otherwise. Every run appends to the beat's history (nothing is
+// deleted, and any earlier image can become a reference for the next run); one image is approved and sent to
+// video, where it becomes the shot's opening frame and the Ref2VA beat reference. A beat whose action, camera or
+// timing changes goes stale: its images stay visible but cannot be approved or sent until it is regenerated.
+// Every image keeps its prompt, seed, LoRAs and references.
 import fs from 'node:fs'
 import crypto from 'node:crypto'
+import path from 'node:path'
 import { beatFingerprint, shotBeats } from './storyOperations.js'
 import { jpegOf, localChat, localWriterModel } from './prompter.js'
+import { harnessJson, isHarness } from './harness.js'
 
 const now = () => new Date().toISOString()
 const exists = (file) => !!file && fs.existsSync(file)
@@ -33,6 +38,7 @@ HOW TO WRITE
 - The first picture is a grey 3D previz frame: the prompt must keep its exact composition, camera angle, framing, character positions and staging, and must say not to copy its grey materials, flat light or viewport look. Call the pictures <Picture 1>, <Picture 2> in the order given.
 - Every picture after the first is a reference: name what to take from it (a face, wardrobe, the place, materials, the colour palette).
 - Describe the finished frame, not instructions: one clear focus; where things are; the light and mood; the realism cues that suit this scene (skin texture, fabric weave, natural imperfections, depth of field, film grain, practical light sources).
+- When LoRAs are listed as attached to the repaint, keep their trigger words in the prompt: a listed LoRA supplies its style, so don't describe what it already supplies and never contradict it — set the scene, faces, light and palette around it.
 - Write in English, under 220 words. No negative prompts, no render settings, no text or labels in the picture, no real people's names, no named artists or franchises.
 Answer with JSON only: {"prompt": "..."}`
 const REFINE_SCHEMA = { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] }
@@ -56,12 +62,14 @@ export function lookdevPrompt(film, scene, shot, beat) {
 }
 
 export class LookDev {
-  constructor({ films, images, onChange = () => {}, pollMs = 1000, writer = null }) {
+  constructor({ films, images, onChange = () => {}, pollMs = 1000, writer = null, dataDir = null, harness = null }) {
     this.films = films
     this.images = images
     this.onChange = onChange
     this.pollMs = pollMs
     this.writer = writer || { jpegOf, localChat, localWriterModel }
+    this.harness = harness || { isHarness, harnessJson }
+    this.dataDir = dataDir
     this.running = new Map() // filmId -> { beatId, cancel, currentImageId }
   }
 
@@ -84,6 +92,7 @@ export class LookDev {
     const history = (record?.history || []).map((item) => ({ ...item, exists: exists(item.file), current: item.sourceFingerprint === fingerprint }))
     const approvedItem = record?.approved != null ? history[record.approved] : null
     const running = this.running.get(film.id)
+    const storyboard = film.storyboard?.images?.[row.beat.id]
     return {
       sceneId: row.scene.id,
       shotId: row.shot.id,
@@ -93,6 +102,7 @@ export class LookDev {
       action: row.beat.action || row.shot.action || '',
       camera: typeof row.beat.camera === 'string' ? row.beat.camera : row.shot.camera || '',
       source: exists(record?.source) ? record.source : null,
+      storyboardImage: storyboard?.file && exists(storyboard.file) ? storyboard.file : null,
       prompt: record?.prompt ?? lookdevPrompt(film, row.scene, row.shot, row.beat),
       customPrompt: record?.prompt != null,
       cinema: record?.cinema || [],
@@ -210,35 +220,63 @@ export class LookDev {
     })
   }
 
-  // Hermes looks at the beat's pictures (the Blender frame first, then the references) and rewrites the
-  // prompt for a more realistic frame. The writer is the one from Settings → Prompt writer, and it must see
-  // pictures. The rewritten prompt is saved on the beat; the person's own edits start from it.
-  async refinePrompt(filmId, beatId) {
+  // The writer from Settings → Prompt writer looks at the beat's pictures (the Blender frame first, then the
+  // references) and rewrites the prompt for a more realistic frame. When the chosen writer is an agent harness
+  // (Hermes, Claude, ChatGPT) the agent itself sees the pictures as files; the local/OpenAI-compatible writer
+  // sees them as images on the chat. The rewritten prompt is saved on the beat; the person's own edits win from
+  // there. LoRAs attached to the beat are named so the prompt keeps their trigger words and works with them.
+  async refinePrompt(filmId, beatId, { engine = 'local', model } = {}) {
     const film = this.films().get(filmId)
     const row = this.rowOf(film, beatId)
     const view = this.beatView(film, row)
-    if (!view.source) throw new Error('Upload the beat’s Blender frame first, so Hermes has something to look at.')
+    if (!view.source) throw new Error('Upload the beat’s Blender frame first, so the writer has something to look at.')
     const pictures = [view.source, ...view.refs].slice(0, 6)
-    const images = []
-    for (const file of pictures) images.push(await this.writer.jpegOf({ file }))
-    const { name } = await this.writer.localWriterModel(null, { needsEyes: 'look at the beat’s pictures' })
+    const imageObjs = []
+    for (const [index, file] of pictures.entries()) imageObjs.push({ name: `lookdev-${index + 1}.jpg`, data: await this.writer.jpegOf({ file }) })
     const look = [film.look?.notes, film.look?.lookbook?.words].filter(Boolean).join(' ')
+    const loras = view.loras?.length
+      ? `LoRAs attached to this repaint (keep their trigger words in the prompt; each LoRA supplies its style — describe the scene, faces, light and palette around them, never against them): ${view.loras.map((l) => `${l.name} at strength ${l.strength}`).join(', ')}.`
+      : null
     const content = [
       `Scene: ${row.scene.heading || row.scene.location || 'the scene'}.`,
       `The moment (${view.from}s–${view.to}s of the shot): ${view.action || 'the approved moment.'}`,
       view.camera ? `Camera: ${view.camera}.` : null,
       look ? `The film’s look: ${look}.` : null,
+      loras,
       `The pictures, in order: <Picture 1> is the grey 3D Blender frame for this beat${pictures.length > 1 ? `; <Picture 2>${pictures.length > 2 ? ` to <Picture ${pictures.length}>` : ''} ${pictures.length > 2 ? 'are references' : 'is a reference'} (a face, wardrobe, the place or the style)` : ''}.`,
       view.prompt ? `The current draft prompt:\n${view.prompt}` : null,
       'Write the improved prompt.'
     ].filter(Boolean).join('\n')
-    const out = await this.writer.localChat({ model: name, system: HERMES_SYSTEM, messages: [{ role: 'user', content, images }], schema: REFINE_SCHEMA, temperature: 0.5, ctx: 16384, maxTokens: 2000 })
+    let out
+    if (this.harness.isHarness(engine)) {
+      out = await this.harness.harnessJson({ engine, model, system: HERMES_SYSTEM, user: content, schema: REFINE_SCHEMA, images: imageObjs })
+    } else {
+      const { name } = await this.writer.localWriterModel(model, { needsEyes: 'look at the beat’s pictures' })
+      out = await this.writer.localChat({ model: name, system: HERMES_SYSTEM, messages: [{ role: 'user', content, images: imageObjs.map((im) => im.data) }], schema: REFINE_SCHEMA, temperature: 0.5, ctx: 16384, maxTokens: 2000 })
+    }
     const prompt = String(out?.prompt || '').trim()
-    if (!prompt) throw new Error('Hermes gave no prompt back. Try again.')
+    if (!prompt) throw new Error('The writer gave no prompt back. Try again.')
     this.patchBeat(filmId, beatId, (record) => {
       record.prompt = prompt
     })
-    return { prompt }
+    return { prompt, engine }
+  }
+
+  // The app's own 3D-blockout storyboard frame becomes the beat's <Picture 1>: the same guide role as an
+  // uploaded Blender frame. The file is copied into the data folder so a later storyboard regenerate can't
+  // take a frame the look work already stands on.
+  useStoryboardFrame(filmId, beatId) {
+    const film = this.films().get(filmId)
+    const file = film.storyboard?.images?.[beatId]?.file
+    if (!file || !exists(file)) throw new Error('No storyboard frame for this beat yet — draw the storyboard first, or upload your Blender frame.')
+    let source = file
+    if (this.dataDir) {
+      const dir = path.join(this.dataDir, 'lookdev')
+      fs.mkdirSync(dir, { recursive: true })
+      source = path.join(dir, `${filmId}-${beatId}${path.extname(file) || '.png'}`)
+      fs.copyFileSync(file, source)
+    }
+    return this.setSource(filmId, beatId, source)
   }
 
   // One beat, one run: MiniMax H3 Image edits the uploaded frame with the beat's prompt, LoRAs and references.
