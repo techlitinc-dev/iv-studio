@@ -540,12 +540,15 @@ function createWindow() {
   // layout in one corner. Pages are laid out for about 1600 x 1000; past that everything scales up together (like
   // browser zoom, so the layout's own breakpoints still apply), to 150% at most.
   let zoomTimer = null
+  // Ctrl/Cmd + and − zoom the whole UI in and out (like browser zoom) on top of the fitted size; Ctrl/Cmd 0
+  // returns to the fitted size. Numpad +/− work too.
+  let userZoom = 1
   const fitZoom = () => {
     if (!win || win.isDestroyed()) return
     const [w, h] = win.getContentSize()
     // Settings → Accessibility → Text size scales on top
     const scale = TEXT_SIZES[readSettings(BASE).textSize] || 1
-    const z = Math.round(Math.min(1.5, Math.max(1, Math.min(w / 1600, h / 1000))) * scale * 20) / 20
+    const z = Math.round(Math.min(3, Math.max(0.5, Math.min(1.5, Math.max(1, Math.min(w / 1600, h / 1000))) * scale * userZoom)) * 20) / 20
     if (Math.abs(win.webContents.getZoomFactor() - z) < 0.01) return
     win.webContents.setZoomFactor(z)
     // the window buttons are drawn by the system over the 40 px bar: keep them the bar's (scaled) height
@@ -556,6 +559,15 @@ function createWindow() {
   }
   for (const ev of ['resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) win.on(ev, () => (clearTimeout(zoomTimer), (zoomTimer = setTimeout(fitZoom, 120))))
   win.webContents.on('did-finish-load', fitZoom)
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt) return
+    if (input.key === '=' || input.key === '+') userZoom = Math.min(2, userZoom * 1.2)
+    else if (input.key === '-' || input.key === '_') userZoom = Math.max(0.5, userZoom / 1.2)
+    else if (input.key === '0') userZoom = 1
+    else return
+    e.preventDefault()
+    fitZoom()
+  })
   refitZoom = fitZoom
   if (TEST_COPY) win.on('page-title-updated', (e) => e.preventDefault())
   win.on('close', () => writeSettings({ window: win.getBounds() }, BASE))
