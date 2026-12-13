@@ -3,10 +3,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import JSZip from 'jszip'
 import { Productions } from '../src/service/productions.js'
 import { Storyboards, beatAnimaticPlan } from '../src/service/storyboard.js'
 import { EXAMPLE_PREPRODUCTION, Preproductions, safePackagePath, validatePreproduction } from '../src/service/preproduction.js'
+
+const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+const SKILLS_DIR = path.join(REPO, 'resources', 'agent-skills', 'director-skills')
 
 let n = 0
 const ok = async (name, fn) => {
@@ -238,11 +242,11 @@ await ok('non-size framing phrases and long intent fields warn on inspect and cl
   }
 })
 
-await ok('the agent kit contains the schema, instructions and valid example', async () => {
+await ok('the agent kit contains the schema, instructions, valid example and the bundled director-skills craft library', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-agent-kit-'))
   try {
     const productions = new Productions({ dataDir: root, studio: () => ({ characters: () => [] }), edits: null, localCopy: (file) => file })
-    const packages = new Preproductions({ dataDir: root, productions })
+    const packages = new Preproductions({ dataDir: root, productions, skillsDir: SKILLS_DIR })
     const destination = path.join(root, 'agent-kit.zip')
     await packages.agentKit(destination)
     const zip = await JSZip.loadAsync(fs.readFileSync(destination))
@@ -251,11 +255,23 @@ await ok('the agent kit contains the schema, instructions and valid example', as
     assert.match(instructions, /film\.productionLanguage, defaulting to English/)
     assert.match(instructions, /Write only spoken dialogue and sung lyrics/)
     assert.match(instructions, /extreme-wide, wide, medium, close, extreme-close/)
+    assert.match(instructions, /director-skills\/SKILL\.md first/, 'the instructions point at the craft-library router')
+    assert.match(instructions, /the schema wins/, 'the instructions keep the schema canonical')
     assert.ok(zip.file('preproduction.schema.json'))
     const schema = JSON.parse(await zip.file('preproduction.schema.json').async('string'))
     assert.deepEqual(schema.properties.scenes.items.properties.shots.items.properties.beats.items.properties.framing.enum, ['extreme-wide', 'wide', 'medium', 'close', 'extreme-close'])
     const example = JSON.parse(await zip.file('example/preproduction.json').async('string'))
     assert.equal(validatePreproduction(example).valid, true)
+    // The vendored craft library ships whole, license included — a drift guard for the bundle
+    assert.ok(zip.file('director-skills/LICENSE'), 'the library license ships with the kit')
+    assert.match(await zip.file('director-skills/LICENSE').async('string'), /MIT License/)
+    const skillNames = fs.readdirSync(path.join(SKILLS_DIR, 'skills'))
+    assert.equal(skillNames.length, 9, 'nine sub-skills are vendored')
+    for (const name of skillNames) assert.ok(zip.file(`director-skills/skills/${name}/SKILL.md`), `${name} ships in the kit`)
+    const names = await Promise.all(skillNames.map((name) => zip.file(`director-skills/skills/${name}/SKILL.md`).async('string')))
+    assert.ok(names.every((text) => /^---\nname:/m.test(text)), 'every sub-skill has skill frontmatter')
+    const readme = await zip.file('README.md').async('string')
+    assert.match(readme, /MIT-licensed filmmaking craft library/)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

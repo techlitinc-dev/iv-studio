@@ -1774,7 +1774,8 @@ app.whenReady().then(() => {
   ivWorkspace.capture(pendingWorkspaceArgs);ivWorkspace.ready()
   const storyboards = new Storyboards({ films: () => productions, images: () => images, edits, onChange: () => send('storyboard:changed', {}) })
   const lookdev = new LookDev({ films: () => productions, images: () => images, onChange: () => send('lookdev:changed', {}) })
-  const preproductions = new Preproductions({ dataDir: DATA, productions, characters: () => studio.characters() })
+  const skillsDir = path.join(resourcesDir(path.join(app.getAppPath(), 'resources')), 'agent-skills', 'director-skills')
+  const preproductions = new Preproductions({ dataDir: DATA, productions, characters: () => studio.characters(), skillsDir: fs.existsSync(skillsDir) ? skillsDir : '' })
   handle('preproduction:pick', async (directory = false) => {
     if (TEST_COPY && process.env.IV_STUDIO_PREPRODUCTION_PICK) return process.env.IV_STUDIO_PREPRODUCTION_PICK
     const r = await dialog.showOpenDialog(win, directory

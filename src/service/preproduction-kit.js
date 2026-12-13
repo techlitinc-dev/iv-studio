@@ -314,6 +314,10 @@ Return a folder (or ZIP) containing:
 
 The JSON is canonical. It must use format "ivstudio.preproduction" and version 1. Keep the same IDs in every reference. Use acts -> scenes -> shots -> timed beats. Give every shot its exact H3 prompt; do not leave "write this later" placeholders. Keep extra information in documentation or extensions, not inside an executable file.
 
+## Craft library
+
+This kit bundles director-skills/ (MIT, github.com/0xhughs/director-skills): filmmaking craft references for story development, screenplay scenes, shot lists, visual bibles, cinematic image and video prompting, continuity, style, model adaptation and prompt diagnostics. Read director-skills/SKILL.md first — it routes each task to the right sub-skill. Use it for craft decisions: how scenes turn, how shots cover a scene, how prompts are phrased and revised. It does not change this package's contract: preproduction.schema.json stays canonical. Where the library's templates disagree with the schema, the schema wins — every package must still validate against it.
+
 ## Content checklist
 
 - Brief: title, idea/logline, audience, genre, tone, aspect and target length.
@@ -356,4 +360,6 @@ Give AGENT_INSTRUCTIONS.md, preproduction.schema.json and the example folder to 
 In Story Builder, use Import package for a preproduction.json or ZIP, or Import folder for an unpacked package. Review the validation report and character mapping, then confirm. Import creates an editable film and starts no rendering.
 
 Export preproduction creates the same portable format from the current film, so another AI can revise it and return it.
+
+The kit also bundles director-skills/ — an MIT-licensed filmmaking craft library (github.com/0xhughs/director-skills, (c) 2026 0xhughs; see director-skills/LICENSE). Hand the whole folder to the agent with the kit and tell it to read director-skills/SKILL.md first: it routes story, screenplay, shot-list, prompting and model-export work. The library guides craft; this kit's schema and H3 format remain canonical.
 `

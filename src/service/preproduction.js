@@ -395,10 +395,12 @@ async function loadSource(source) {
 }
 
 export class Preproductions {
-  constructor({ dataDir, productions, characters = () => [] }) {
+  constructor({ dataDir, productions, characters = () => [], skillsDir = '' }) {
     this.dataDir = dataDir
     this.productions = productions
     this.characters = characters
+    // The director-skills craft library (MIT, github.com/0xhughs/director-skills) bundled into the agent kit
+    this.skillsDir = skillsDir
   }
 
   async inspect(source) {
@@ -809,6 +811,14 @@ export class Preproductions {
     zip.file('example/preproduction.json', JSON.stringify(EXAMPLE_PREPRODUCTION, null, 2))
     zip.file('example/screenplay.md', EXAMPLE_PREPRODUCTION.screenplay)
     zip.file('example/production-notes.md', EXAMPLE_PREPRODUCTION.documentation.productionNotes)
+    if (this.skillsDir && fs.existsSync(this.skillsDir)) {
+      const entries = fs.readdirSync(this.skillsDir, { recursive: true }).sort()
+      for (const entry of entries) {
+        const full = path.join(this.skillsDir, String(entry))
+        if (!fs.statSync(full).isFile()) continue
+        zip.file(`director-skills/${String(entry).split(path.sep).join('/')}`, fs.readFileSync(full))
+      }
+    }
     await writeZip(zip, destination)
     return destination
   }
