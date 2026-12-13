@@ -1185,6 +1185,24 @@ function Board({ v, act, characters, openShot, setStep, mode, filmShotToCreate, 
             </div>
             <button className="btn btn-small" disabled={!all.length} onClick={() => queueDirector('shot')} title="Build or reuse each shot’s saved Director workflow and prepare the whole film offline.">Queue all Director shots</button>
             <button className="btn btn-small" disabled={!v.scenes.length} onClick={() => queueDirector('scene')} title="Build or reuse each scene’s multi-CUT Director workflow and prepare the whole film offline.">Queue all Director scenes</button>
+            <button
+              className="btn btn-small"
+              disabled={!v.scenes.length}
+              title="Render every approved shot setup that has no takes, one at a time, unattended (setups are approved in Create → Approve setup)."
+              onClick={async () => {
+                try {
+                  const list = await window.ivstudio.createSetups.night(v.id)
+                  const runnable = list.filter((i) => i.runnable)
+                  if (!runnable.length) return notify('Nothing to render overnight — approve some shot setups first (Create → Approve setup).', 'info')
+                  const started = await window.ivstudio.createSetups.nightStart(v.id)
+                  notify(`Overnight run started — ${started.started} shot${started.started === 1 ? '' : 's'} queued. Progress shows in Story Builder.`, 'info')
+                } catch (err) {
+                  notify(err.message)
+                }
+              }}
+            >
+              Overnight
+            </button>
             <button className="btn btn-primary" disabled={!toFilm.length || !!v.filming} onClick={() => act(() => P().renderScene(v.id, null, { previews, fromSketch }), (jobs) => `Filming ${plural(jobs.length, 'shot')}.`)}>
               {v.filming ? 'Getting the shots ready…' : toFilm.length ? `Film ${toFilm.length === all.length ? 'every shot' : `the ${plural(toFilm.length, 'shot')} left`} · about ${estimate(toFilm, previews)} min` : 'Every shot is filmed'}
             </button>

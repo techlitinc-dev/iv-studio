@@ -24,6 +24,7 @@ import { finishFor, previewFor, savedPreviewMp, savedSpeed, speedOf } from '../.
 import Starters from './Starters'
 import { CinemaChips, CinemaPicker, PromptTools, useSlate } from './CraftKit'
 import { withSetups, withoutSetups } from '../../../service/setuptext'
+import { cleanForm } from '../../../service/createmem'
 import { starterById, starterForm } from '../starters'
 import TemplateBar from './Templates'
 import SavedShotsBar from './SavedShots'
@@ -153,7 +154,7 @@ const withLine = (prompt, text) => {
   return m ? prompt.replace(m[0], `<d>[${m[1]}] ${text}</d>`) : prompt
 }
 
-export default function Create({ setup, characters, notify, openShot, go, openMuseWorkflow, openMuseBrowser, openMuseLocal, incomingLine, clearIncomingLine, incomingLora, clearIncomingLora, incomingPicture, clearIncomingPicture, incomingCharacter, clearIncomingCharacter, incomingRun, clearIncomingRun, kindSwitch }) {
+export default function Create({ setup, characters, notify, openShot, go, openMuseWorkflow, openMuseBrowser, openMuseLocal, incomingLine, clearIncomingLine, incomingLora, clearIncomingLora, incomingPicture, clearIncomingPicture, incomingLookdev, clearIncomingLookdev, incomingCharacter, clearIncomingCharacter, incomingRun, clearIncomingRun, kindSwitch }) {
   // the speed preset saved in Settings → Your PC (service/speed.js)
   const [savedId, setSavedId] = useState('quality')
   const [form, setForm] = useState(() => structuredClone(FRESH_FORM))
@@ -220,6 +221,40 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
     openMuseLocal({ filmId: filmCtx.filmId, sceneId: filmCtx.sceneId, shotId: scope === 'shot' ? filmCtx.shotId : null })
   }
   const set = (patch) => setForm((f) => ({ ...f, ...patch }))
+
+  // Per-film Create setups (createsetups.js, Tushar's plan): the setup saved against this shot, approved when
+  // final. The gate compares the live form against the approved snapshot — change anything and the shot must be
+  // re-approved before it renders or a Director workflow is built from it.
+  const setupKeyOf = (f) => {
+    try {
+      return JSON.stringify(cleanForm(f))
+    } catch {
+      return JSON.stringify({ prompt: f.prompt, seconds: f.seconds, media: (f.media || []).map((m) => m.path) })
+    }
+  }
+  const [setups, setSetups] = useState(null)
+  const reloadSetups = () => {
+    if (filmCtx?.filmId) window.ivstudio.createSetups.get(filmCtx.filmId).then(setSetups, () => setSetups(null))
+    else setSetups(null)
+  }
+  useEffect(() => {
+    reloadSetups()
+  }, [filmCtx?.filmId])
+  const gated = !!(filmCtx?.filmId && filmCtx?.shotId)
+  const gateEntry = gated ? setups?.shots?.[filmCtx.shotId] : null
+  const gate = !gated ? 'open' : !gateEntry?.approved ? 'draft' : gateEntry.runKey === setupKeyOf(form) ? 'approved' : 'stale'
+  const approveSetup = async () => {
+    if (!gated) return null
+    const entry = await window.ivstudio.createSetups.approve(filmCtx.filmId, filmCtx.sceneId, filmCtx.shotId, form)
+    setSetups((s) => ({ scenes: s?.scenes || {}, shots: { ...(s?.shots || {}), [filmCtx.shotId]: entry } }))
+    notify(`Setup approved for scene ${filmCtx.sceneN}, shot ${filmCtx.shotN}. Renders and the Director workflow use this snapshot; change anything and approve again.`, 'info')
+    return entry
+  }
+  const saveSceneDefault = async () => {
+    if (!filmCtx?.filmId) return
+    await window.ivstudio.createSetups.saveScene(filmCtx.filmId, filmCtx.sceneId, form)
+    notify(`Saved as the default setup for scene ${filmCtx.sceneN}. Its shots inherit it until approved on their own.`, 'info')
+  }
 
   // Create's memory (src/service/createmem.js): Create opens set up as it was last left or run, unless something
   // was sent here to start from (a run to edit, a line, a starter...). Every change is kept; New empties the form.
@@ -598,6 +633,22 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
     clearIncomingPicture?.()
   }, [incomingPicture])
 
+  // a LookDev picture (Send as reference): appended to the references, the rest of the form stays as it is.
+  // Text mode becomes References (pictures need a mode that takes them); Frames/Continue keep their meaning.
+  useEffect(() => {
+    if (!incomingLookdev) return
+    if (formNow.current.mode === 'frames' || formNow.current.mode === 'continue') {
+      notify('The LookDev picture was not attached — Create is in Frames or Continue mode. Switch to References to use it.', 'info')
+      clearIncomingLookdev?.()
+      return
+    }
+    const info = window.ivstudio.media.probe(incomingLookdev).catch(() => null)
+    setForm((f) => ({ ...f, mode: f.mode === 'text' ? 'reference' : f.mode, media: [...f.media, { kind: 'picture', path: incomingLookdev }].slice(0, 12) }))
+    Promise.resolve(info).then((i) => i && setForm((cur) => ({ ...cur, media: cur.media.map((m) => (m.path === incomingLookdev ? { ...m, info: i } : m)) })), () => {})
+    notify('LookDev picture added as a reference. Approve the setup again to render with it.', 'info')
+    clearIncomingLookdev?.()
+  }, [incomingLookdev])
+
   // a microphone take (RecordLine) becomes the voice line like a picked recording
   async function useRecording(file) {
     const info = await window.ivstudio.media.probe(file).catch(() => null)
@@ -641,7 +692,32 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
     else set({ media: form.media.map((m, j) => (j === editing ? next : m)) })
     setEditing(null)
   }
-  const mediaLabel = (m, i) => (form.mode === 'frames' ? (i === 0 ? 'First frame' : 'Last frame') : form.mode === 'continue' ? 'Source video' : `<${m.kind[0].toUpperCase() + m.kind.slice(1)} ${form.media.filter((x, j) => x.kind === m.kind && j <= i).length}>`)
+  const mediaLabel = (m, i) => (m.previs ? 'Previz · camera & blocking' : form.mode === 'frames' ? (i === 0 ? 'First frame' : 'Last frame') : form.mode === 'continue' ? 'Source video' : `<${m.kind[0].toUpperCase() + m.kind.slice(1)} ${form.media.filter((x, j) => x.kind === m.kind && j <= i).length}>`)
+
+  // An uploaded previz (Tushar's plan): a video reference marked previs, so renders and Director workflows know
+  // it leads the references for its camera move and blocking; "Rewrite from previs" has the prompt writer fold
+  // that into the prompt, shown as a diff to accept — never overwriting the prompt silently.
+  const previsClip = (form.media || []).find((m) => m.previs) || null
+  async function addPrevis() {
+    const [file] = await window.ivstudio.files.pick('video')
+    if (!file) return
+    if (form.mode !== 'reference') set({ mode: 'reference', media: form.media.filter((m) => m.kind === 'picture') })
+    addFiles([{ kind: 'video', path: file, previs: true }])
+    notify('Previz attached as <Video 1>. Rewrite the prompt so the shot follows its camera move and blocking.', 'info')
+  }
+  const [rewrite, setRewrite] = useState(null)
+  const [rewriting, setRewriting] = useState(false)
+  async function rewriteFromPrevis() {
+    setRewriting(true)
+    try {
+      const r = await window.ivstudio.prompts.previzRewrite({ prompt: form.prompt, seconds: form.seconds, mode: form.mode, previs: previsClip?.path })
+      setRewrite({ before: form.prompt, after: r.prompt })
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setRewriting(false)
+    }
+  }
 
   // Seedance makes 4 to 30 seconds, H3 1 to 15: the length is kept inside the new engine's range
   function switchEngine(engine) {
@@ -694,6 +770,16 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
   const setCam = (f, v) => set({ camera: cleanCamera({ ...(form.camera || {}), [f]: v || undefined }) })
 
   async function hunt() {
+    // the approval gate (Tushar's plan): a film shot renders only from an approved setup. Approving is part of
+    // the button, so "Approve to film" snapshots exactly what runs; change anything later and it asks again.
+    if (gated && gate !== 'approved') {
+      try {
+        await approveSetup()
+      } catch (err) {
+        notify(err.message)
+        return
+      }
+    }
     setBusy(true)
     try {
       let spend
@@ -761,7 +847,7 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
   const modeLabel = MODES.find(([id]) => id === form.mode)?.[1]
   const counts = ['picture', 'video', 'audio'].map((k) => [k, form.media.filter((m) => m.kind === k).length]).filter(([, n]) => n)
   const priceText = sd && price?.paid ? (price.max - price.min > 0.005 ? `up to ${dollars(price.max)}` : `about ${dollars(price.max)}`) : ''
-  const huntLabel = busy ? 'Starting…' : errors.length && !anyway ? `Fix ${errors.length} error${errors.length > 1 ? 's' : ''} first` : sd ? `Hunt ${r?.previews || ''} take${r?.previews > 1 ? 's' : ''}${priceText ? ` · ${priceText}` : ''}` : `Hunt ${r?.previews || ''} preview${r?.previews > 1 ? 's' : ''}`
+  const huntLabel = busy ? 'Starting…' : gated && gate !== 'approved' ? (gate === 'stale' ? 'Re-approve to film' : 'Approve to film') : errors.length && !anyway ? `Fix ${errors.length} error${errors.length > 1 ? 's' : ''} first` : sd ? `Hunt ${r?.previews || ''} take${r?.previews > 1 ? 's' : ''}${priceText ? ` · ${priceText}` : ''}` : `Hunt ${r?.previews || ''} preview${r?.previews > 1 ? 's' : ''}`
   const canHunt = !(busy || !form.prompt.trim() || !r || blocked || (errors.length > 0 && !anyway))
 
   return (
@@ -808,10 +894,17 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
       {filmCtx && (
         <p className="notice editing-run">
           This shot is scene {filmCtx.sceneN}, shot {filmCtx.shotN} of <b>{filmCtx.filmName}</b>.{' '}
-          {filmCtx.shotId && <><button className="link-btn" onClick={() => browseMuse('shot')}>Shot in ComfyUI ↗</button>{' '}<button className="link-btn" onClick={() => localMuse('shot')}>Local ComfyUI</button>{' '}<button className="link-btn" onClick={() => openMuse('shot')}>Edit shot offline</button>{' · '}</>}
-          <button className="link-btn" onClick={() => browseMuse('scene')}>Scene in ComfyUI ↗</button>{' '}
-          <button className="link-btn" onClick={() => localMuse('scene')}>Local ComfyUI</button>{' '}
-          <button className="link-btn" onClick={() => openMuse('scene')}>Edit scene offline</button>
+          {gated && (
+            <>
+              <span className={`setup-chip ${gate}`}>{gate === 'approved' ? '✓ setup approved' : gate === 'stale' ? 'parameters changed since approval' : 'setup not approved'}</span>{' '}
+              {gate !== 'approved' && <button className="link-btn" onClick={approveSetup}>{gate === 'stale' ? 'Re-approve' : 'Approve setup'}</button>}{' '}
+              <button className="link-btn" onClick={saveSceneDefault}>Save as scene default</button>{' · '}
+            </>
+          )}
+          {filmCtx.shotId && <><button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => browseMuse('shot')}>Shot in ComfyUI ↗</button>{' '}<button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => localMuse('shot')}>Local ComfyUI</button>{' '}<button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => openMuse('shot')}>Edit shot offline</button>{' · '}</>}
+          <button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => browseMuse('scene')}>Scene in ComfyUI ↗</button>{' '}
+          <button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => localMuse('scene')}>Local ComfyUI</button>{' '}
+          <button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => openMuse('scene')}>Edit scene offline</button>
         </p>
       )}
 
@@ -1055,6 +1148,11 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
                       + Video
                     </button>
                   )}
+                  {h3 && form.mode === 'reference' && !previsClip && (
+                    <button className="btn btn-small" onClick={addPrevis} title="A previsualization from Blender (or anywhere): the shot follows its camera move and blocking, never its look.">
+                      + Previz video
+                    </button>
+                  )}
                   {form.mode === 'reference' && (
                     <button className="btn btn-small" onClick={() => addMedia('audio')}>
                       + Audio
@@ -1103,10 +1201,25 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
               <span className="create-label mono">
                 Prompt {char && <span className="dim">· write <code>{'{char}'}</code> for {char.name.split(' ')[0]}</span>}
               </span>
+              {h3 && previsClip && (
+                <button className="link-btn mono" disabled={rewriting || !form.prompt.trim()} title={form.prompt.trim() ? 'The prompt writer (Settings → Prompt writer) rewrites the prompt so the shot follows the previz’s camera move and blocking — shown as a diff to accept.' : 'Write the prompt first, then have the writer fold the previz in.'} onClick={rewriteFromPrevis}>
+                  {rewriting ? 'Rewriting… (the writer is working)' : 'Rewrite from previs'}
+                </button>
+              )}
               <button className="link-btn mono" onClick={() => set({ prompt: sd ? SEEDANCE_TEMPLATE : lx ? LTX_TEMPLATE : form.mode === 'reference' ? REF_TEMPLATE : TEMPLATE })}>
                 Insert template
               </button>
             </div>
+            {rewrite && (
+              <div className="enhance-preview">
+                <p className="small dim">The writer folded the previz in — the shot follows its camera move and blocking. Accept to replace the prompt:</p>
+                <PromptDiff before={rewrite.before} after={rewrite.after} />
+                <div className="beat-actions">
+                  <button className="btn btn-small" onClick={() => (set({ prompt: rewrite.after }), setRewrite(null))}>Use this prompt</button>
+                  <button className="link-btn mono small" onClick={() => setRewrite(null)}>Dismiss</button>
+                </div>
+              </div>
+            )}
             <MentionBox
               className="prompt"
               rows={9}

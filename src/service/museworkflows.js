@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { commitJson } from './json-store.js'
+import { requestOfForm, refsOfForm } from './createsetups.js'
 import { museGraphToApi, remapMuseGuiModels } from './museapi.js'
 import { DMAD_LORA, DIRECTOR_TYPE, TIMELINE_WIDGET, buildSceneWorkflow, loraKey, locateScene, segmentText, setWidgetValue, widgetValue } from './muse.js'
 
@@ -133,12 +134,15 @@ export function validateMuseWorkflow(graph) {
 }
 
 export class MuseWorkflows {
-  constructor({ dataDir, templateFile, productions, characters, localInputDir = () => null }) {
+  // setups: () => the CreateSetups store (createsetups.js) or null: when a shot has an approved Create setup,
+  // the Director workflow is built from that snapshot — never from a live, possibly draft, form.
+  constructor({ dataDir, templateFile, productions, characters, localInputDir = () => null, setups = null }) {
     this.dir = path.join(dataDir, 'muse')
     this.templateFile = templateFile
     this.productions = productions
     this.characters = characters
     this.localInputDir = localInputDir
+    this.setups = setups
   }
 
   file(filmId, sceneId, shotId = null) {
@@ -306,11 +310,20 @@ export class MuseWorkflows {
   // Uses the exact same shotRequest() builder as Create ("Open in Create" / Film it) so the Director workflow
   // carries the same images (sketch, location, cast faces + outfits, props, beat frames, location angles),
   // guidance/previz videos, voice lines, H3 prompt sections and LoRAs — for both Local and RunPod ComfyUI.
+  // A shot with an approved Create setup (Tushar's plan) is built from that snapshot instead: the approved
+  // parameters are the contract, a draft never reaches the workflow.
   async fromCreateRequests(film, scene, shots, people) {
     const productions = this.productions()
     if (typeof productions?.shotRequest !== 'function') return null
+    const approvedNotes = []
     const requests = []
     for (const sh of shots) {
+      const approved = this.setups?.()?.approvedFor(film.id, scene.id, sh.id)
+      if (approved) {
+        requests.push({ shot: sh, req: { input: requestOfForm(approved.form), storyBuilderRefs: refsOfForm(approved.form) }, approved: true })
+        approvedNotes.push(`Built from the approved Create setup (v${approved.version}, ${approved.approvedAt?.slice(0, 10) || 'undated'}).`)
+        continue
+      }
       const req = await productions.shotRequest(film.id, sh.id, { allRefs: true }).catch(() => null)
       if (!req?.storyBuilderRefs && !req?.input?.media?.length) return null
       requests.push({ shot: sh, req })
@@ -481,7 +494,8 @@ export class MuseWorkflows {
     const resolveBg = (text) => String(text || '').replace(/__BG_PIC__/g, bgPicTag).replace(/__BG_SUBJ__/g, bgSubjTag)
     const notes = [
       ...(overflowPics.size ? [`${overflowPics.size} extra reference image(s) exceeded the Director's 9-image limit and were described by name.`] : []),
-      ...loraNotes
+      ...loraNotes,
+      ...approvedNotes
     ]
     return {
       segments: segments.map((s) => ({ ...s, prompt: resolveBg(s.prompt) })),

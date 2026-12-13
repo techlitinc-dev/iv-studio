@@ -354,7 +354,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
     openBrowser: call('muse:browser'),
     openLocal: call('muse:local')
   },
-  prompts: { status: call('prompts:status'), write: call('prompts:write'), idea: call('prompts:idea'), story: call('prompts:story'), pull: call('prompts:pull'), openai: call('prompts:openai'), onPull: on('prompts:pull'), enhance: call('prompt:enhance') },
+  prompts: { status: call('prompts:status'), write: call('prompts:write'), idea: call('prompts:idea'), story: call('prompts:story'), pull: call('prompts:pull'), openai: call('prompts:openai'), onPull: on('prompts:pull'), enhance: call('prompt:enhance'), previzRewrite: call('prompt:previzRewrite') },
   savedShots: { list: call('savedshots:list'), get: call('savedshots:get'), save: call('savedshots:save'), remove: call('savedshots:remove'), move: call('savedshots:move') },
   setup: {
     check: call('setup:check'),
@@ -509,6 +509,8 @@ contextBridge.exposeInMainWorld('ivstudio', {
   renderQueue: { pending: call('renderqueue:pending'), museCatalog: call('renderqueue:museCatalog'), preflightMuse: call('renderqueue:preflightMuse'), prepareMuseSelection: call('muse:queue'), start: call('renderqueue:start'), startPrepared: call('renderqueue:startPrepared'), cancel: call('renderqueue:cancel'), state: call('renderqueue:state'), resume: call('renderqueue:resume'), retry: call('renderqueue:retry'), onState: on('renderqueue:state'), onPreflight: on('renderqueue:preflight') },
   // Create's last setup and saved templates (src/service/createmem.js)
   createMemory: { get: call('createmem:get'), saveLast: call('createmem:saveLast'), clearLast: call('createmem:clearLast'), saveTemplate: call('createmem:saveTemplate'), deleteTemplate: call('createmem:deleteTemplate') },
+  // Per-film Create setups (createsetups.js): approve a shot's setup, then renders and Director workflows use it
+  createSetups: { get: call('createsetups:get'), saveScene: call('createsetups:saveScene'), approve: call('createsetups:approve'), unapprove: call('createsetups:unapprove'), night: call('createsetups:night'), nightStart: call('createsetups:nightStart'), nightCancel: call('createsetups:nightCancel'), onNight: on('createsetups:night') },
   cast: { list: call('cast:list'), places: call('cast:places'), savePlace: call('cast:savePlace'), deletePlace: call('cast:deletePlace') },
   render: { plan: call('render:plan'), planFinish: call('render:planFinish'), preflight: call('render:preflight'), price: call('render:price'), priceFinish: call('render:priceFinish'), previews: call('render:previews'), finish: call('render:finish'), enhance: call('render:enhance'), seedanceTiers: call('render:seedanceTiers') },
   jobs: { watch: call('jobs:watch'), cancel: call('jobs:cancel'), cloudSeconds: call('jobs:cloudSeconds'), onUpdate: on('jobs:update'), onLive: on('jobs:live') },

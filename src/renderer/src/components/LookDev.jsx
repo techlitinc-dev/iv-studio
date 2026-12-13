@@ -342,7 +342,7 @@ function ZoomViewer({ beat, index, onIndex, onClose, act, filmId, off, onSend })
 
 // The beat's form, in Create → Image's own steps and pieces (create-step, StepHead, the refs tray, the LoRA
 // tray, the shot card): the beat frame is <Picture 1>, extra references follow, MiniMax H3 Image edits.
-function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSend }) {
+function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSend, onSendRef }) {
   const [promptDraft, setPromptDraft] = useState(null)
   const [picking, setPicking] = useState(false)
   const [cinemaOpen, setCinemaOpen] = useState(false)
@@ -605,6 +605,9 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
                 <button className="btn btn-small" disabled={off || beat.refs.includes(item.file)} onClick={() => act(() => L().addRef(filmId, beat.beatId, item.file), 'Added as Picture ' + (beat.refs.length + 2) + ' for the next run.')} title="Use this picture as a reference for the next generation">
                   + ref
                 </button>
+                <button className="btn btn-small" disabled={off} onClick={() => onSendRef(item.file)} title="Add this picture to Create's references on the video side (the form stays as it is)">
+                  Send as reference
+                </button>
                 <button className="btn btn-small btn-primary" disabled={off || beat.approved == null || beat.stale} onClick={onSend} title="Make the approved picture the shot’s opening frame and open Create">
                   Send to video
                 </button>
@@ -619,7 +622,7 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
   )
 }
 
-export default function LookDev({ notify, filmShotToCreate, go, openBlender }) {
+export default function LookDev({ notify, filmShotToCreate, go, openBlender, lookdevRefToCreate }) {
   const [films, setFilms] = useState([])
   const [filmId, setFilmId] = useState('')
   const [view, setView] = useState(null)
@@ -695,7 +698,7 @@ export default function LookDev({ notify, filmShotToCreate, go, openBlender }) {
       {view && (tab === 'progress' ? (
         <ProgressView films={films} filmId={filmId} onFilm={setFilmId} acts={view.acts} onOpenBeat={(id) => { setBeatId(id); setTab('work') }} />
       ) : beat && status ? (
-        <BeatEditor filmId={filmId} beat={beat} status={status} running={running} busy={busy} act={act} notify={notify} go={go} onSend={() => sendToVideo(beat)} />
+        <BeatEditor filmId={filmId} beat={beat} status={status} running={running} busy={busy} act={act} notify={notify} go={go} onSend={() => sendToVideo(beat)} onSendRef={(file) => lookdevRefToCreate?.(file)} />
       ) : (
         <main className="ld-editor"><p className="dim">Pick a beat above. Each shot’s chips show its steps: prompt, beat frame, generated, approved, sent to video.</p></main>
       ))}

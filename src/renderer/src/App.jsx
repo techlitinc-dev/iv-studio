@@ -195,6 +195,8 @@ export default function App() {
   const [pictureForImage, setPictureForImage] = useState(null)
   // a picture from Create -> Image on its way to a shot's first frame (Use in a shot)
   const [pictureForCreate, setPictureForCreate] = useState(null)
+  // a LookDev picture on its way to Create's video side as a reference (the form stays as it is)
+  const [lookdevForCreate, setLookdevForCreate] = useState(null)
   // a character picked on the dashboard (New shot with them)
   const [characterForCreate, setCharacterForCreate] = useState(null)
   // a shot's run on its way back to Create to be edited and run again in the same shot
@@ -618,6 +620,14 @@ export default function App() {
     switchSection('video')
     setPage('create')
   }
+  // A LookDev picture joins Create's video side as a reference: the form is not reset (unlike a run handoff);
+  // Create appends it to the references and the approval gate marks the setup changed.
+  const lookdevRefToCreate = (file) => {
+    setLookdevForCreate(file)
+    pickCreateKind('video')
+    switchSection('video')
+    setPage('create')
+  }
 
   const ready = setup?.ready
   // the welcome wizard: on first launch, and again from Settings → Check my PC (the iv:welcome event)
@@ -635,7 +645,7 @@ export default function App() {
     window.addEventListener('iv:cloud-wizard', cloud)
     return () => (window.removeEventListener('iv:welcome', open), window.removeEventListener('iv:cloud-wizard', cloud), window.removeEventListener('iv:settings', words))
   }, [])
-  const ctx = { setup, caps: setup?.caps, remote: !!setup?.remote, ownCloud: !!setup?.remote && !setup?.hosted, recheck, checking, characters, setCharacters, notify, openShot, editRun, filmShotToCreate, filmShotToPreviz, openSequence, openProject, openStoryMap, openEdit, openCharacter, openShinobi, jobs, setJobs, info, go: setPage, openBlender, blenderIntent, openMuseWorkflow, openMuseBrowser, openMuseLocal, sendToCreate, addLoraToCreate, pictureToShot, shotFromVersion, videoToCreate, pictureToEdit, focus, setFocus, openSizzle, openRebuild, openSetupWizard: () => setSetupWizard(true), remakeClip, replaceSeed }
+  const ctx = { setup, caps: setup?.caps, remote: !!setup?.remote, ownCloud: !!setup?.remote && !setup?.hosted, recheck, checking, characters, setCharacters, notify, openShot, editRun, filmShotToCreate, filmShotToPreviz, openSequence, openProject, openStoryMap, openEdit, openCharacter, openShinobi, jobs, setJobs, info, go: setPage, openBlender, blenderIntent, openMuseWorkflow, openMuseBrowser, openMuseLocal, sendToCreate, addLoraToCreate, pictureToShot, shotFromVersion, videoToCreate, pictureToEdit, focus, setFocus, openSizzle, openRebuild, openSetupWizard: () => setSetupWizard(true), remakeClip, replaceSeed, lookdevRefToCreate }
   const missing = setup?.items?.filter((i) => i.status === 'missing').length || 0
   // ComfyUI on this PC isn't there: the title bar offers to start it (not when it's running but busy)
   const comfyDown = !setup?.remote && setup?.items?.some((i) => i.id === 'comfyui' && i.status !== 'ok' && !i.busy)
@@ -812,7 +822,7 @@ export default function App() {
           (createKind === 'image' ? (
             <Images {...ctx} kindSwitch={<CreateKind kind={createKind} onKind={pickCreateKind} />} incomingLora={loraForImage} clearIncomingLora={() => setLoraForImage(null)} incomingPicture={pictureForImage} clearIncomingPicture={() => setPictureForImage(null)} />
           ) : (
-            <Create {...ctx} kindSwitch={<CreateKind kind={createKind} onKind={pickCreateKind} />} incomingLine={lineForCreate} clearIncomingLine={() => setLineForCreate(null)} incomingLora={loraForCreate} clearIncomingLora={() => setLoraForCreate(null)} incomingPicture={pictureForCreate} clearIncomingPicture={() => setPictureForCreate(null)} incomingCharacter={characterForCreate} clearIncomingCharacter={() => setCharacterForCreate(null)} incomingRun={runForCreate} clearIncomingRun={() => setRunForCreate(null)} />
+            <Create {...ctx} kindSwitch={<CreateKind kind={createKind} onKind={pickCreateKind} />} incomingLine={lineForCreate} clearIncomingLine={() => setLineForCreate(null)} incomingLora={loraForCreate} clearIncomingLora={() => setLoraForCreate(null)} incomingPicture={pictureForCreate} clearIncomingPicture={() => setPictureForCreate(null)} incomingLookdev={lookdevForCreate} clearIncomingLookdev={() => setLookdevForCreate(null)} incomingCharacter={characterForCreate} clearIncomingCharacter={() => setCharacterForCreate(null)} incomingRun={runForCreate} clearIncomingRun={() => setRunForCreate(null)} />
           ))}
         {page === 'loras' && <LorasPage {...ctx} />}
         {page === 'audio' && <AudioHome {...ctx} />}

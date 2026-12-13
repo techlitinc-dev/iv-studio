@@ -322,7 +322,17 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
       if (!progress) setPdfProgress(null)
       else if (!progress.filmId || progress.filmId === filmId) setPdfProgress(progress)
     })
-    return () => (offProduction(), offBoard(), offPdf?.())
+    const offNight = window.ivstudio.createSetups.onNight((ev) => {
+      if (!ev) return
+      if (ev.state === 'rendering') notify(`Overnight: rendering ${ev.done + 1} of ${ev.count} — ${ev.title}`, 'info')
+      if (ev.state === 'done' || ev.state === 'cancelled') {
+        const rendered = (ev.results || []).filter((r) => r.status === 'rendered').length
+        const failed = (ev.results || []).filter((r) => r.status === 'error')
+        notify(`Overnight ${ev.state}: ${rendered} shot${rendered === 1 ? '' : 's'} rendered${failed.length ? `, ${failed.length} failed (${failed[0].title}: ${failed[0].error})` : ''}. Takes are on each shot's storyboard.`, 'info')
+        load()
+      }
+    })
+    return () => (offProduction(), offBoard(), offPdf?.(), offNight?.())
   }, [filmId, sceneId, shotId])
 
   const scene = film?.scenes.find((sc) => sc.id === sceneId)
@@ -501,6 +511,27 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
       setPackageBusy(false)
     }
   }
+  // The overnight batch (createsetups.js): every approved shot setup without takes, rendered one at a time.
+  // Approval happens in Create (Approve setup); this only replays the approved snapshots.
+  async function overnight() {
+    if (!film) return
+    try {
+      const list = await window.ivstudio.createSetups.night(filmId)
+      const runnable = list.filter((i) => i.runnable)
+      const skipped = list.filter((i) => !i.runnable)
+      if (!runnable.length) return notify('Nothing to render overnight — approve some shot setups first (Create → Approve setup).', 'info')
+      const ok = await ask({
+        title: `Render ${runnable.length} shot${runnable.length === 1 ? '' : 's'} overnight?`,
+        message: `Each approved setup renders in turn: ${runnable.map((i) => i.title).join('; ')}.${skipped.length ? ` Skipped: ${skipped.length} (${skipped.map((i) => i.skipReason).join(', ')}).` : ''} You can keep working; progress lands here.`,
+        confirm: 'Start overnight'
+      })
+      if (!ok) return
+      const started = await window.ivstudio.createSetups.nightStart(filmId)
+      notify(`Overnight run started — ${started.started} shot${started.started === 1 ? '' : 's'} queued.`, 'info')
+    } catch (error) {
+      notify(error.message)
+    }
+  }
   async function compilePdf() {
     setPackageBusy(true)
     setPdfProgress({ stage: 'preparing', detail: 'Preparing review data…', progress: 2 })
@@ -542,6 +573,7 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
             <button className="btn btn-small" disabled={!shot || !selectedBeat || selectedImage?.status !== 'ready' || !!busy} onClick={directVideo} title="Attach the selected beat image as the opening frame and open Create">Use image & generate video</button>
             <button className="btn btn-small btn-primary" disabled={!shot || !!busy} onClick={() => openInCreate(true)} title="Open Create with all references (characters, environments, props, beat images, video, audio), beats, and detailed Ref2VA body-movement prompt">Open in Create</button>
             <button className="btn btn-small" disabled={!film} onClick={() => openBlender({ filmId, sceneId })}>Export to Blender</button>
+            <button className="btn btn-small" disabled={!film || film?.writing} onClick={overnight} title="Render every approved shot setup that has no takes, one at a time, unattended (createsetups.js). Approve setups in Create first.">Overnight</button>
           </div>
         </div>
         {film && (

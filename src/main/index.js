@@ -1,6 +1,7 @@
 import { workspaceHost } from '../service/iv-workspace-host.js'
 
 import { CreateMemory } from '../service/createmem'
+import { CreateSetups } from '../service/createsetups'
 import { receiveStudio } from '../service/iv-workspace-import.js'
 import { isHarness } from '../service/harness.js'
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerSaveBlocker, protocol, safeStorage, screen, shell } from 'electron'
@@ -57,6 +58,7 @@ import { doodActs, runBreakdown, stripboard } from '../service/breakdown'
 import { RenderQueue, estimate as queueEstimate } from '../service/renderqueue'
 import { SavedShots } from '../service/savedshots'
 import { enhancePrompt } from '../service/promptenhance'
+import { rewritePrevisPrompt } from '../service/previzrewrite'
 import { DEFAULT_TRACKS } from '../service/timeline'
 import { SCENE_KINDS, SIZZLE_FORMATS, Sizzles } from '../service/sizzle'
 import { initUpdater, updateState, MANUAL as UPDATE_MANUAL } from './updater'
@@ -2287,7 +2289,8 @@ app.whenReady().then(() => {
     templateFile: path.join(resourcesDir(path.join(app.getAppPath(), 'resources')), 'workflows', 'muse_minimax_h3_director_V1.2.json'),
     productions: () => productions,
     characters: () => studio.characters(),
-    localInputDir: () => path.join(design.comfy, 'input')
+    localInputDir: () => path.join(design.comfy, 'input'),
+    setups: () => createSetups
   })
   handle('muse:workflow', (opts) => museWorkflows.get(opts))
   handle('muse:save', (opts) => museWorkflows.save(opts))
@@ -4307,6 +4310,52 @@ app.whenReady().then(() => {
   handle('createmem:get', (kind) => createMem.get(kind))
   handle('createmem:saveLast', (kind, form, opts) => (createMem.saveLast(kind, form, opts), true))
   handle('createmem:clearLast', (kind) => createMem.clearLast(kind))
+  // Per-film Create setups (createsetups.js, Tushar's plan): the setup saved against a film's scene and shot,
+  // approved when final, replayed overnight. Renders reuse the film pipeline (ensureShotProject +
+  // generatePreviews), so takes land in the shot's own project exactly as "Open in Create" leaves them.
+  const createSetups = new CreateSetups({
+    dataDir: DATA,
+    hasTakes: (shot) => {
+      try {
+        const project = shot?.projectId && studio.getProject(shot.projectId)
+        return (project?.jobs || []).some((id) => {
+          const j = studio.getJob(id)
+          return j?.kind === 'previews' && (j.outputs || []).some((o) => o.kind === 'preview' && (o.path || o.url))
+        })
+      } catch {
+        return false
+      }
+    },
+    render: async ({ filmId, shotId, request }) => {
+      const film = productions.get(filmId)
+      const { sh } = productions.find(film, shotId)
+      if (productions.needsLine(sh)) await productions.speak(filmId, shotId).catch(() => {})
+      const projectId = productions.ensureShotProject(filmId, shotId)
+      const job = await studio.generatePreviews({ ...request, projectId })
+      const end = Date.now() + 2 * 3600e3
+      for (;;) {
+        const done = await studio.refreshJob(job.id)
+        if (['success', 'error', 'cancelled'].includes(done.status)) return done
+        if (Date.now() > end) throw new Error('The render ran past two hours and was given up on.')
+        await new Promise((r) => setTimeout(r, 5000))
+      }
+    },
+    onNight: (ev) => send('createsetups:night', ev)
+  })
+  handle('createsetups:get', (filmId) => createSetups.get(filmId))
+  handle('createsetups:saveScene', (filmId, sceneId, form) => createSetups.saveScene(filmId, sceneId, form))
+  handle('createsetups:approve', (filmId, sceneId, shotId, form) => createSetups.approve(filmId, sceneId, shotId, form))
+  handle('createsetups:unapprove', (filmId, shotId) => createSetups.unapprove(filmId, shotId))
+  // The overnight batch: the list for the confirmation, then the run itself (progress on createsetups:night)
+  handle('createsetups:night', (filmId) => createSetups.night(filmId, productions.get(filmId)))
+  handle('createsetups:nightStart', (filmId) => {
+    const film = productions.get(filmId)
+    const list = createSetups.night(filmId, film).filter((i) => i.runnable)
+    if (!list.length) return { started: 0 }
+    createSetups.runNight(filmId, film).catch(() => {})
+    return { started: list.length }
+  })
+  handle('createsetups:nightCancel', () => (createSetups.cancelNight(), true))
   handle('createmem:saveTemplate', (kind, t) => createMem.saveTemplate(kind, t))
   handle('createmem:deleteTemplate', (kind, id) => createMem.deleteTemplate(kind, id))
   // Saved shots (savedshots.js): Create's whole configuration kept per shot, for the queue's render-all
@@ -4317,6 +4366,9 @@ app.whenReady().then(() => {
   handle('savedshots:move', (id, dir) => savedShots.move(id, dir))
   // The prompt enhancer's preview (promptenhance.js): the same pass a render runs when the shot's toggle is on
   handle('prompt:enhance', (req) => enhancePrompt(req, { writer: writerOf(readSettings(BASE)), gpuBusy: () => studio.gpuBusy?.() }).then((prompt) => ({ prompt })))
+  // The previz rewrite's preview (previzrewrite.js): the same writer rewrites the prompt to follow an uploaded
+  // previsualization's camera move and blocking; Create shows the result as a proposal, never overwrites silently
+  handle('prompt:previzRewrite', (req) => rewritePrevisPrompt(req, { writer: writerOf(readSettings(BASE)), gpuBusy: () => studio.gpuBusy?.() }).then((prompt) => ({ prompt })))
   handle('cast:list', () => studio.cast.members())
   handle('cast:places', () => studio.cast.places())
   handle('cast:savePlace', (place) => studio.cast.savePlace(place))
