@@ -63,6 +63,43 @@ await ok('the store persists scene defaults and shot approvals, and the gate tra
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+await ok('an approved scene setup is inherited by unapproved shots and filters by act overnight', () => {
+  const dir = tmp()
+  const film = {
+    acts: [{ id: 'act1', title: 'Act 1' }, { id: 'act2', title: 'Act 2' }],
+    scenes: [
+      { id: 's1', actId: 'act1', heading: 'EXT. GATE', shots: [{ id: 'a', action: 'A' }, { id: 'b', action: 'B' }] },
+      { id: 's2', actId: 'act2', heading: 'INT. CAR', shots: [{ id: 'c', action: 'C' }] }
+    ]
+  }
+  const store = new CreateSetups({ dataDir: dir })
+  store.saveScene('f1', 's1', FORM)
+  assert.equal(store.approvedFor('f1', 's1', 'a'), null, 'a saved scene default is not approved yet')
+  const sceneEntry = store.approveScene('f1', 's1')
+  assert.equal(sceneEntry.approved, true)
+  assert.equal(sceneEntry.version, 1)
+  const inherited = store.approvedFor('f1', 's1', 'a')
+  assert.equal(inherited.inherited, true)
+  assert.equal(inherited.form.prompt, FORM.prompt)
+  // a shot's own entry wins over the scene default, even when that shot was unapproved
+  store.approve('f1', 's1', 'b', { ...FORM, seconds: 9 })
+  store.unapprove('f1', 'b')
+  assert.equal(store.approvedFor('f1', 's1', 'b'), null, 'an explicitly unapproved shot does not fall back to the scene')
+  // saving a changed scene default drops its approval; saving the same form keeps it
+  store.saveScene('f1', 's1', { ...FORM, seconds: 7 })
+  assert.equal(store.approvedFor('f1', 's1', 'a'), null, 'changing the scene default requires re-approval')
+  store.approveScene('f1', 's1')
+  store.saveScene('f1', 's1', { ...FORM, seconds: 7 })
+  assert.equal(store.approvedFor('f1', 's1', 'a').inherited, true, 'saving the unchanged form keeps the scene approval')
+  const act1 = store.night('f1', film, { actId: 'act1' })
+  assert.deepEqual(act1.map((i) => [i.shotId, i.runnable, i.inherited, i.actTitle]), [['a', true, true, 'Act 1'], ['b', false, false, 'Act 1']])
+  const act2 = store.night('f1', film, { actId: 'act2' })
+  assert.deepEqual(act2.map((i) => [i.shotId, i.approved, i.actTitle]), [['c', false, 'Act 2']])
+  store.unapproveScene('f1', 's1')
+  assert.equal(store.approvedFor('f1', 's1', 'a'), null)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 await ok('requestOfForm maps media and the previs flag, and refsOfForm numbers tags in order', () => {
   const req = requestOfForm({ ...FORM, voiceLine: { path: '/lines/line.wav', info: {} }, projectId: 'p9', projectName: 'x' })
   assert.deepEqual(req.media, [

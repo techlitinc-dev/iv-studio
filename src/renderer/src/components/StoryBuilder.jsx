@@ -263,6 +263,7 @@ function RebuildDirectorMenu({ disabled, busy, onRebuild }) {
 export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender, openMuseBrowser, openMuseLocal, info }) {
   const [films, setFilms] = useState([])
   const [filmId, setFilmId] = useState('')
+  const [nightAct, setNightAct] = useState('')
   const [film, setFilm] = useState(null)
   const [board, setBoard] = useState(null)
   const [models, setModels] = useState(null)
@@ -511,26 +512,11 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
       setPackageBusy(false)
     }
   }
-  // The overnight batch (createsetups.js): every approved shot setup without takes, rendered one at a time.
-  // Approval happens in Create (Approve setup); this only replays the approved snapshots.
-  async function overnight() {
+  // Opens Render queue in Approved overnight mode for this film and act: every approved Create setup
+  // (plus saved scene Director workflows) renders in turn, with live progress and GPU auto-shutdown.
+  function overnight() {
     if (!film) return
-    try {
-      const list = await window.ivstudio.createSetups.night(filmId)
-      const runnable = list.filter((i) => i.runnable)
-      const skipped = list.filter((i) => !i.runnable)
-      if (!runnable.length) return notify('Nothing to render overnight — approve some shot setups first (Create → Approve setup).', 'info')
-      const ok = await ask({
-        title: `Render ${runnable.length} shot${runnable.length === 1 ? '' : 's'} overnight?`,
-        message: `Each approved setup renders in turn: ${runnable.map((i) => i.title).join('; ')}.${skipped.length ? ` Skipped: ${skipped.length} (${skipped.map((i) => i.skipReason).join(', ')}).` : ''} You can keep working; progress lands here.`,
-        confirm: 'Start overnight'
-      })
-      if (!ok) return
-      const started = await window.ivstudio.createSetups.nightStart(filmId)
-      notify(`Overnight run started — ${started.started} shot${started.started === 1 ? '' : 's'} queued.`, 'info')
-    } catch (error) {
-      notify(error.message)
-    }
+    window.dispatchEvent(new CustomEvent('iv:go', { detail: { page: 'queue', section: 'video', queueMode: 'approved', queueFilmId: `project:${filmId}`, queueActId: nightAct || null } }))
   }
   async function compilePdf() {
     setPackageBusy(true)
@@ -573,7 +559,13 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
             <button className="btn btn-small" disabled={!shot || !selectedBeat || selectedImage?.status !== 'ready' || !!busy} onClick={directVideo} title="Attach the selected beat image as the opening frame and open Create">Use image & generate video</button>
             <button className="btn btn-small btn-primary" disabled={!shot || !!busy} onClick={() => openInCreate(true)} title="Open Create with all references (characters, environments, props, beat images, video, audio), beats, and detailed Ref2VA body-movement prompt">Open in Create</button>
             <button className="btn btn-small" disabled={!film} onClick={() => openBlender({ filmId, sceneId })}>Export to Blender</button>
-            <button className="btn btn-small" disabled={!film || film?.writing} onClick={overnight} title="Render every approved shot setup that has no takes, one at a time, unattended (createsetups.js). Approve setups in Create first.">Overnight</button>
+            {film?.acts?.length > 1 && (
+              <select className="sb-night-act" value={nightAct} onChange={(e) => setNightAct(e.target.value)} disabled={!film || film?.writing} title="Which act to render overnight" aria-label="Overnight act">
+                <option value="">All acts</option>
+                {film.acts.map((a, i) => <option key={a.id} value={a.id}>{a.title || `Act ${i + 1}`}</option>)}
+              </select>
+            )}
+            <button className="btn btn-small" disabled={!film || film?.writing} onClick={overnight} title="Pick an act and render every approved shot setup and saved scene workflow, one at a time, unattended. Approve setups in Create first.">Overnight</button>
           </div>
         </div>
         {film && (

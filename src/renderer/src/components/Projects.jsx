@@ -1188,18 +1188,8 @@ function Board({ v, act, characters, openShot, setStep, mode, filmShotToCreate, 
             <button
               className="btn btn-small"
               disabled={!v.scenes.length}
-              title="Render every approved shot setup that has no takes, one at a time, unattended (setups are approved in Create → Approve setup)."
-              onClick={async () => {
-                try {
-                  const list = await window.ivstudio.createSetups.night(v.id)
-                  const runnable = list.filter((i) => i.runnable)
-                  if (!runnable.length) return notify('Nothing to render overnight — approve some shot setups first (Create → Approve setup).', 'info')
-                  const started = await window.ivstudio.createSetups.nightStart(v.id)
-                  notify(`Overnight run started — ${started.started} shot${started.started === 1 ? '' : 's'} queued. Progress shows in Story Builder.`, 'info')
-                } catch (err) {
-                  notify(err.message)
-                }
-              }}
+              title="Pick an act and render every approved shot setup and saved scene workflow overnight (Render queue → Approved overnight). Approve setups in Create first."
+              onClick={() => window.dispatchEvent(new CustomEvent('iv:go', { detail: { page: 'queue', section: 'video', queueMode: 'approved', queueFilmId: `project:${v.id}` } }))}
             >
               Overnight
             </button>

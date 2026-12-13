@@ -553,4 +553,103 @@ await ok('Muse Director selection: catalog across films, saved-only guard, prefl
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+await ok('Approved overnight: act-filtered board, Create setups + scene Director workflows, queue management', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ivrq-approved-'))
+  const file = path.join(dir, 'render-queue.json')
+  const calls = []
+  const film = {
+    id: 'fa',
+    name: 'Acted Film',
+    acts: [{ id: 'a1', title: 'Act 1' }, { id: 'a2', title: 'Act 2' }],
+    scenes: [
+      { id: 's1', actId: 'a1', heading: 'EXT. GATE', shots: [{ id: 'x', action: 'X waits', seconds: 5, projectId: 'px' }, { id: 'y', action: 'Y filmed', seconds: 5, projectId: 'py' }] },
+      { id: 's2', actId: 'a2', heading: 'INT. CAR', shots: [{ id: 'z', action: 'Z drives', seconds: 8 }] }
+    ]
+  }
+  const forms = {
+    'fa:s1:x': { form: { prompt: '[Shot 1] X waits.', seconds: 5, media: [] }, version: 1, inherited: false },
+    'fa:s1:y': { form: { prompt: '[Shot 1] Y filmed.', seconds: 5, media: [] }, version: 2, inherited: true },
+    'fa:s2:z': { form: { prompt: '[Shot 1] Z drives.', seconds: 8, media: [] }, version: 1, inherited: true }
+  }
+  const setups = { approvedFor: (fid, sid, shid) => forms[`${fid}:${sid}:${shid}`] || null }
+  const graph = {
+    nodes: [{ id: 1, type: 'MuseMinimaxDirectorV1_2', widgets_values: Array.from({ length: 27 }, (_, i) => i === 13 ? 'fixed' : i === 26 ? JSON.stringify({ chunks: [{ segments: [{ prompt: 'Scene one.', duration_hint: '10' }] }] }) : i === 5 ? 10 : i === 6 ? 10 : 0) }],
+    links: [],
+    revision: 4
+  }
+  const muse = {
+    saved: (fid, sid) => fid === 'fa' && sid === 's1',
+    get: async () => graph,
+    run: async (target, _studio, opts) => (calls.push(['muse', target.sceneId, opts.expectedRevision]), { id: 'job_scene1', projectId: 'pm' })
+  }
+  const studio = {
+    getProject: (id) => (id === 'py' ? { jobs: ['j_py'] } : { jobs: [] }),
+    getJob: (id) => (id === 'j_py' ? { kind: 'previews', outputs: [{ kind: 'preview', path: '/tmp/y.mp4' }] } : { projectId: 'px' }),
+    generatePreviews: async (req) => (calls.push(['previews', req.prompt, req.projectId || null]), { id: 'job_' + req.prompt.slice(9, 10), projectId: 'px' }),
+    finishCandidate: async (opts) => (calls.push(['finish', opts.jobId, opts.candidate]), { id: 'fin_' + opts.jobId }),
+    refreshJob: async (jobId) => (jobId === 'job_Z' ? { status: 'error', error: 'oom' } : { status: 'success', progress: { value: 4, max: 4 } }),
+    cancelJob: async () => {}
+  }
+  const rq = new RenderQueue({ studio: () => studio, productions: () => ({ get: (id) => (id === 'fa' ? film : PRODS[id]), patch: () => {} }), features: () => ({}), muse: () => muse, setups: () => setups, onEvent: () => {}, file })
+
+  const all = await rq.approvedBoard('fa', { includeShots: true, includeScenes: true })
+  assert.equal(all.acts.length, 2)
+  assert.equal(all.items.length, 5, '2 scene workflows + 3 shots across both acts')
+  const act1 = await rq.approvedBoard('fa', { actId: 'a1', includeShots: true, includeScenes: true })
+  assert.equal(act1.items.length, 3, 'act 1 has scene 1 workflow + shots x and y')
+  const sceneItem = act1.items.find((i) => i.workflowScope === 'scene')
+  assert.equal(sceneItem.queueable, true)
+  assert.equal(sceneItem.workflowRevision, 4)
+  const x = act1.items.find((i) => i.shotId === 'x')
+  const y = act1.items.find((i) => i.shotId === 'y')
+  assert.equal(x.queueable, true)
+  assert.equal(y.queueable, false)
+  assert.equal(y.skipReason, 'already has takes')
+  const unsavedScene = all.items.find((i) => i.sceneId === 's2' && i.workflowScope === 'scene')
+  assert.equal(unsavedScene.queueable, false)
+  assert.equal(unsavedScene.skipReason, 'no saved Director workflow')
+
+  await rq.startApproved({ filmId: 'fa', actId: 'a1', includeShots: true, includeScenes: true, mode: 'final', takes: 1, speed: 'balanced' })
+  await runOut(rq)
+  assert.equal(rq.state().done, 2, 'scene 1 workflow + shot x rendered in act 1')
+  assert.deepEqual(calls[0], ['muse', 's1', 4])
+  assert.deepEqual(calls[1], ['previews', '[Shot 1] X waits.', 'px'])
+  assert.deepEqual(calls[2], ['finish', 'job_X', 1], 'final mode finishes the hunted take')
+
+  // act 2 shot z fails; retryItems retries only that key, then clear resets the dashboard
+  await rq.startApproved({ filmId: 'fa', actId: 'a2', includeShots: true, includeScenes: true, mode: 'previz' })
+  await runOut(rq)
+  assert.equal(rq.state().failed, 1)
+  const failedKey = rq.state().items[0].key
+  studio.refreshJob = async () => ({ status: 'success', progress: { value: 1, max: 1 } })
+  await rq.retryItems([failedKey])
+  await runOut(rq)
+  assert.equal(rq.state().done, 1)
+  assert.equal(rq.state().failed, 0)
+  assert.equal(rq.clear().total, 0)
+  assert.equal(rq.state().prepared, false)
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).items.length, 0)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+await ok('removeItems drops waiting items from a prepared queue, and clear empties it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ivrq-manage-'))
+  const graph = {
+    nodes: [{ id: 1, type: 'MuseMinimaxDirectorV1_2', widgets_values: Array.from({ length: 27 }, (_, i) => i === 13 ? 'fixed' : i === 26 ? JSON.stringify({ chunks: [{ segments: [{ prompt: 'A.', duration_hint: '5' }] }] }) : i) }],
+    links: [],
+    revision: 1
+  }
+  const muse = { saved: () => true, get: async () => graph }
+  const productions = { list: () => [], get: (id) => PRODS[id] }
+  const rq = new RenderQueue({ studio: () => ({}), productions: () => productions, features: () => ({}), muse: () => muse, onEvent: () => {}, file: path.join(dir, 'q.json') })
+  const prep = await rq.prepareMuseSelection([{ filmId: 's1', sceneId: 'sc1', shotId: 'a' }, { filmId: 's1', sceneId: 'sc1', shotId: 'e' }])
+  assert.equal(prep.total, 2)
+  const after = rq.removeItems([prep.items[0].key])
+  assert.equal(after.total, 1)
+  assert.equal(after.items[0].shotId, 'e')
+  assert.equal(rq.clear().total, 0)
+  assert.equal(rq.state().opts, null)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 console.log(`\n${n} checks`)

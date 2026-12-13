@@ -321,7 +321,7 @@ export class MuseWorkflows {
       const approved = this.setups?.()?.approvedFor(film.id, scene.id, sh.id)
       if (approved) {
         requests.push({ shot: sh, req: { input: requestOfForm(approved.form), storyBuilderRefs: refsOfForm(approved.form) }, approved: true })
-        approvedNotes.push(`Built from the approved Create setup (v${approved.version}, ${approved.approvedAt?.slice(0, 10) || 'undated'}).`)
+        approvedNotes.push(`Built from the approved Create ${approved.inherited ? 'scene setup' : 'setup'} (v${approved.version}, ${approved.approvedAt?.slice(0, 10) || 'undated'}).`)
         continue
       }
       const req = await productions.shotRequest(film.id, sh.id, { allRefs: true }).catch(() => null)

@@ -18,7 +18,25 @@ const MODES = [
 // saved shots only: upscale the best take of each shot's latest run, all with one common setup
 const UPSCALE_MODE = ['upscale', 'Upscale', 'Preview to upscale: the best take of each shot’s latest run, all with one common setup']
 const MUSE_MODE = ['muse', 'Muse Director', 'Run the saved scene and shot Director workflows you edited locally, back to back on RunPod']
+const APPROVED_MODE = ['approved', 'Approved overnight', 'Every shot and scene you approved in Create, for the acts you pick — takes already filmed sit out']
 const DLSS_STYLES = ['Default', 'Natural', 'Cinematic']
+const STATUS_TABS = [
+  ['all', 'All'],
+  ['active', 'Active'],
+  ['waiting', 'Waiting'],
+  ['done', 'Done'],
+  ['failed', 'Failed']
+]
+const STATUS_LABEL = {
+  waiting: 'Waiting',
+  rendering: 'Rendering',
+  finishing: 'Finishing',
+  upscaling: 'Upscaling',
+  done: 'Done',
+  error: 'Failed',
+  cancelled: 'Cancelled'
+}
+const STATUS_ICON = { waiting: '○', rendering: '●', finishing: '●', upscaling: '●', done: '✓', error: '!', cancelled: '×' }
 const fmtDur = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`)
 const fmtClock = (ms) => {
   const s = Math.max(0, Math.round((ms || 0) / 1000))
@@ -61,6 +79,15 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
   const [preflight, setPreflight] = useState(null)
   const [preparing, setPreparing] = useState(false)
   const [now, setNow] = useState(Date.now())
+  // act filter ('' = all acts) for film boards, and the Approved overnight picker
+  const [actId, setActId] = useState('')
+  const [approvedBoard, setApprovedBoard] = useState(null)
+  const [includeShots, setIncludeShots] = useState(true)
+  const [includeScenes, setIncludeScenes] = useState(false)
+  const [apMode, setApMode] = useState('previz')
+  const [approvedPicked, setApprovedPicked] = useState(() => new Set())
+  const [itemTab, setItemTab] = useState('all')
+  const [itemQuery, setItemQuery] = useState('')
   // the sounds switch is the app's soundEffects setting (Settings), so the GPU-ready sound follows it too
   useEffect(() => {
     window.ivstudio.settings.get().then((s) => setSound(s.soundEffects !== false), () => {})
@@ -90,9 +117,11 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
       setGpu(await window.ivstudio.cloud.usage().catch(() => null))
     } catch (err) {
       notify(err.message)
+      return false
     } finally {
       setStarting(false)
     }
+    return true
   }
   useEffect(() => {
     ;(async () => {
@@ -109,11 +138,21 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
     })()
     window.ivstudio.renderQueue.state().then(setQ, () => {})
     const off = window.ivstudio.renderQueue.onState(setQ)
-    return off
+    const onIntent = (e) => {
+      if (e.detail?.queueMode) setMode(e.detail.queueMode)
+      if (e.detail?.queueFilmId) setFilmId(e.detail.queueFilmId)
+      if (e.detail?.queueActId !== undefined) setActId(e.detail.queueActId || '')
+    }
+    window.addEventListener('iv:learn', onIntent)
+    return () => {
+      off()
+      window.removeEventListener('iv:learn', onIntent)
+    }
   }, [])
   const saved = filmId === 'saved'
   const upscaling = mode === 'upscale'
   const museMode = mode === 'muse'
+  const approvedMode = mode === 'approved'
   const [preparedPick, setPreparedPick] = useState('')
   const savedKeysOf = (list) => {
     const keys = []
@@ -146,16 +185,34 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
     const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
   }, [q?.running])
+  // Approved overnight needs a film; if the person switches to it from Saved shots, pick the first film.
+  useEffect(() => {
+    if (approvedMode && saved && films.length > 1) setFilmId(films.find((f) => f.key !== 'saved')?.key || '')
+  }, [approvedMode, saved, films])
+  useEffect(() => {
+    setActId('')
+  }, [filmId])
   useEffect(() => {
     if (!filmId || museMode) return
     const [filmKind, filmKey] = filmId.split(':')
+    if (approvedMode) {
+      if (saved) return setApprovedBoard(null)
+      window.ivstudio.renderQueue.approvedBoard(filmKey, { actId: actId || null, includeShots, includeScenes }).then((b) => {
+        setApprovedBoard(b)
+        setApprovedPicked(new Set(b.items.filter((i) => i.queueable).map((i) => i.key)))
+      }, (err) => {
+        setApprovedBoard(null)
+        notify(err.message)
+      })
+      return
+    }
     const [kind, id] = upscaling ? ['upscale', saved ? '' : filmKey] : saved ? ['saved', ''] : [filmKind, filmKey]
-    window.ivstudio.renderQueue.pending(kind, id, mode, speed, retakes).then((p) => {
+    window.ivstudio.renderQueue.pending(kind, id, mode, speed, retakes, actId || null).then((p) => {
       setPending(p)
       setPicked(new Set(p.items.filter((i) => i.queueable).map((i) => i.shotId))) // every renderable shot picked by default
       setTakePicks({}) // a new source or mode: the take picks start over from the ranking's best
     }, () => setPending(null))
-  }, [filmId, mode, speed, retakes, saved, upscaling, museMode])
+  }, [filmId, mode, speed, retakes, saved, upscaling, museMode, approvedMode, actId, includeShots, includeScenes])
   const running = !!q?.running
   const prepared = !!q?.prepared
   const items = pending?.items || []
@@ -190,7 +247,36 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
   const museVideoSeconds = museChosenEntries.reduce((s, w) => s + (Number(w.seconds) || 0), 0)
   const museEstSeconds = museCuts * e.hunt
   const toggleMuse = (key) => setMusePicked((s) => (s.has(key) ? new Set([...s].filter((x) => x !== key)) : new Set([...s, key])))
-  const runSeconds = museMode ? (running || prepared ? q?.total ? Math.max(60, q.total * e.hunt) : 0 : museEstSeconds) : prepared ? q.total * e.hunt : estSeconds
+  // Approved overnight: shots approved in Create (or inheriting an approved scene default) + saved scene workflows
+  const apItems = approvedBoard?.items || []
+  const apActs = approvedBoard?.acts || pending?.acts || []
+  const apChosen = apItems.filter((i) => i.queueable && approvedPicked.has(i.key))
+  const apShots = apChosen.filter((i) => i.workflowScope !== 'scene')
+  const apScenes = apChosen.filter((i) => i.workflowScope === 'scene')
+  const apGroups = []
+  for (const i of apItems) {
+    const key = `${i.actTitle ? `${i.actTitle} · ` : ''}${i.sceneTitle}`
+    if (!apGroups.length || apGroups[apGroups.length - 1].key !== key) apGroups.push({ key, items: [] })
+    apGroups[apGroups.length - 1].items.push(i)
+  }
+  const apSeconds = apChosen.reduce((s, i) => s + (Number(i.seconds) || 0), 0)
+  const apCuts = apChosen.reduce((s, i) => s + (i.workflowScope === 'scene' ? Math.max(1, Number(i.cuts) || 1) : 1), 0)
+  const apEstSeconds = apCuts * e.hunt + (apMode === 'final' ? apShots.length * e.finish : 0)
+  const toggleAp = (key) => setApprovedPicked((s) => (s.has(key) ? new Set([...s].filter((x) => x !== key)) : new Set([...s, key])))
+  const toggleApGroup = (g) =>
+    setApprovedPicked((s) => {
+      const next = new Set(s)
+      const able = g.items.filter((i) => i.queueable)
+      const all = able.length > 0 && able.every((i) => next.has(i.key))
+      for (const i of able) (all ? next.delete(i.key) : next.add(i.key))
+      return next
+    })
+  const apNoteOf = (i) => {
+    if (i.workflowScope === 'scene') return i.queueable ? `${i.cuts} CUTs · ${i.seconds}s · rev ${i.workflowRevision}` : i.skipReason
+    if (i.queueable) return `${i.inherited ? 'from scene' : `v${i.version}`} · ${i.seconds}s`
+    return i.skipReason || 'skipped'
+  }
+  const runSeconds = museMode ? (running || prepared ? q?.total ? Math.max(60, q.total * e.hunt) : 0 : museEstSeconds) : approvedMode ? (running || prepared ? (q?.total ? Math.max(60, q.total * e.hunt) : 0) : apEstSeconds) : prepared ? q.total * e.hunt : estSeconds
   const toggle = (shotId) => setPicked((s) => (s.has(shotId) ? new Set([...s].filter((x) => x !== shotId)) : new Set([...s, shotId])))
   const toggleGroup = (g) =>
     setPicked((s) => {
@@ -240,6 +326,33 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
       notify(err.message)
     }
   }
+  async function startApprovedQueue() {
+    try {
+      const [, filmKey] = filmId.split(':')
+      await window.ivstudio.renderQueue.startApproved({
+        filmId: filmKey,
+        actId: actId || null,
+        includeShots,
+        includeScenes,
+        shotIds: apShots.map((i) => i.shotId),
+        sceneIds: apScenes.map((i) => i.sceneId),
+        mode: apMode,
+        takes,
+        speed
+      })
+      notify(`Rendering ${apChosen.length} approved item${apChosen.length === 1 ? '' : 's'} overnight. Progress is in the dashboard below.`, 'info')
+    } catch (err) {
+      notify(err.message)
+    }
+  }
+  // One click from a stopped cloud GPU: wake it, then run the picked mode.
+  async function startWithGpu(fn) {
+    if (remote && !gpuUp) {
+      const ok = await startGpu()
+      if (!ok) return
+    }
+    await fn()
+  }
   async function startPreparedQueue() {
     try {
       await window.ivstudio.renderQueue.startPrepared()
@@ -281,6 +394,34 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
       notify(err.message)
     }
   }
+  async function retryOne(key) {
+    try {
+      await window.ivstudio.renderQueue.retryItems([key])
+      notify('Retrying that item.', 'info')
+    } catch (err) {
+      notify(err.message)
+    }
+  }
+  async function removeOne(key) {
+    try {
+      await window.ivstudio.renderQueue.removeItems([key])
+    } catch (err) {
+      notify(err.message)
+    }
+  }
+  async function clearQueue() {
+    try {
+      await window.ivstudio.renderQueue.clear()
+      setItemTab('all')
+      setItemQuery('')
+      notify('Queue dashboard cleared.', 'info')
+    } catch (err) {
+      notify(err.message)
+    }
+  }
+  function copyError(i) {
+    navigator.clipboard?.writeText(`${i.title}: ${i.error || ''}`).then(() => notify('Error copied.', 'info'), () => {})
+  }
   // a finished item's results live in the shot's project — open it to watch the takes
   async function openItem(i) {
     try {
@@ -301,58 +442,145 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
   const preflightOk = q?.items?.filter((i) => i.preflight?.ok).length || 0
   const preflightBad = q?.items?.filter((i) => i.preflight && !i.preflight.ok).length || 0
   const preflightDone = prepared && isMuseRun && !museSelectionDirty && preflight?.state === 'done'
-  const facts = museMode
+  const actLabel = actId ? apActs.find((a) => a.id === actId)?.title || 'Selected act' : 'All acts'
+  const facts = approvedMode
     ? [
-        ['Mode', 'Muse Director · selected workflows'],
-        ['Workflows', prepared && !museSelectionDirty ? `${q.total} prepared` : `${museChosen.length} picked`],
-        ['Video length', `${museVideoSeconds || analytics?.videoSecondsTotal || 0}s across ${museCuts || '—'} CUTs`],
-        ['Preflight', preflight?.state === 'waking' || preflight?.state === 'checking' ? 'Checking on RunPod…' : preflightDone ? `${preflightOk} ready${preflightBad ? ` · ${preflightBad} need fixing` : ''}` : 'Checks models, LoRAs & media first'],
+        ['Film', film?.name || 'none yet'],
+        ['Acts', actLabel],
+        ['Picked', `${apShots.length} shot${apShots.length === 1 ? '' : 's'}${includeScenes ? ` + ${apScenes.length} scene${apScenes.length === 1 ? '' : 's'}` : ''}`],
+        ['Mode', apMode === 'final' ? 'Final (hunt + finish)' : 'Previz takes'],
+        ['Video length', `${apSeconds}s`],
+        ['Takes / quality', `${takes} take${takes === 1 ? '' : 's'} · ${SPEEDS[speed].label}`],
         ['About', running && analytics?.avgMs ? `ETA ${fmtClock(analytics.etaMs)}` : fmtDur(runSeconds)],
-        ...(remote && !gpu?.hosted && gpu?.perHour
-          ? [['GPU cost', running && analytics ? `$${((analytics.elapsedMs / 3600e3) * gpu.perHour).toFixed(2)} so far` : `~$${((runSeconds / 3600) * gpu.perHour).toFixed(2)} est.`]]
-          : []),
-        ['Cloud GPU', gpuUp ? 'on — shuts down when the queue ends' : 'starts during the preflight check']
+        ...(remote && !gpu?.hosted && gpu?.perHour ? [['GPU cost', `~$${((runSeconds / 3600) * gpu.perHour).toFixed(2)} est.`]] : []),
+        ['Cloud GPU', remote ? (gpuUp ? 'on — shuts down when done' : 'starts on Render') : 'on this PC']
       ]
-    : [
-        [saved ? 'Shots' : 'Film', film?.name || 'none yet'],
-        ['Mode', prepared ? `Director · ${q.opts.scope === 'scene' ? 'scene workflows' : q.opts.scope === 'mixed' ? 'mixed workflows' : 'shot workflows'}` : upscaling ? 'Upscale' : mode === 'final' ? 'Final render' : 'Previz render'],
-        ['Shots picked', prepared ? String(q.total) : `${chosen.length} of ${items.length}`],
-        ...(upscaling ? [['Sharpener', upLabel], ['Final size', up.engine === 'dlss' ? `${up.scale}× the take` : up.engine === 'faces' ? 'the take’s own size' : `${up.resolution}p short side`]] : saved ? [['Setup', chain ? 'Chained — each continues the last' : 'As saved per shot']] : [['Takes', String(takes)], ['Quality', SPEEDS[speed].label]]),
-        ['About', fmtDur(runSeconds)],
-        ...(remote && !gpu?.hosted && gpu?.perHour ? [['Costs about', `$${((runSeconds / 3600) * gpu.perHour).toFixed(2)}`]] : []),
-        ...(remote ? [['Cloud GPU', gpu?.hosted ? 'Comfy Cloud · per run' : gpuUp ? 'on — shuts down when the queue ends' : 'off — start it first']] : [])
-      ]
+    : museMode
+      ? [
+          ['Mode', 'Muse Director · selected workflows'],
+          ['Workflows', prepared && !museSelectionDirty ? `${q.total} prepared` : `${museChosen.length} picked`],
+          ['Video length', `${museVideoSeconds || analytics?.videoSecondsTotal || 0}s across ${museCuts || '—'} CUTs`],
+          ['Preflight', preflight?.state === 'waking' || preflight?.state === 'checking' ? 'Checking on RunPod…' : preflightDone ? `${preflightOk} ready${preflightBad ? ` · ${preflightBad} need fixing` : ''}` : 'Checks models, LoRAs & media first'],
+          ['About', running && analytics?.avgMs ? `ETA ${fmtClock(analytics.etaMs)}` : fmtDur(runSeconds)],
+          ...(remote && !gpu?.hosted && gpu?.perHour
+            ? [['GPU cost', running && analytics ? `$${((analytics.elapsedMs / 3600e3) * gpu.perHour).toFixed(2)} so far` : `~$${((runSeconds / 3600) * gpu.perHour).toFixed(2)} est.`]]
+            : []),
+          ['Cloud GPU', gpuUp ? 'on — shuts down when the queue ends' : 'starts during the preflight check']
+        ]
+      : [
+          [saved ? 'Shots' : 'Film', film?.name || 'none yet'],
+          ...(!saved && apActs.length ? [['Acts', actLabel]] : []),
+          ['Mode', prepared ? `Director · ${q.opts.scope === 'scene' ? 'scene workflows' : q.opts.scope === 'mixed' ? 'mixed workflows' : 'shot workflows'}` : upscaling ? 'Upscale' : mode === 'final' ? 'Final render' : 'Previz render'],
+          ['Shots picked', prepared ? String(q.total) : `${chosen.length} of ${items.length}`],
+          ...(upscaling ? [['Sharpener', upLabel], ['Final size', up.engine === 'dlss' ? `${up.scale}× the take` : up.engine === 'faces' ? 'the take’s own size' : `${up.resolution}p short side`]] : saved ? [['Setup', chain ? 'Chained — each continues the last' : 'As saved per shot']] : [['Takes', String(takes)], ['Quality', SPEEDS[speed].label]]),
+          ['About', fmtDur(runSeconds)],
+          ...(remote && !gpu?.hosted && gpu?.perHour ? [['Costs about', `$${((runSeconds / 3600) * gpu.perHour).toFixed(2)}`]] : []),
+          ...(remote ? [['Cloud GPU', gpu?.hosted ? 'Comfy Cloud · per run' : gpuUp ? 'on — shuts down when the queue ends' : 'off — starts on Render']] : [])
+        ]
   const action = running
     ? { label: 'Stop the queue', onClick: cancel, disabled: false }
-    : museMode
-      ? prepared && !museSelectionDirty && preflightDone
-        ? preflightBad > 0
-          ? { label: `Unpick or fix ${preflightBad} failing workflow${preflightBad === 1 ? '' : 's'}`, onClick: () => { setPreparedPick(''); setPreflight(null) }, disabled: false }
-          : { label: `Start ${q.total} Director workflow${q.total === 1 ? '' : 's'} overnight`, onClick: startPreparedQueue, disabled: false }
-        : { label: preparing ? (preflight?.state === 'waking' ? 'Starting RunPod…' : 'Checking on RunPod…') : `Check & prepare ${museChosen.length} workflow${museChosen.length === 1 ? '' : 's'}`, onClick: prepareAndCheckMuse, disabled: !museChosen.length || preparing }
-      : prepared && !gpuUp
-        ? { label: 'Start the cloud GPU first', onClick: startGpu, disabled: starting }
+    : approvedMode
+      ? {
+          label: starting
+            ? 'Starting the cloud GPU…'
+            : apChosen.length
+              ? `${remote && !gpuUp ? 'Start GPU & render' : 'Render'} ${apChosen.length} item${apChosen.length === 1 ? '' : 's'} overnight`
+              : 'Pick at least one approved item',
+          onClick: () => startWithGpu(startApprovedQueue),
+          disabled: !apChosen.length || starting
+        }
+      : museMode
+        ? prepared && !museSelectionDirty && preflightDone
+          ? preflightBad > 0
+            ? { label: `Unpick or fix ${preflightBad} failing workflow${preflightBad === 1 ? '' : 's'}`, onClick: () => { setPreparedPick(''); setPreflight(null) }, disabled: false }
+            : { label: `Start ${q.total} Director workflow${q.total === 1 ? '' : 's'} overnight`, onClick: startPreparedQueue, disabled: false }
+          : { label: preparing ? (preflight?.state === 'waking' ? 'Starting RunPod…' : 'Checking on RunPod…') : `Check & prepare ${museChosen.length} workflow${museChosen.length === 1 ? '' : 's'}`, onClick: prepareAndCheckMuse, disabled: !museChosen.length || preparing }
         : prepared
-          ? { label: `Start ${q.total} saved Director workflow${q.total === 1 ? '' : 's'}`, onClick: startPreparedQueue, disabled: false }
-          : !gpuUp
-            ? { label: 'Start the cloud GPU first', onClick: startGpu, disabled: starting }
-            : { label: chosen.length ? `${upscaling ? 'Upscale' : 'Render'} ${chosen.length} shot${chosen.length === 1 ? '' : 's'}${upscaling ? '' : ' overnight'}` : 'Pick at least one shot', onClick: start, disabled: !chosen.length }
+          ? {
+              label: starting ? 'Starting the cloud GPU…' : `${remote && !gpuUp ? 'Start GPU & run' : 'Start'} ${q.total} saved Director workflow${q.total === 1 ? '' : 's'}`,
+              onClick: () => startWithGpu(startPreparedQueue),
+              disabled: starting
+            }
+          : {
+              label: starting
+                ? 'Starting the cloud GPU…'
+                : chosen.length
+                  ? `${remote && !gpuUp ? 'Start GPU & ' : ''}${upscaling ? 'Upscale' : 'Render'} ${chosen.length} shot${chosen.length === 1 ? '' : 's'}${upscaling ? '' : ' overnight'}`
+                  : 'Pick at least one shot',
+              onClick: () => startWithGpu(start),
+              disabled: !chosen.length || starting
+            }
+  const qItems = q?.items || []
+  const tabCounts = {
+    all: qItems.length,
+    active: qItems.filter((i) => IN_FLIGHT_STATUSES.includes(i.status)).length,
+    waiting: qItems.filter((i) => i.status === 'waiting').length,
+    done: qItems.filter((i) => i.status === 'done').length,
+    failed: qItems.filter((i) => i.status === 'error' || i.status === 'cancelled').length
+  }
+  const visibleItems = qItems.filter((i) => {
+    if (itemTab === 'active' && !IN_FLIGHT_STATUSES.includes(i.status)) return false
+    if (itemTab === 'waiting' && i.status !== 'waiting') return false
+    if (itemTab === 'done' && i.status !== 'done') return false
+    if (itemTab === 'failed' && i.status !== 'error' && i.status !== 'cancelled') return false
+    const qy = itemQuery.trim().toLowerCase()
+    if (qy && !`${i.title} ${i.seqTitle || ''} ${i.sceneTitle || ''} ${i.error || ''}`.toLowerCase().includes(qy)) return false
+    return true
+  })
+  const runState = running
+    ? { tone: 'running', label: 'Rendering now', title: current ? current.title : 'Starting the next item…' }
+    : q?.interrupted
+      ? { tone: 'warn', label: 'Interrupted', title: 'The app closed mid-run — resume to collect finished renders and run what’s left.' }
+      : prepared
+        ? { tone: 'ready', label: 'Ready to start', title: `${q.total} Director workflow${q.total === 1 ? '' : 's'} prepared at fixed revisions.` }
+        : q?.total > 0
+          ? q.failed > 0
+            ? { tone: 'warn', label: 'Finished with errors', title: `${q.done} done · ${q.failed} failed — retry the failures or open an item to inspect it.` }
+            : q.cancelled
+              ? { tone: 'idle', label: 'Stopped', title: `${q.done} of ${q.total} finished before the queue was stopped.` }
+              : { tone: 'done', label: 'All done', title: `${q.done} item${q.done === 1 ? '' : 's'} rendered · ${analytics?.videoSecondsDone || 0}s of video.` }
+          : null
   return (
     <div className="rqueue-page create-v2 flow-page">
       <Stage effect="cogs" art="queue" title="Render queue" kicker="The shots you pick, all at once">
-        <p className="stage-note small">Pick your saved shots or a film’s, and the queue renders them one after another — lines said, takes hunted, the storyboard fills in. Leave the app open; a sound tells you as each video lands and when the night is done.{remote ? ' The cloud GPU starts only when you say so, and shuts down when the queue ends.' : ''}</p>
+        <p className="stage-note small">Pick your saved shots, a film’s board, or every setup you approved in Create, and the queue renders them one after another. Leave the app open; a sound tells you as each video lands and when the night is done.{remote ? ' The cloud GPU starts when you say so, and shuts down when the queue ends.' : ''}</p>
       </Stage>
+
+      {runState && (
+        <section className={`rqueue-hero ${runState.tone}`} aria-live="polite">
+          <div className="rqueue-hero-top">
+            <span className="rqueue-hero-badge mono">{runState.label}</span>
+            <span className="rqueue-hero-title">{runState.title}</span>
+            <div className="rqueue-hero-actions">
+              {running && <button className="btn btn-small" onClick={cancel}>Stop after current</button>}
+              {q?.interrupted && !running && <button className="btn btn-small btn-primary" disabled={!gpuUp} onClick={resumeQueue}>Resume queue</button>}
+              {!running && q.failed > 0 && !q.interrupted && <button className="btn btn-small" onClick={retryFailed}>Retry {q.failed} failed</button>}
+              {!running && <button className="btn btn-small rqueue-clear" onClick={clearQueue}>Clear</button>}
+            </div>
+          </div>
+          <div className="rqueue-hero-bar">
+            <div className="rqueue-bar big"><span style={{ width: `${pct}%` }} /></div>
+            <strong className="mono">{pct}%</strong>
+          </div>
+          <div className="rqueue-hero-meta mono small">
+            <span>{q.done + q.failed} / {q.total} done{q.failed ? ` · ${q.failed} failed` : ''}</span>
+            <span>Elapsed {fmtClock(analytics?.elapsedMs)}</span>
+            {running && <span>ETA {analytics?.avgMs ? '' : '~'}{fmtClock(analytics?.etaMs)}</span>}
+            {gpu?.perHour && analytics?.elapsedMs > 0 && <span>GPU ${((analytics.elapsedMs / 3600e3) * gpu.perHour).toFixed(2)}</span>}
+          </div>
+        </section>
+      )}
 
       <div className="create-layout">
         <div className="create-steps">
-          <Step n={1} title="The shots and the mode" sub={museMode ? 'Run saved Muse Director workflows — edited locally or on RunPod — back to back on RunPod, with a full check before the night starts.' : 'Saved shots render with every setting they were saved with; a film’s shots render through its storyboard. Previz hunts takes to judge; final renders to the finished size.'}>
+          <Step n={1} title="The shots and the mode" sub={approvedMode ? 'Approve shots (or whole scenes) in Create first, then render every approved setup in the acts you pick. Shots that already have takes sit out automatically.' : museMode ? 'Run saved Muse Director workflows — edited locally or on RunPod — back to back on RunPod, with a full check before the night starts.' : 'Saved shots render with every setting they were saved with; a film’s shots render through its storyboard. Previz hunts takes to judge; final renders to the finished size.'}>
             {!museMode && (
               <label className="previz-character small">
-                Shots{' '}
+                {approvedMode ? 'Film' : 'Shots'}{' '}
                 <select value={filmId} onChange={(e) => setFilmId(e.target.value)} disabled={running}>
-                  {[...new Set(films.map((f) => f.group))].map((g) => (
+                  {[...new Set(films.filter((f) => !approvedMode || f.key !== 'saved').map((f) => f.group))].map((g) => (
                     <optgroup key={g} label={g}>
-                      {films.filter((f) => f.group === g).map((f) => (
+                      {films.filter((f) => f.group === g && (!approvedMode || f.key !== 'saved')).map((f) => (
                         <option key={f.key} value={f.key}>
                           {f.name}
                         </option>
@@ -363,21 +591,83 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
               </label>
             )}
             {!museMode && !films.length && <p className="small dim">No saved shots, films or projects yet — save shots in Create, or write a storyboard first (Projects or Features).</p>}
-            <Choices label="Mode" options={[...MODES, UPSCALE_MODE, MUSE_MODE]} value={mode} onChange={setMode} />
+            <Choices label="Mode" options={[APPROVED_MODE, ...MODES, UPSCALE_MODE, MUSE_MODE]} value={mode} onChange={setMode} />
+            {!museMode && !saved && apActs.length > 0 && (
+              <div className="rqueue-acts">
+                <span className="mono small dim">Acts</span>
+                <div className="segmented">
+                  <button className={!actId ? 'on' : ''} onClick={() => setActId('')}>All acts</button>
+                  {apActs.map((a, i) => (
+                    <button key={a.id} className={actId === a.id ? 'on' : ''} onClick={() => setActId(a.id)}>
+                      {a.title || `Act ${i + 1}`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {remote && !gpu?.hosted && (
               <div className="rqueue-gpu small">
                 <span className={`mono ${gpuUp ? 'pink' : 'dim'}`}>{gpuUp ? 'Cloud GPU: on' : 'Cloud GPU: off'}</span>
                 {!gpuUp && !museMode && (
                   <button className="btn btn-small" disabled={starting} onClick={startGpu}>
-                    {starting ? 'Starting the GPU… (a cold start can take minutes)' : 'Start the cloud GPU'}
+                    {starting ? 'Starting the GPU… (a cold start can take minutes)' : 'Start the cloud GPU now'}
                   </button>
                 )}
-                <span className="dim">{museMode ? 'The preflight check starts RunPod if it’s off, and the queue shuts it down when it ends.' : 'The GPU starts only when you ask, and shuts down when the queue ends.'}</span>
+                <span className="dim">{museMode ? 'The preflight check starts RunPod if it’s off, and the queue shuts it down when it ends.' : 'Or press the Render button — it starts the GPU for you, and shuts it down when the queue ends.'}</span>
               </div>
             )}
           </Step>
 
-          {museMode ? (
+          {approvedMode ? (
+          <Step n={2} title="Approved shots and scenes" sub="Shots approved in Create (or inheriting an approved scene default) render from their saved snapshot. You can also include each scene’s saved Director workflow. Nothing unapproved is ever queued.">
+            <div className="rqueue-includes">
+              <label className="rqueue-check small">
+                <input type="checkbox" checked={includeShots} disabled={running} onChange={(e) => setIncludeShots(e.target.checked)} /> Approved shot setups (Create)
+              </label>
+              <label className="rqueue-check small">
+                <input type="checkbox" checked={includeScenes} disabled={running} onChange={(e) => setIncludeScenes(e.target.checked)} /> Saved scene Director workflows
+              </label>
+            </div>
+            <div className="media-actions">
+              <button className="link-btn small" onClick={() => setApprovedPicked(new Set(apItems.filter((i) => i.queueable).map((i) => i.key)))}>Pick all ready</button>
+              <button className="link-btn small" onClick={() => setApprovedPicked(new Set(apItems.filter((i) => i.queueable && !i.hasTakes).map((i) => i.key)))}>Pick unrendered</button>
+              <button className="link-btn small" onClick={() => setApprovedPicked(new Set())}>Pick none</button>
+              <span className="small dim">
+                {apChosen.length} of {apItems.filter((i) => i.queueable).length} ready picked · {apSeconds}s of video
+              </span>
+            </div>
+            <div className="rqueue-pick">
+              {apGroups.map((g) => {
+                const able = g.items.filter((i) => i.queueable)
+                const all = able.length > 0 && able.every((i) => approvedPicked.has(i.key))
+                return (
+                  <div key={g.key} className="rqueue-scene">
+                    <label className="rqueue-scene-head small">
+                      <input type="checkbox" checked={all} disabled={!able.length} onChange={() => toggleApGroup(g)} />
+                      <span className="mono">{g.key}</span>
+                      <span className="dim">{able.filter((i) => approvedPicked.has(i.key)).length}/{able.length} ready</span>
+                    </label>
+                    {g.items.map((i) => (
+                      <div key={i.key} className={`rqueue-shot small ${i.queueable ? '' : 'off'}`}>
+                        <label className="rqueue-shot-pick">
+                          <input type="checkbox" checked={i.queueable && approvedPicked.has(i.key)} disabled={!i.queueable} onChange={() => toggleAp(i.key)} />
+                          <span className={`mono small rqueue-scope ${i.workflowScope === 'scene' ? 'scene' : ''}`}>{i.workflowScope === 'scene' ? 'Scene' : 'Shot'}</span>
+                          <span>
+                            {i.title}
+                            {i.note && <span className="dim rqueue-note"> — {i.note}</span>}
+                          </span>
+                        </label>
+                        <span className={`rqueue-chip ${i.queueable ? 'ok' : i.hasTakes ? 'muted' : 'warn'}`}>{apNoteOf(i)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )
+              })}
+              {approvedBoard && !apItems.length && <p className="small dim">No scenes in this act yet.</p>}
+              {!approvedBoard && <p className="small dim">Loading approved setups…</p>}
+            </div>
+          </Step>
+          ) : museMode ? (
           <Step n={2} title="Saved Director workflows" sub="Only workflows you’ve saved or edited appear here — nothing is built behind your back. Pick whole scenes, single shots, or a mix across films.">
             <div className="media-actions">
               <button className="link-btn small" onClick={() => setMusePicked(new Set(allSavedKeys))}>
@@ -501,7 +791,16 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
           </Step>
           )}
 
-          {museMode ? (
+          {approvedMode ? (
+            <Step n={3} title="How the night runs" sub="Each approved shot renders from its saved snapshot — one at a time, skipping ahead on errors, and shutting the cloud GPU down when the last one ends.">
+              <Choices label="Render mode" options={[MODES[0], [MODES[1][0], MODES[1][1], 'Approved shots: hunt takes, then finish take 1. Scene workflows render whole.']]} value={apMode} onChange={setApMode} />
+              <Choices label="Takes per shot" options={TAKES} value={takes} onChange={setTakes} />
+              <Choices label="Quality" options={QUALITIES} value={speed} onChange={setSpeed} className="flow-four" />
+              <label className="rqueue-check small">
+                <input type="checkbox" checked={sound} onChange={(e) => setSoundSaved(e.target.checked)} /> Play sounds — a tick per finished video, a low note when one fails, a chime when the queue is done
+              </label>
+            </Step>
+          ) : museMode ? (
             <Step n={3} title="Preflight & overnight run" sub="One click checks everything on RunPod before a single frame renders, so no dialog stops the queue while you sleep.">
               <ul className="rqueue-preflight-list small">
                 <li>Starts RunPod if it’s off (billed from boot; shuts down automatically when the queue ends).</li>
@@ -705,7 +1004,7 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
                 </span>
                 {!running && q.failed > 0 && !q.interrupted && (
                   <button className="btn btn-small" onClick={retryFailed}>
-                    Retry the {q.failed} failed
+                    Retry {q.failed} failed
                   </button>
                 )}
               </div>
@@ -725,50 +1024,96 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
                   {current.lastProgressAt && <span className="small dim">Last step update {Math.max(0, Math.round((now - Date.parse(current.lastProgressAt)) / 1000))}s ago</span>}
                 </div>
               )}
-              {isMuseRun && (
-                <div className="rqueue-films">
-                  {[...new Set(q.items.map((i) => i.seqTitle))].map((name) => {
-                    const list = q.items.filter((i) => i.seqTitle === name)
-                    const done = list.filter((i) => i.status === 'done').length
-                    const failed = list.filter((i) => i.status === 'error').length
-                    return (
-                      <div key={name} className="rqueue-film-row small">
-                        <span>{name}</span>
-                        <div className="rqueue-bar"><span style={{ width: `${Math.round(((done + failed) / list.length) * 100)}%` }} /></div>
-                        <span className="mono dim">{done}/{list.length}{failed ? ` · ${failed} failed` : ''}</span>
-                      </div>
-                    )
-                  })}
+              {(isMuseRun || q?.opts?.kind === 'approved') && q.items.length > 0 && (() => {
+                const multiFilm = new Set(q.items.map((i) => i.seqTitle)).size > 1
+                const groupOf = (i) => (multiFilm ? i.seqTitle : `${i.actTitle ? `${i.actTitle} · ` : ''}${i.sceneTitle || i.seqTitle}`)
+                return (
+                  <div className="rqueue-films">
+                    {[...new Set(q.items.map(groupOf))].map((name) => {
+                      const list = q.items.filter((i) => groupOf(i) === name)
+                      const done = list.filter((i) => i.status === 'done').length
+                      const failed = list.filter((i) => i.status === 'error').length
+                      return (
+                        <div key={name} className="rqueue-film-row small">
+                          <span>{name}</span>
+                          <div className="rqueue-bar"><span style={{ width: `${Math.round(((done + failed) / list.length) * 100)}%` }} /></div>
+                          <span className="mono dim">{done}/{list.length}{failed ? ` · ${failed} failed` : ''}</span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              })()}
+              <div className="rqueue-toolbar">
+                <div className="segmented rqueue-tabs" role="tablist" aria-label="Filter queue items">
+                  {STATUS_TABS.map(([id, label]) => (
+                    <button key={id} role="tab" aria-selected={itemTab === id} className={itemTab === id ? 'on' : ''} onClick={() => setItemTab(id)}>
+                      {label} <span className="dim">{tabCounts[id]}</span>
+                    </button>
+                  ))}
                 </div>
-              )}
+                <input
+                  className="rqueue-search"
+                  type="search"
+                  value={itemQuery}
+                  placeholder="Search shots, scenes, errors…"
+                  aria-label="Search queue items"
+                  onChange={(e) => setItemQuery(e.target.value)}
+                />
+              </div>
               <div className="rqueue-items">
-                {q.items.map((i) => {
-                  const itemElapsed = i.status === 'done' || i.status === 'error' ? i.durationMs : IN_FLIGHT_STATUSES.includes(i.status) && i.startedAt ? now - Date.parse(i.startedAt) : null
+                {visibleItems.map((i) => {
+                  const key = itemKey(i)
+                  const active = IN_FLIGHT_STATUSES.includes(i.status)
+                  const itemElapsed = i.status === 'done' || i.status === 'error' ? i.durationMs : active && i.startedAt ? now - Date.parse(i.startedAt) : null
+                  const ipct = i.progress?.max ? Math.round((i.progress.value / i.progress.max) * 100) : null
                   return (
-                    <div key={itemKey(i)} className={`rqueue-item ${i.status}`}>
-                      <span className="rqueue-item-name small">
-                        {i.workflowScope && <span className={`mono rqueue-scope ${i.workflowScope}`}>{i.workflowScope}</span>}
-                        {i.title} <span className="dim">· {i.seqTitle}</span>
-                        {i.workflowRevision ? <span className="dim"> · rev {i.workflowRevision}</span> : null}
-                        {i.note && <span className="dim rqueue-note"> — {i.note}</span>}
-                        {i.preflight && !i.preflight.ok && <span className="rqueue-issue"> — preflight: {i.preflight.issues.join(' ')}</span>}
-                      </span>
-                      {itemElapsed != null && <span className="mono small dim">{fmtClock(itemElapsed)}</span>}
-                      <span className={`mono small rqueue-status ${i.status}`}>{i.status === 'error' ? `failed: ${i.error}` : i.status}</span>
-                      {i.status === 'done' && (
-                        <button className="link-btn mono small" onClick={() => openItem(i)}>
-                          Open
-                        </button>
-                      )}
-                    </div>
+                    <article key={key} className={`rqueue-card ${i.status}`}>
+                      <span className={`rqueue-card-icon ${i.status}`} aria-hidden="true">{STATUS_ICON[i.status] || '○'}</span>
+                      <div className="rqueue-card-body">
+                        <div className="rqueue-card-head">
+                          {i.workflowScope && <span className={`mono rqueue-scope ${i.workflowScope}`}>{i.workflowScope === 'setup' ? 'Approved' : i.workflowScope}</span>}
+                          <strong className="rqueue-card-title">{i.title}</strong>
+                          {i.version ? <span className="dim small">v{i.version}{i.inherited ? ' · scene' : ''}</span> : null}
+                          {i.workflowRevision ? <span className="dim small">rev {i.workflowRevision}</span> : null}
+                          <span className={`mono small rqueue-status ${i.status}`}>{STATUS_LABEL[i.status] || i.status}</span>
+                        </div>
+                        <div className="rqueue-card-sub small dim">
+                          {[i.actTitle, i.seqTitle, i.note].filter(Boolean).join(' · ')}
+                        </div>
+                        {active && (
+                          <div className="rqueue-card-progress">
+                            <div className="rqueue-bar"><span style={{ width: `${ipct ?? 100}%` }} className={ipct == null ? 'rqueue-indet' : ''} /></div>
+                            <span className="mono small dim">{ipct != null ? `${i.progress.value}/${i.progress.max} (${ipct}%)` : STATUS_LABEL[i.status]}</span>
+                          </div>
+                        )}
+                        {i.status === 'error' && <p className="rqueue-card-error small">{i.error}</p>}
+                        {i.preflight && !i.preflight.ok && <p className="rqueue-issue small">Preflight: {i.preflight.issues.join(' ')}</p>}
+                      </div>
+                      <div className="rqueue-card-side">
+                        {itemElapsed != null && <span className="mono small dim">{fmtClock(itemElapsed)}</span>}
+                        <div className="rqueue-card-btns">
+                          {i.status === 'error' && (
+                            <>
+                              <button className="link-btn mono small" onClick={() => copyError(i)}>Copy error</button>
+                              {!running && <button className="btn btn-small" onClick={() => retryOne(key)}>Retry</button>}
+                            </>
+                          )}
+                          {i.status === 'cancelled' && !running && <button className="btn btn-small" onClick={() => retryOne(key)}>Retry</button>}
+                          {prepared && i.status === 'waiting' && <button className="link-btn mono small" onClick={() => removeOne(key)}>Remove</button>}
+                          {(i.status === 'done' || i.projectId) && <button className="link-btn mono small" onClick={() => openItem(i)}>Open</button>}
+                        </div>
+                      </div>
+                    </article>
                   )
                 })}
+                {!visibleItems.length && <p className="small dim rqueue-empty">{qItems.length ? 'No items match this filter.' : 'The queue is empty.'}</p>}
               </div>
             </Step>
           )}
         </div>
 
-        <Summary label="Overnight queue" kind={museMode ? 'Muse Director' : film?.name} frame={<SummaryFrame aspect="16:9" tag={museMode ? `${museChosen.length} workflows` : `${chosen.length} shots`} />} facts={facts} action={action} />
+        <Summary label="Overnight queue" kind={approvedMode ? 'Approved overnight' : museMode ? 'Muse Director' : film?.name} frame={<SummaryFrame aspect="16:9" tag={approvedMode ? `${apChosen.length} approved` : museMode ? `${museChosen.length} workflows` : `${chosen.length} shots`} />} facts={facts} action={action} />
       </div>
       <SummaryDock facts={facts} action={action} />
     </div>

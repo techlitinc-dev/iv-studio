@@ -78,12 +78,50 @@ export class CreateSetups {
     return this.read(filmId)
   }
 
-  // A scene default the shot setups inherit until the shot is approved on its own.
+  // A scene default the shot setups inherit until the shot is approved on its own. Changing the form drops
+  // the scene's approval until it is approved again; saving the same form keeps it.
   saveScene(filmId, sceneId, form) {
     const d = this.read(filmId)
-    d.scenes[sceneId] = { form: cleanForm(form), savedAt: new Date().toISOString() }
+    const prev = d.scenes[sceneId]
+    const clean = cleanForm(form)
+    const key = JSON.stringify(clean)
+    const same = prev?.runKey === key
+    d.scenes[sceneId] = {
+      form: clean,
+      savedAt: new Date().toISOString(),
+      approved: same ? !!prev.approved : false,
+      ...(same && prev.approvedAt ? { approvedAt: prev.approvedAt } : {}),
+      ...(same && prev.runKey ? { runKey: prev.runKey } : {}),
+      ...(prev?.version ? { version: prev.version } : {})
+    }
     this.write(filmId, d)
     return d.scenes[sceneId]
+  }
+
+  // Approving a scene default lets every shot in the scene that has no setup of its own render overnight.
+  approveScene(filmId, sceneId, form = null) {
+    const d = this.read(filmId)
+    const prev = d.scenes[sceneId]
+    const clean = cleanForm(form || prev?.form || {})
+    d.scenes[sceneId] = {
+      form: clean,
+      savedAt: prev?.savedAt || new Date().toISOString(),
+      approved: true,
+      approvedAt: new Date().toISOString(),
+      runKey: JSON.stringify(clean),
+      version: (prev?.version || 0) + 1
+    }
+    this.write(filmId, d)
+    return d.scenes[sceneId]
+  }
+
+  unapproveScene(filmId, sceneId) {
+    const d = this.read(filmId)
+    if (d.scenes[sceneId]) {
+      d.scenes[sceneId] = { ...d.scenes[sceneId], approved: false, unapprovedAt: new Date().toISOString() }
+      this.write(filmId, d)
+    }
+    return d.scenes[sceneId] || null
   }
 
   // The approval: the cleaned form, its key, a version. This snapshot — not the live form — is what renders
@@ -112,20 +150,24 @@ export class CreateSetups {
     return d.shots[shotId] || null
   }
 
-  // The shot's own entry, else the scene default it inherits (marked inherited, and not an approval).
+  // The shot's own entry, else the scene default it inherits (marked inherited).
   setupFor(filmId, sceneId, shotId) {
     const d = this.read(filmId)
     const shot = d.shots[shotId]
     if (shot) return { ...shot, inherited: false }
     const scene = d.scenes[sceneId]
-    if (scene) return { ...scene, approved: false, inherited: true }
+    if (scene) return { ...scene, approved: !!scene.approved, inherited: true }
     return null
   }
 
   // The approved snapshot a render or a Director workflow build may use, or null while unapproved/draft.
+  // A shot with its own entry uses only that entry; a shot without one inherits an approved scene default.
   approvedFor(filmId, sceneId, shotId) {
-    const shot = this.read(filmId).shots[shotId]
-    return shot?.approved ? shot : null
+    const d = this.read(filmId)
+    const shot = d.shots[shotId]
+    if (shot) return shot.approved ? { ...shot, inherited: false } : null
+    const scene = d.scenes[sceneId]
+    return scene?.approved ? { ...scene, sceneId, shotId, inherited: true } : null
   }
 
   // The Create gate: 'approved' (the live form matches the approved snapshot), 'stale' (approved before, the
@@ -137,17 +179,23 @@ export class CreateSetups {
   }
 
   // What an overnight run would do, for the confirmation dialog and the run itself: every shot of the film
-  // with its approval state and whether takes exist.
-  night(filmId, film) {
+  // (optionally one act) with its approval state and whether takes exist.
+  night(filmId, film, { actId = null } = {}) {
     const d = this.read(filmId)
-    const shots = (film?.scenes || []).flatMap((sc) => (sc.shots || []).map((sh) => ({ sc, sh })))
+    const acts = new Map((film?.acts || []).map((a) => [a.id, a.title]))
+    const shots = (film?.scenes || []).filter((sc) => !actId || sc.actId === actId).flatMap((sc) => (sc.shots || []).map((sh) => ({ sc, sh })))
     return shots.map(({ sc, sh }) => {
-      const entry = d.shots[sh.id]
-      const approved = !!entry?.approved
+      const own = d.shots[sh.id]
+      const entry = own || d.scenes[sc.id]
+      const approved = own ? !!own.approved : !!entry?.approved
       const takes = this.hasTakes(sh)
       return {
         shotId: sh.id,
         sceneId: sc.id,
+        actId: sc.actId || null,
+        actTitle: acts.get(sc.actId) || null,
+        inherited: !own && approved,
+        version: entry?.version || null,
         title: `${sc.heading || sc.location || 'Scene'} · ${sh.action?.slice(0, 40) || sh.id}`,
         approved,
         takes,
@@ -161,9 +209,10 @@ export class CreateSetups {
   // The overnight batch: every runnable shot, one at a time (the GPU is shared), errors skip ahead so one
   // bad shot never holds the night. Re-reads each entry just before rendering: an approval withdrawn
   // mid-run is honoured. Cancel stops after the current shot.
-  async runNight(filmId, film) {
+  async runNight(filmId, film, { actId = null, shotIds = null } = {}) {
     if (this.nightRun) throw new Error('An overnight run is already going.')
-    const list = this.night(filmId, film).filter((i) => i.runnable)
+    const wanted = shotIds?.length ? new Set(shotIds) : null
+    const list = this.night(filmId, film, { actId }).filter((i) => i.runnable && (!wanted || wanted.has(i.shotId)))
     if (!list.length) throw new Error('Nothing to render overnight: approve some shot setups first.')
     const run = { cancel: false, done: 0 }
     this.nightRun = run
@@ -172,8 +221,8 @@ export class CreateSetups {
     try {
       for (const item of list) {
         if (run.cancel) break
-        const entry = this.read(filmId).shots[item.shotId]
-        if (!entry?.approved) {
+        const entry = this.approvedFor(filmId, item.sceneId, item.shotId)
+        if (!entry) {
           results.push({ ...item, status: 'skipped', error: 'the approval was withdrawn' })
           continue
         }

@@ -243,17 +243,39 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
   const gated = !!(filmCtx?.filmId && filmCtx?.shotId)
   const gateEntry = gated ? setups?.shots?.[filmCtx.shotId] : null
   const gate = !gated ? 'open' : !gateEntry?.approved ? 'draft' : gateEntry.runKey === setupKeyOf(form) ? 'approved' : 'stale'
+  const [approving, setApproving] = useState(false)
   const approveSetup = async () => {
-    if (!gated) return null
-    const entry = await window.ivstudio.createSetups.approve(filmCtx.filmId, filmCtx.sceneId, filmCtx.shotId, form)
-    setSetups((s) => ({ scenes: s?.scenes || {}, shots: { ...(s?.shots || {}), [filmCtx.shotId]: entry } }))
-    notify(`Setup approved for scene ${filmCtx.sceneN}, shot ${filmCtx.shotN}. Renders and the Director workflow use this snapshot; change anything and approve again.`, 'info')
-    return entry
+    if (!gated || approving) return null
+    setApproving(true)
+    try {
+      const entry = await window.ivstudio.createSetups.approve(filmCtx.filmId, filmCtx.sceneId, filmCtx.shotId, form)
+      setSetups((s) => ({ scenes: s?.scenes || {}, shots: { ...(s?.shots || {}), [filmCtx.shotId]: entry } }))
+      notify(`Setup approved for scene ${filmCtx.sceneN}, shot ${filmCtx.shotN}. Renders and the Director workflow use this snapshot; change anything and approve again.`, 'info')
+      return entry
+    } finally {
+      setApproving(false)
+    }
   }
   const saveSceneDefault = async () => {
     if (!filmCtx?.filmId) return
     await window.ivstudio.createSetups.saveScene(filmCtx.filmId, filmCtx.sceneId, form)
     notify(`Saved as the default setup for scene ${filmCtx.sceneN}. Its shots inherit it until approved on their own.`, 'info')
+  }
+  const approveSceneSetup = async () => {
+    if (!filmCtx?.filmId || approving) return
+    setApproving(true)
+    try {
+      await window.ivstudio.createSetups.approveScene(filmCtx.filmId, filmCtx.sceneId, form)
+      notify(`Scene ${filmCtx.sceneN} setup approved. Every shot in this scene without its own setup inherits it for Overnight and Director workflows.`, 'info')
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setApproving(false)
+    }
+  }
+  const openOvernight = () => {
+    if (!filmCtx?.filmId) return
+    window.dispatchEvent(new CustomEvent('iv:go', { detail: { page: 'queue', section: 'video', queueMode: 'approved', queueFilmId: `project:${filmCtx.filmId}` } }))
   }
 
   // Create's memory (src/service/createmem.js): Create opens set up as it was last left or run, unless something
@@ -892,20 +914,47 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
       )}
 
       {filmCtx && (
-        <p className="notice editing-run">
-          This shot is scene {filmCtx.sceneN}, shot {filmCtx.shotN} of <b>{filmCtx.filmName}</b>.{' '}
+        <div className="notice editing-run">
+          <div className="editing-run-head">
+            <span>This shot is scene {filmCtx.sceneN}, shot {filmCtx.shotN} of <b>{filmCtx.filmName}</b>.</span>
+            {gated && <span className={`setup-chip ${gate}`}>{gate === 'approved' ? '✓ setup approved' : gate === 'stale' ? 'parameters changed since approval' : 'setup not approved'}</span>}
+          </div>
           {gated && (
-            <>
-              <span className={`setup-chip ${gate}`}>{gate === 'approved' ? '✓ setup approved' : gate === 'stale' ? 'parameters changed since approval' : 'setup not approved'}</span>{' '}
-              {gate !== 'approved' && <button className="link-btn" onClick={approveSetup}>{gate === 'stale' ? 'Re-approve' : 'Approve setup'}</button>}{' '}
-              <button className="link-btn" onClick={saveSceneDefault}>Save as scene default</button>{' · '}
-            </>
+            <div className="editing-run-actions">
+              {gate !== 'approved' ? (
+                <>
+                  <button className="btn btn-primary approve-setup-btn" disabled={approving} onClick={() => approveSetup().catch((err) => notify(err.message))}>
+                    {approving ? 'Approving…' : gate === 'stale' ? 'Re-approve setup' : 'Approve setup'}
+                  </button>
+                  <span className="dim small">
+                    {gate === 'stale'
+                      ? 'You changed this shot after approving it. Re-approve to save the new version — no GPU needed.'
+                      : 'Saves this setup on this PC (no GPU needed) and unlocks offline editing and Overnight.'}
+                  </span>
+                </>
+              ) : (
+                <span className="dim small">Approved setup v{gateEntry.version}. Change any setting above to edit the shot, then re-approve to save a new version.</span>
+              )}
+              <div className="editing-run-scene-actions">
+                <button className="link-btn" onClick={saveSceneDefault}>Save as scene default</button>
+                <button className="link-btn" disabled={approving} title="Approve this form for the whole scene: every shot in the scene without its own setup inherits it in Overnight runs and Director workflows." onClick={approveSceneSetup}>Approve whole scene</button>
+              </div>
+            </div>
           )}
-          {filmCtx.shotId && <><button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => browseMuse('shot')}>Shot in ComfyUI ↗</button>{' '}<button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => localMuse('shot')}>Local ComfyUI</button>{' '}<button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => openMuse('shot')}>Edit shot offline</button>{' · '}</>}
-          <button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => browseMuse('scene')}>Scene in ComfyUI ↗</button>{' '}
-          <button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => localMuse('scene')}>Local ComfyUI</button>{' '}
-          <button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => openMuse('scene')}>Edit scene offline</button>
-        </p>
+          <div className="editing-run-links">
+            {filmCtx.shotId && (
+              <>
+                <button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => browseMuse('shot')}>Shot in ComfyUI ↗</button>
+                <button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => localMuse('shot')}>Local ComfyUI</button>
+                <button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => openMuse('shot')}>Edit shot offline</button>
+              </>
+            )}
+            <button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => browseMuse('scene')}>Scene in ComfyUI ↗</button>
+            <button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => localMuse('scene')}>Local ComfyUI</button>
+            <button className="link-btn" disabled={gated && gate !== 'approved'} title={gated && gate !== 'approved' ? 'Approve the setup first — the Director workflow is built from the approved parameters, never a draft.' : undefined} onClick={() => openMuse('scene')}>Edit scene offline</button>
+            <button className="link-btn editing-run-overnight" title="Open Render queue in Approved overnight mode for this film — pick an act and render every approved shot and scene." onClick={openOvernight}>Overnight queue →</button>
+          </div>
+        </div>
       )}
 
       {blocked && (

@@ -589,7 +589,7 @@ export default function App() {
     switchSection(to.section || 'video')
     if (to.create) pickCreateKind(to.create)
     setPage(to.page)
-    if (to.mode) setTimeout(() => window.dispatchEvent(new CustomEvent('iv:learn', { detail: to })), 250)
+    if (to.mode || to.queueMode) setTimeout(() => window.dispatchEvent(new CustomEvent('iv:learn', { detail: to })), 250)
   }
   const [seenNews, setSeenNews] = useState(() => {
     try {

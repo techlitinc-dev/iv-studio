@@ -1504,12 +1504,17 @@ app.whenReady().then(() => {
   // kind 'saved' renders the person's saved shots (savedshots.js) instead. When a run ends — done, failed or
   // cancelled — the cloud GPU is shut down (queueEnded, with the cloud handlers below), never left billing.
   const savedShots = new SavedShots({ dataDir: DATA })
-  const renderQueue = new RenderQueue({ studio: () => studio, productions: () => productions, features: () => features, savedShots: () => savedShots, muse: () => museWorkflows, onEvent: (s) => send('renderqueue:state', s), onEnd: () => queueEnded(), file: path.join(DATA, 'render-queue.json') })
-  handle('renderqueue:pending', (kind, id, mode = 'previz', speed = 'balanced', retakes = false) => {
-    const items = renderQueue.board(kind, id, mode, retakes)
-    return { items, estimate: queueEstimate(items.filter((i) => i.queueable), speed, mode) }
+  const renderQueue = new RenderQueue({ studio: () => studio, productions: () => productions, features: () => features, savedShots: () => savedShots, muse: () => museWorkflows, setups: () => createSetups, onEvent: (s) => send('renderqueue:state', s), onEnd: () => queueEnded(), file: path.join(DATA, 'render-queue.json') })
+  handle('renderqueue:pending', (kind, id, mode = 'previz', speed = 'balanced', retakes = false, actId = null) => {
+    const items = renderQueue.board(kind, id, mode, retakes, actId)
+    return { items, acts: renderQueue.actsOf(kind, id), estimate: queueEstimate(items.filter((i) => i.queueable), speed, mode) }
   })
   handle('renderqueue:start', (opts) => renderQueue.start(opts))
+  handle('renderqueue:approvedBoard', (filmId, opts) => renderQueue.approvedBoard(filmId, opts))
+  handle('renderqueue:startApproved', (opts) => renderQueue.startApproved(opts))
+  handle('renderqueue:retryItems', (keys) => renderQueue.retryItems(keys))
+  handle('renderqueue:removeItems', (keys) => renderQueue.removeItems(keys))
+  handle('renderqueue:clear', () => renderQueue.clear())
   handle('renderqueue:museCatalog', () => renderQueue.museCatalog())
   // Up-front check before an overnight Director run: starts RunPod once, then for every queued workflow uploads
   // its local edit and references, runs CloudPrep (asking once for any missing models/space), and syncs the pod's
@@ -4356,15 +4361,17 @@ app.whenReady().then(() => {
   })
   handle('createsetups:get', (filmId) => createSetups.get(filmId))
   handle('createsetups:saveScene', (filmId, sceneId, form) => createSetups.saveScene(filmId, sceneId, form))
+  handle('createsetups:approveScene', (filmId, sceneId, form) => createSetups.approveScene(filmId, sceneId, form))
+  handle('createsetups:unapproveScene', (filmId, sceneId) => createSetups.unapproveScene(filmId, sceneId))
   handle('createsetups:approve', (filmId, sceneId, shotId, form) => createSetups.approve(filmId, sceneId, shotId, form))
   handle('createsetups:unapprove', (filmId, shotId) => createSetups.unapprove(filmId, shotId))
   // The overnight batch: the list for the confirmation, then the run itself (progress on createsetups:night)
-  handle('createsetups:night', (filmId) => createSetups.night(filmId, productions.get(filmId)))
-  handle('createsetups:nightStart', (filmId) => {
+  handle('createsetups:night', (filmId, opts) => createSetups.night(filmId, productions.get(filmId), opts))
+  handle('createsetups:nightStart', (filmId, opts) => {
     const film = productions.get(filmId)
-    const list = createSetups.night(filmId, film).filter((i) => i.runnable)
+    const list = createSetups.night(filmId, film, opts).filter((i) => i.runnable)
     if (!list.length) return { started: 0 }
-    createSetups.runNight(filmId, film).catch(() => {})
+    createSetups.runNight(filmId, film, opts).catch(() => {})
     return { started: list.length }
   })
   handle('createsetups:nightCancel', () => (createSetups.cancelNight(), true))

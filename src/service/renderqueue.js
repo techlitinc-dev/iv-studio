@@ -20,12 +20,13 @@ export class RenderQueue {
   // studio/productions/features/savedShots: () => the app's instances. onEvent: the window's state updates.
   // onEnd: called with the final state when a run ends (done, failed or cancelled) — the app shuts the cloud
   // GPU down there, so a finished night never leaves a pod billing. file: where the night is kept (resume).
-  constructor({ studio, productions, features, savedShots = null, muse = null, onEvent, onEnd = null, file = null }) {
+  constructor({ studio, productions, features, savedShots = null, muse = null, setups = null, onEvent, onEnd = null, file = null }) {
     this.studio = studio
     this.productions = productions
     this.features = features
     this.savedShots = savedShots
     this.muse = muse
+    this.setups = setups
     this.onEvent = onEvent || (() => {})
     this.onEnd = onEnd
     this.file = file
@@ -423,14 +424,137 @@ export class RenderQueue {
     return this.state()
   }
 
-  pending(kind, id, mode = 'previz', retakes = false) {
+  actsOf(kind, id) {
+    if (kind === 'saved' || kind === 'upscale' || !id) return []
+    try {
+      const seen = new Map()
+      for (const seq of this.sequencesOf(kind, id)) {
+        for (const a of this.productions().get(seq.id)?.acts || []) if (!seen.has(a.id)) seen.set(a.id, a)
+      }
+      return [...seen.values()]
+    } catch {
+      return []
+    }
+  }
+
+  // Every approved Create shot setup (a shot's own approval, or an approved scene default it inherits) and
+  // every saved scene Director workflow, grouped by act and scene for the "Approved overnight" picker.
+  async approvedBoard(filmId, { actId = null, includeShots = true, includeScenes = false } = {}) {
+    const film = this.productions().get(filmId)
+    const acts = film.acts || []
+    const setups = this.setups?.() || null
+    const items = []
+    for (const sc of (film.scenes || []).filter((s) => !actId || s.actId === actId)) {
+      const sceneTitle = sc.heading || sc.location || 'Scene'
+      const act = acts.find((a) => a.id === sc.actId) || null
+      if (includeScenes) {
+        const shots = (sc.shots || []).filter((s) => !s.cut)
+        const saved = !!this.muse?.()?.saved?.(filmId, sc.id)
+        let wf = { revision: null, cuts: 0, seconds: shots.reduce((sum, s) => sum + (Number(s.seconds) || 0), 0), issues: [] }
+        if (saved) {
+          const graph = await this.muse().get({ filmId, sceneId: sc.id })
+          const checked = validateMuseWorkflow(graph)
+          wf = { revision: graph.revision || 1, cuts: checked.shots || 0, seconds: checked.seconds || wf.seconds, issues: checked.issues || [] }
+        }
+        items.push({
+          key: `${filmId}:${sc.id}:scene`,
+          filmId,
+          seqId: filmId,
+          seqTitle: film.name || filmId,
+          sceneId: sc.id,
+          sceneTitle,
+          actId: sc.actId || null,
+          actTitle: act?.title || null,
+          shotId: `scene:${sc.id}`,
+          workflowScope: 'scene',
+          title: `${sceneTitle} · whole scene`,
+          seconds: wf.seconds,
+          cuts: wf.cuts,
+          workflowRevision: wf.revision,
+          hasWorkflow: saved,
+          hasTakes: false,
+          queueable: saved && !wf.issues.length,
+          skipReason: !saved ? 'no saved Director workflow' : wf.issues[0] || null,
+          status: 'waiting',
+          progress: null,
+          error: null
+        })
+      }
+      if (!includeShots) continue
+      for (const [i, sh] of (sc.shots || []).entries()) {
+        if (sh.cut) continue
+        const entry = setups?.approvedFor(filmId, sc.id, sh.id) || null
+        const hasTakes = !!this.latestRun(sh.projectId)
+        const hasPrompt = !!(entry?.form?.prompt || sh.prompt || '').trim()
+        const queueable = !!entry && !hasTakes && hasPrompt
+        items.push({
+          key: `${filmId}:${sc.id}:${sh.id}`,
+          filmId,
+          seqId: filmId,
+          seqTitle: film.name || filmId,
+          sceneId: sc.id,
+          sceneTitle,
+          actId: sc.actId || null,
+          actTitle: act?.title || null,
+          shotId: sh.id,
+          workflowScope: 'setup',
+          title: `${sceneTitle} · shot ${i + 1}`,
+          note: (sh.action || '').slice(0, 80) || null,
+          seconds: Number(entry?.form?.seconds ?? sh.seconds) || 5,
+          approved: !!entry,
+          inherited: !!entry?.inherited,
+          version: entry?.version || null,
+          form: entry?.form || null,
+          projectId: sh.projectId || null,
+          projectName: `${film.name || filmId} · ${sceneTitle} · ${i + 1}`,
+          hasTakes,
+          hasPrompt,
+          queueable,
+          skipReason: !entry ? 'not approved' : hasTakes ? 'already has takes' : !hasPrompt ? 'no prompt' : null,
+          status: 'waiting',
+          progress: null,
+          error: null
+        })
+      }
+    }
+    return { filmId, filmName: film.name || filmId, acts, items }
+  }
+
+  async startApproved({ filmId, actId = null, includeShots = true, includeScenes = false, shotIds = null, sceneIds = null, mode = 'previz', takes = 2, speed = 'balanced' }) {
+    if (this.running) throw new Error('The queue is already running.')
+    if (!MODES.includes(mode)) throw new Error(`Unknown mode "${mode}".`)
+    if (!isSpeed(speed)) throw new Error(`Unknown quality "${speed}".`)
+    const board = await this.approvedBoard(filmId, { actId, includeShots, includeScenes })
+    const wantedShots = shotIds?.length ? new Set(shotIds) : null
+    const wantedScenes = sceneIds?.length ? new Set(sceneIds) : null
+    const items = board.items.filter((i) => i.queueable && (!wantedShots || wantedShots.has(i.shotId)) && (!wantedScenes || wantedScenes.has(i.sceneId)))
+    if (!items.length) throw new Error('Nothing approved to render in that selection — approve shot or scene setups in Create first.')
+    const pickedShots = items.filter((i) => i.workflowScope !== 'scene')
+    if (pickedShots.length) this.productions().patch(filmId, (q) => (q.settings = { ...(q.settings || {}), speed }))
+    this.items = items.map((i) => ({ ...i }))
+    this.opts = { kind: 'approved', id: filmId, actId, includeShots, includeScenes, mode, takes: Math.min(3, Math.max(1, Math.round(takes))), speed, parallel: 1 }
+    this.prepared = false
+    this.running = true
+    this.cancelled = false
+    this.interrupted = false
+    this.current = null
+    this.claimed = new Set()
+    this.chainSource = null
+    this.startedAt = new Date().toISOString()
+    this.finishedAt = null
+    this.emit()
+    this.loop().catch(() => {})
+    return this.state()
+  }
+
+  pending(kind, id, mode = 'previz', retakes = false, actId = null) {
     if (kind === 'saved') return this.savedItems().filter((i) => i.hasPrompt)
     if (kind === 'upscale') return this.upscaleItems(id ? this.upscaleFilmKind(id) : 'saved', id).filter((i) => i.hasTakes)
     const items = []
     for (const seq of this.sequencesOf(kind, id)) {
       const p = this.productions().get(seq.id)
       const stateOf = (sh) => (sh?.projectId ? this.productions().shotState(sh) : { status: String(sh?.prompt || '').trim() ? 'ready' : 'draft' })
-      for (const sc of p.scenes || []) {
+      for (const sc of (p.scenes || []).filter((s) => !actId || s.actId === actId)) {
         ;(sc.shots || []).forEach((sh, i) => {
           if (sh.cut || !String(sh.prompt || '').trim()) return
           const st = stateOf(sh)
@@ -467,15 +591,16 @@ export class RenderQueue {
 
   // Every scene and every shot of the film, for the page's picker: queueable marks the shots the current mode
   // can render (pending()); the rest are shown with their status — finished, has takes, no prompt, cut, in flight.
-  board(kind, id, mode = 'previz', retakes = false) {
+  board(kind, id, mode = 'previz', retakes = false, actId = null) {
     if (kind === 'saved') return this.savedItems().map((i) => ({ ...i, queueable: i.hasPrompt }))
     if (kind === 'upscale') return this.upscaleItems(id ? this.upscaleFilmKind(id) : 'saved', id).map((i) => ({ ...i, queueable: i.hasTakes }))
-    const queueable = new Set(this.pending(kind, id, mode, retakes).map((i) => i.shotId))
+    const queueable = new Set(this.pending(kind, id, mode, retakes, actId).map((i) => i.shotId))
+    const acts = new Map(this.actsOf(kind, id).map((a) => [a.id, a.title]))
     const items = []
     for (const seq of this.sequencesOf(kind, id)) {
       const p = this.productions().get(seq.id)
       const stateOf = (sh) => (sh?.projectId ? this.productions().shotState(sh) : { status: String(sh?.prompt || '').trim() ? 'ready' : 'draft' })
-      for (const sc of p.scenes || []) {
+      for (const sc of (p.scenes || []).filter((s) => !actId || s.actId === actId)) {
         ;(sc.shots || []).forEach((sh, i) => {
           const st = stateOf(sh)
           items.push({
@@ -483,6 +608,8 @@ export class RenderQueue {
             seqTitle: seq.title,
             sceneId: sc.id,
             sceneTitle: sc.location || sc.heading || 'Scene',
+            actId: sc.actId || null,
+            actTitle: acts.get(sc.actId) || null,
             shotId: sh.id,
             title: `${sc.location || sc.heading || 'Scene'} · shot ${i + 1}`,
             seconds: sh.seconds || 5,
@@ -589,10 +716,15 @@ export class RenderQueue {
     return this.state()
   }
 
-  // Only the failures, again, with the same setup as the run they failed in.
-  async retry() {
+  // Only the failures, again, with the same setup as the run they failed in. keys picks specific failed items.
+  async retry(keys = null) {
+    return this.retryItems(keys)
+  }
+
+  async retryItems(keys = null) {
     if (this.running) throw new Error('The queue is already running.')
-    const failed = this.items.filter((i) => i.status === 'error')
+    const wanted = keys?.length ? new Set(keys) : null
+    const failed = this.items.filter((i) => (i.status === 'error' || i.status === 'cancelled') && (!wanted || wanted.has(itemKey(i))))
     if (!failed.length) throw new Error('Nothing failed to retry.')
     for (const i of failed) {
       i.status = 'waiting'
@@ -611,6 +743,35 @@ export class RenderQueue {
     this.claimed = new Set()
     this.emit()
     this.loop().catch(() => {})
+    return this.state()
+  }
+
+  // Drops waiting items from a prepared queue before it starts.
+  removeItems(keys = []) {
+    if (this.running) throw new Error('Stop the queue before removing items.')
+    if (!this.prepared) throw new Error('Only a prepared queue can drop items.')
+    const drop = new Set(keys)
+    const keep = this.items.filter((i) => !(i.status === 'waiting' && drop.has(itemKey(i))))
+    if (keep.length === this.items.length) return this.state()
+    this.items = keep
+    if (!keep.length) return this.clear()
+    this.emit()
+    return this.state()
+  }
+
+  // Empties an idle or prepared queue so the dashboard starts fresh.
+  clear() {
+    if (this.running) throw new Error('Stop the queue before clearing it.')
+    this.items = []
+    this.opts = null
+    this.prepared = false
+    this.cancelled = false
+    this.interrupted = false
+    this.current = null
+    this.startedAt = null
+    this.finishedAt = null
+    this.claimed = new Set()
+    this.emit()
     return this.state()
   }
 
@@ -681,6 +842,29 @@ export class RenderQueue {
       await this.wait(job.id, item)
       return
     }
+    if (o.kind === 'approved') {
+      if (item.workflowScope === 'scene') {
+        const job = await this.muse().run(
+          { filmId: item.filmId || o.id, sceneId: item.sceneId, shotId: null },
+          this.studio(),
+          { expectedRevision: item.workflowRevision }
+        )
+        item.status = 'rendering'
+        item.projectId = job.projectId || item.projectId
+        item.jobId = job.id
+        this.emit()
+        await this.wait(job.id, item)
+        return
+      }
+      const job = await this.studio().generatePreviews({ ...(item.form || {}), projectId: item.projectId || undefined, projectName: item.projectName || item.title })
+      item.status = 'rendering'
+      item.jobId = job.id
+      if (!item.projectId && (job.projectId || this.studio().getJob(job.id)?.projectId)) item.projectId = job.projectId || this.studio().getJob(job.id)?.projectId
+      this.emit()
+      await this.wait(job.id, item)
+      if (o.mode === 'final' && !this.cancelled) await this.finishStep(item, speedOf(item.form || {}) || o.speed)
+      return
+    }
     if (o.kind === 'upscale') {
       const take = o.takePicks?.[item.shotId] ?? item.take
       const job = await this.studio().enhanceFinal({ jobId: item.sourceJobId, candidate: take, ...o.enhance })
@@ -735,7 +919,7 @@ export class RenderQueue {
     item.status = 'finishing'
     this.emit()
     const fin =
-      this.opts.kind === 'saved'
+      this.opts.kind === 'saved' || this.opts.kind === 'approved'
         ? await this.studio().finishCandidate({ jobId: item.jobId, candidate: 1, fallbackSpeed: fallbackSpeed || this.opts.speed })
         : await this.productions().finish(item.seqId, item.shotId, item.picked || 1, {})
     item.jobId = fin.id
