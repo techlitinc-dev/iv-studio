@@ -701,7 +701,7 @@ export class Productions {
     const p = this.get(id)
     const oldOutfits = new Map((p.cast || []).map((c) => [first(c.as), String(c.outfit || '').trim()]))
     const oldAngles = new Map((p.locations || []).map((l) => [l.id, l.angles || []]))
-    for (const k of ['name', 'logline', 'aspect', 'targetSeconds', 'projectType', 'episodeCount', 'episodeSeconds', 'productionLanguage', 'language', 'languages', 'look', 'cast', 'locations', 'props', 'step', 'story']) if (patch[k] !== undefined) p[k] = patch[k]
+    for (const k of ['name', 'logline', 'aspect', 'targetSeconds', 'projectType', 'episodeCount', 'episodeSeconds', 'productionLanguage', 'language', 'languages', 'look', 'craft', 'cast', 'locations', 'props', 'step', 'story']) if (patch[k] !== undefined) p[k] = patch[k]
     if (!['film', 'song', 'series'].includes(p.projectType || 'film')) throw new Error('Project type is film, song or series.')
     p.projectType ||= 'film'
     if (!(Number(p.targetSeconds) > 0)) throw new Error('Target duration must be greater than zero.')

@@ -114,6 +114,10 @@ function validatePreproduction(data, { characters = [] } = {}) {
   if (film.productionLanguage !== undefined && !text(film.productionLanguage)) issue(errors, 'film.productionLanguage', 'Production text language cannot be empty.')
   if (film.languages !== undefined && !Array.isArray(film.languages)) issue(errors, 'film.languages', 'Languages must be an array of language names.')
   if (film.settings?.video && film.settings.video !== 'h3') issue(errors, 'film.settings.video', 'Preproduction packages use MiniMax H3 prompts.')
+  if (film.craft !== undefined) {
+    if (!isObject(film.craft)) issue(errors, 'film.craft', 'Craft choices are an object: preset, directors, structure.')
+    else if (film.craft.preset !== undefined && film.craft.preset !== null && !['hollywood', 'bollywood'].includes(film.craft.preset)) issue(errors, 'film.craft.preset', 'Craft preset is "hollywood" or "bollywood".')
+  }
   if (!Array.isArray(data.scenes)) issue(errors, 'scenes', 'Scenes must be an array.')
 
   const collections = { acts: data.acts || [], cast: data.cast || [], locations: data.locations || [], props: data.props || [], assets: data.assets || [], scenes: data.scenes || [] }

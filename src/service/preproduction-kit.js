@@ -157,6 +157,7 @@ export const PREPRODUCTION_JSON_SCHEMA = {
         productionLanguage: { type: 'string', description: 'Language for all production text and documentation; spoken dialogue uses language and languages.' },
         languages: { type: 'array', items: string, uniqueItems: true, description: 'All spoken-dialogue languages, including the primary dialogue language.' },
         look: { type: 'object' },
+        craft: { type: 'object', properties: { preset: { type: 'string', enum: ['hollywood', 'bollywood'] }, directors: { type: 'array', items: string, maxItems: 2 }, structure: { type: 'string' } }, description: "The director's-craft choices from the generation brief: storytelling preset, up to two directors studied, and the story structure." },
         settings: { type: 'object', properties: { video: { const: 'h3' }, picture: string, speed: { anyOf: [string, { type: 'null' }] } } }
       }
     },
@@ -316,6 +317,7 @@ The JSON is canonical. It must use format "ivstudio.preproduction" and version 1
 ## Content checklist
 
 - Brief: title, idea/logline, audience, genre, tone, aspect and target length.
+- Director's craft: when the generation brief carries a DIRECTOR'S CRAFT section, apply its preset grammar, structure beats and named director studies to the screenplay, intents, shots, beats, sound direction and H3 prompts, and record the choices in film.craft (preset, directors, structure).
 - Project type: film, song or series. targetSeconds is the total runtime. A series also has episodeCount and optional average episodeSeconds; use acts as episodes with episode numbers and seconds.
 - Languages: film.productionLanguage controls all non-dialogue text and documentation (English when omitted). film.language is the primary spoken-dialogue language and languages lists all dialogue languages. Dialogue elements, shots and beats can each name their language.
 - Visual direction: look, lighting, lenses and continuity requirements.

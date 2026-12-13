@@ -22762,6 +22762,11 @@ h3.h-long {
 .sb-field textarea, .sb-field input, .sb-field select { width: 100%; }
 .sb-field :is(textarea, input, select):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 1px var(--accent); }
 .sb-field > .mono { letter-spacing: 0.08em; }
+/* Director's chair (Story settings): the preset's director shelf as toggle chips */
+.sb-director-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sb-director-chip { padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--ink-1); color: var(--ink); cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.sb-director-chip:hover { border-color: var(--line-strong); }
+.sb-director-chip.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .sb-beats { margin-top: 20px; }
 .sb-track-labels, .sb-beat { display: grid; grid-template-columns: minmax(220px, 1.4fr) minmax(130px, .8fr) minmax(150px, 1fr) 92px; gap: 8px; align-items: start; }
 .sb-track-labels { position: sticky; top: -20px; z-index: 3; padding: 10px 10px 8px; margin: 0 -2px 6px; background: var(--ink-0); border-bottom: 1px solid var(--line); letter-spacing: 0.08em; }

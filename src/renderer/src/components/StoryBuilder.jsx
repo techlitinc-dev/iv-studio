@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { MOVEMENTS, normalizeFraming, PACES, SHOT_SIZES } from '../../../service/camera'
 import { normalizeBeats } from '../../../service/storyOperations'
 import { agentPromptFor, LANGUAGE_CHOICES } from '../../../service/agent-prompt'
+import { CRAFT_STRUCTURES, DIRECTOR_PRESETS, MAX_STUDY_DIRECTORS, directorsOf } from '../../../service/director-craft'
 import { Cell } from './FilmBoard'
 import { ask } from './Confirm'
 import { fileUrl } from './edit/model'
@@ -93,13 +94,16 @@ function StorySettingsDialog({ film, busy, onClose, onSave, notify }) {
   const [episodeMinutes, setEpisodeMinutes] = useState(film.episodeSeconds ? String(+(film.episodeSeconds / 60).toFixed(2)) : '')
   const [productionLanguage, setProductionLanguage] = useState(film.productionLanguage || 'English')
   const [language, setLanguage] = useState(film.language || 'English')
+  const [preset, setPreset] = useState(film.craft?.preset || '')
+  const [directors, setDirectors] = useState(Array.isArray(film.craft?.directors) ? film.craft.directors : [])
+  const [structure, setStructure] = useState(film.craft?.structure || '')
   const [additional, setAdditional] = useState((film.languages || []).filter((item) => item !== (film.language || 'English')).join(', '))
   const targetSeconds = Math.max(1, Math.round(Number(minutes) * 60) || film.targetSeconds)
   const episodeSeconds = projectType === 'series' && episodeMinutes ? Math.max(1, Math.round(Number(episodeMinutes) * 60)) : null
   const additionalLanguages = [...new Set(additional.split(/[,;\n]/).map((item) => item.trim()).filter((item) => item && item !== language))]
-  const prompt = agentPromptFor(film, { projectType, targetSeconds, episodeCount: Number(episodeCount) || 1, episodeSeconds, productionLanguage, language, additionalLanguages })
+  const prompt = agentPromptFor(film, { projectType, targetSeconds, episodeCount: Number(episodeCount) || 1, episodeSeconds, productionLanguage, language, additionalLanguages, craft: { preset, directors, structure } })
   const plannedSeconds = film.scenes.flatMap((scene) => scene.shots).reduce((total, shot) => total + (Number(shot.seconds) || 0), 0)
-  const save = () => onSave({ projectType, targetSeconds, episodeCount: Number(episodeCount) || 1, episodeSeconds, productionLanguage, language, languages: [language, ...additionalLanguages] })
+  const save = () => onSave({ projectType, targetSeconds, episodeCount: Number(episodeCount) || 1, episodeSeconds, productionLanguage, language, languages: [language, ...additionalLanguages], craft: preset || directors.length || structure ? { preset: preset || null, directors, structure: structure || null } : null })
   return (
     <div className="modal-backdrop" onPointerDown={(event) => event.target === event.currentTarget && !busy && onClose()}>
       <div className="modal sb-settings" role="dialog" aria-modal="true" aria-label="Story settings and agent prompt">
@@ -111,10 +115,38 @@ function StorySettingsDialog({ film, busy, onClose, onSave, notify }) {
           <label className="sb-field"><span className="mono small dim">Production text language</span><input list="sb-language-choices" value={productionLanguage} onChange={(event) => setProductionLanguage(event.target.value)} /><span className="small dim">Prompts, descriptions, shots, props and docs</span></label>
           <label className="sb-field"><span className="mono small dim">Dialogue language</span><input list="sb-language-choices" value={language} onChange={(event) => setLanguage(event.target.value)} /><datalist id="sb-language-choices">{LANGUAGE_CHOICES.map((item) => <option key={item} value={item} />)}</datalist><span className="small dim">Spoken dialogue and sung lyrics only</span></label>
           <label className="sb-field wide"><span className="mono small dim">Additional dialogue languages · comma separated</span><input value={additional} onChange={(event) => setAdditional(event.target.value)} placeholder="Hindi, Tamil, Spanish…" /></label>
+          <label className="sb-field"><span className="mono small dim">Director's craft preset</span>
+            <select value={preset} onChange={(event) => { const next = event.target.value; setPreset(next); setDirectors((d) => d.filter((id) => next && directorsOf(next).some((card) => card.id === id))) }}>
+              <option value="">None</option>
+              {Object.entries(DIRECTOR_PRESETS).map(([id, p]) => <option key={id} value={id}>{p.label}</option>)}
+            </select>
+            <span className="small dim">{preset ? DIRECTOR_PRESETS[preset].description : 'The storytelling grammar the whole package is written in'}</span>
+          </label>
+          <label className="sb-field"><span className="mono small dim">Story structure</span>
+            <select value={structure} onChange={(event) => setStructure(event.target.value)}>
+              <option value="">None</option>
+              {Object.entries(CRAFT_STRUCTURES).map(([id, s]) => <option key={id} value={id}>{s.label}</option>)}
+            </select>
+            <span className="small dim">The beat skeleton the screenplay and scenes hit</span>
+          </label>
+          {preset && (
+            <div className="sb-field wide">
+              <span className="mono small dim">Study a director's craft · pick up to {MAX_STUDY_DIRECTORS}</span>
+              <div className="sb-director-chips">
+                {directorsOf(preset).map((card) => (
+                  <button key={card.id} type="button" className={`sb-director-chip ${directors.includes(card.id) ? 'on' : ''}`} title={card.blurb}
+                    onClick={() => setDirectors((d) => (d.includes(card.id) ? d.filter((x) => x !== card.id) : d.length < MAX_STUDY_DIRECTORS ? [...d, card.id] : d))}>
+                    {card.name}
+                  </button>
+                ))}
+              </div>
+              <span className="small dim">{(directors.length ? directors.map((id) => directorsOf(preset).find((card) => card.id === id)?.blurb).filter(Boolean) : [DIRECTOR_PRESETS[preset].description]).join(' · ')}</span>
+            </div>
+          )}
         </div>
         <div className="sb-section-head"><span className="mono small dim">EXTERNAL-AGENT PROMPT</span><button className="btn btn-small" onClick={() => navigator.clipboard.writeText(prompt).then(() => notify('Agent prompt copied.', 'info'), () => notify('Could not copy the prompt.'))}>Copy prompt</button></div>
         <textarea className="sb-agent-prompt" rows={16} readOnly value={prompt} aria-label="External agent prompt" />
-        <p className="small dim">Copy this prompt with the external-agent kit. It now carries the project type, total runtime, episode structure and language requirements.</p>
+        <p className="small dim">Copy this prompt with the external-agent kit. It carries the project type, runtime, episode structure, languages and — when chosen above — the director's craft (preset grammar, structure and up to two director studies), quoted in full.</p>
         <div className="modal-foot"><button className="btn" disabled={busy} onClick={onClose}>Close</button><button className="btn btn-primary" disabled={busy || !productionLanguage.trim() || !language.trim() || !(Number(minutes) > 0)} onClick={save}>{busy ? 'Saving…' : 'Save story settings'}</button></div>
       </div>
     </div>
