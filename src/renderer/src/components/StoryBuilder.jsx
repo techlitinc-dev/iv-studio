@@ -120,18 +120,19 @@ function StorySettingsDialog({ film, busy, onClose, onSave, notify }) {
               <option value="">None</option>
               {Object.entries(DIRECTOR_PRESETS).map(([id, p]) => <option key={id} value={id}>{p.label}</option>)}
             </select>
-            <span className="small dim">{preset ? DIRECTOR_PRESETS[preset].description : 'The storytelling grammar the whole package is written in'}</span>
+            <span className="small dim">{preset ? DIRECTOR_PRESETS[preset].simple : 'The storytelling style the AI writer uses for your whole story — pick one to see what it means.'}</span>
           </label>
           <label className="sb-field"><span className="mono small dim">Story structure</span>
             <select value={structure} onChange={(event) => setStructure(event.target.value)}>
               <option value="">None</option>
               {Object.entries(CRAFT_STRUCTURES).map(([id, s]) => <option key={id} value={id}>{s.label}</option>)}
             </select>
-            <span className="small dim">The beat skeleton the screenplay and scenes hit</span>
+            <span className="small dim">The beat-by-beat skeleton the story follows — like the steps of a dance the plot dances.</span>
           </label>
           {preset && (
             <div className="sb-field wide">
               <span className="mono small dim">Study a director's craft · pick up to {MAX_STUDY_DIRECTORS}</span>
+              <span className="small dim">This teaches the AI writer the way your chosen directors actually make films — how they frame shots, write conversation and use music — and applies those moves to every scene of your story. Hover a name to see what they are known for.</span>
               <div className="sb-director-chips">
                 {directorsOf(preset).map((card) => (
                   <button key={card.id} type="button" className={`sb-director-chip ${directors.includes(card.id) ? 'on' : ''}`} title={card.blurb}

@@ -13,6 +13,7 @@ export const DIRECTOR_PRESETS = {
   hollywood: {
     label: 'Hollywood',
     description: 'Cause-and-effect drama: choices turn scenes, subtext under dialogue, emotion restrained and earned.',
+    simple: 'Tight and subtle — every scene turns on a choice someone makes, and big feelings stay under the surface until they erupt.',
     grammar: [
       'Cause and effect: every scene ends on a turn caused by a character\'s choice; coincidence may only start trouble, never resolve it.',
       'Show the story through action and image; dialogue carries subtext — never information the picture already shows.',
@@ -113,6 +114,7 @@ export const DIRECTOR_PRESETS = {
   bollywood: {
     label: 'Bollywood',
     description: 'Rasa-driven melodrama: family at the center, songs as story, star moments, an interval-block twist.',
+    simple: 'Big and heartfelt — family comes first, songs carry the feelings, and the hero gets screen-filling moments you cheer for.',
     grammar: [
       'Emotion is the engine: score every beat on the rasa it plays (love, laughter, sorrow, anger, heroism, fear, disgust, wonder, calm) and let the dominant rasa shift at every turn.',
       'Family and community are the center of gravity: stakes are personal before they are public; duty — to parents, teacher, land, word given — drives choices.',
