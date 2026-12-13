@@ -180,7 +180,7 @@ Icon=${icon:-$opt/$DESKTOP_ID.AppImage}
 Type=Application
 Categories=AudioVideo;Creation;
 Terminal=false
-StartupWMClass=IV Studio
+StartupWMClass=Techlit Studio
 EOF
     $sudo mv "/tmp/$DESKTOP_ID.desktop" "$apps/$DESKTOP_ID.desktop"
   fi
