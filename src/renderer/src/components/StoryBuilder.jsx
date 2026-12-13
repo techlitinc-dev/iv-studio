@@ -154,7 +154,7 @@ function StorySettingsDialog({ film, busy, onClose, onSave, notify }) {
   )
 }
 
-function PdfDialog({ preview, done, busy, progress, onClose, onCompile, onOpen, onReveal }) {
+function PdfDialog({ preview, done, htmlDone, busy, progress, onClose, onCompile, onCompileHtml, onOpen, onReveal, onOpenHtml, onRevealHtml }) {
   const summary = preview.summary || {}
   const waiting = summary.missing + summary.stale + summary.generating
   const pct = Math.max(0, Math.min(100, Math.round(progress?.progress || 0)))
@@ -172,6 +172,7 @@ function PdfDialog({ preview, done, busy, progress, onClose, onCompile, onOpen, 
         {waiting > 0 ? <p className="notice">The complete book will still include every beat. {summary.missing > 0 && `${summary.missing} images are not generated. `}{summary.stale > 0 && `${summary.stale} images are stale. `}{summary.generating > 0 && `${summary.generating} images are still generating.`} They will have clearly labelled placeholders.</p> : <p className="notice">Every timed beat has a generated reference image. The book is ready for review.</p>}
         <div className="sb-pdf-chapters"><span>01 · Story</span><span>02 · World</span><span>03 · Character Bible</span><span>04 · Screenplay</span><span>05 · Shot Book</span><span>06 · Beat Atlas</span><span>07 · Appendix</span></div>
         <p className="small dim">Includes the complete screenplay, full character bibles and reference views, cast and locations, every shot and H3 prompt, and every timed beat with its image, timing, performance, sound, motion and storyboard prompt. Compiled locally on A4 pages.</p>
+        <p className="small dim">The interactive edition ships the same content as a ready-to-host website (impress.js): one zip with the presentation, every image and the player. Unzip it anywhere, open index.html, or upload the folder to any static host and share the link.</p>
         {(busy || progress) && !done && (
           <div className="sb-pdf-progress" role="status" aria-live="polite">
             <div className="sb-pdf-progress-copy small">
@@ -184,10 +185,12 @@ function PdfDialog({ preview, done, busy, progress, onClose, onCompile, onOpen, 
           </div>
         )}
         {done && <p className="notice">PDF saved: {done}</p>}
+        {htmlDone && <p className="notice">Interactive site saved: {htmlDone} — unzip and open index.html, or host the folder anywhere.</p>}
         <div className="modal-foot">
           <button className="btn" disabled={busy} onClick={onClose}>Close</button>
           {done && <><button className="btn" onClick={onReveal}>Show in folder</button><button className="btn btn-primary" onClick={onOpen}>Open PDF</button></>}
-          {!done && <button className="btn btn-primary" disabled={busy || !summary.scenes} onClick={onCompile}>{busy ? 'Compiling your review…' : 'Download cinematic PDF'}</button>}
+          {htmlDone && !done && <><button className="btn" onClick={onRevealHtml}>Show the site zip</button><button className="btn btn-primary" onClick={onOpenHtml}>Open the site zip</button></>}
+          {!done && !htmlDone && <><button className="btn" disabled={busy} onClick={onCompileHtml} title="The same review as a ready-to-host impress.js slideshow in one zip">{busy ? 'Compiling your review…' : 'Download interactive HTML'}</button><button className="btn btn-primary" disabled={busy || !summary.scenes} onClick={onCompile}>{busy ? 'Compiling your review…' : 'Download cinematic PDF'}</button></>}
         </div>
       </div>
     </div>
@@ -316,6 +319,7 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
   const [packageBusy, setPackageBusy] = useState(false)
   const [pdfPreview, setPdfPreview] = useState(null)
   const [pdfDone, setPdfDone] = useState(null)
+  const [htmlDone, setHtmlDone] = useState(null)
   const [pdfProgress, setPdfProgress] = useState(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [museSaved, setMuseSaved] = useState({ scene: false, shot: false })
@@ -567,6 +571,23 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
       setPdfProgress(null)
     }
   }
+  // The same review document as the PDF, as a ready-to-host impress.js slideshow in one zip.
+  async function compileHtml() {
+    setPackageBusy(true)
+    setPdfProgress({ stage: 'preparing', detail: 'Preparing review data…', progress: 2 })
+    try {
+      const result = await PP().html(filmId)
+      if (result?.file) {
+        setHtmlDone(result.file)
+        notify(`Interactive review saved (${result.slides} slides): ${result.file}`, 'info')
+      }
+    } catch (error) {
+      notify(error.message)
+    } finally {
+      setPackageBusy(false)
+      setPdfProgress(null)
+    }
+  }
 
   return (
     <div className="sb-page">
@@ -739,7 +760,7 @@ export default function StoryBuilder({ notify, filmShotToCreate, go, openBlender
         </>
       )}
       {settingsOpen && film && <StorySettingsDialog film={film} busy={busy || packageBusy} onClose={() => setSettingsOpen(false)} onSave={saveStorySettings} notify={notify} />}
-      {pdfPreview && <PdfDialog preview={pdfPreview} done={pdfDone} busy={packageBusy} progress={pdfProgress} onClose={() => !packageBusy && setPdfPreview(null)} onCompile={compilePdf} onOpen={() => window.ivstudio.files.open(pdfDone).catch((error) => notify(error.message))} onReveal={() => window.ivstudio.files.reveal(pdfDone).catch((error) => notify(error.message))} />}
+      {pdfPreview && <PdfDialog preview={pdfPreview} done={pdfDone} htmlDone={htmlDone} busy={packageBusy} progress={pdfProgress} onClose={() => !packageBusy && setPdfPreview(null)} onCompile={compilePdf} onCompileHtml={compileHtml} onOpen={() => window.ivstudio.files.open(pdfDone).catch((error) => notify(error.message))} onReveal={() => window.ivstudio.files.reveal(pdfDone).catch((error) => notify(error.message))} onOpenHtml={() => window.ivstudio.files.open(htmlDone).catch((error) => notify(error.message))} onRevealHtml={() => window.ivstudio.files.reveal(htmlDone).catch((error) => notify(error.message))} />}
       {packagePreview && <ImportDialog preview={packagePreview} busy={packageBusy} onClose={() => !packageBusy && setPackagePreview(null)} onConfirm={importPackage} />}
     </div>
   )

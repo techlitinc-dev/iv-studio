@@ -16,7 +16,7 @@ const TESTS = [
   'hardware', 'training-recipe', 'training-runpod', 'sampler-choice', 'pika-flex', 'sequence-links', 'sequence-kinds', 'h3-image',
   'iv-workspace-import', 'live-preview-all', 'latent-cache-key', 'music-remix', 'pricing', 'seedance', 'words',
   'modal-account', 'setup-progress', 'library-facts', 'speed', 'effects', 'comfy-install', 'comfy-address', 'mac-update',
-  'credits', 'comfy-starting', 'freefield', 'lora-families', 'comfy-restart', 'openai-writer', 'filmcraft', 'director-craft', 'interchange',
+  'credits', 'comfy-starting', 'freefield', 'lora-families', 'comfy-restart', 'openai-writer', 'filmcraft', 'director-craft', 'review-html', 'interchange',
   'recommended', 'describe', 'softmouth', 'dailies', 'terms', 'continue-full', 'portable-update', 'chat-extras',
   'picture-setup', 'chat-text', 'hermes-acp', 'ollama-start', 'writer-pick', 'agent-names', 'writer-json', 'codex-images',
   'createmem', 'localchat', 'cloudspend', 'customflows', 'gptimages', 'beats', 'preflight', 'shotstatus', 'look', 'camera',

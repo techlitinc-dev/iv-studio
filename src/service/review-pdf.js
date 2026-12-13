@@ -9,7 +9,7 @@ const execFileAsync = promisify(execFile)
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 const mimeOf = (file) => ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' })[path.extname(file).toLowerCase()] || 'application/octet-stream'
 
-function assetFiles(document) {
+export function assetFiles(document) {
   const files = new Set()
   if (document.coverImage) files.add(document.coverImage)
   for (const person of document.cast) if (person.face) files.add(person.face)
@@ -27,7 +27,7 @@ function assetFiles(document) {
   return [...files]
 }
 
-async function thumbnail(file, index, { ffmpeg, tempDir }) {
+export async function thumbnailImage(file, index, { ffmpeg, tempDir }) {
   if (!fs.existsSync(file)) return null
   if (!ffmpeg) return `data:${mimeOf(file)};base64,${fs.readFileSync(file).toString('base64')}`
   const target = path.join(tempDir, `asset-${index}.jpg`)
@@ -53,7 +53,7 @@ export async function writeReviewPdf({ document, destination, BrowserWindow, ffm
     if (files.length) {
       report('images', `Preparing images (0/${files.length})…`, 5)
       for (const [index, file] of files.entries()) {
-        const url = await thumbnail(file, index, { ffmpeg, tempDir })
+        const url = await thumbnailImage(file, index, { ffmpeg, tempDir })
         if (url) urls.set(file, url)
         const done = index + 1
         report('images', `Preparing images (${done}/${files.length})…`, 5 + Math.round((done / files.length) * 40))

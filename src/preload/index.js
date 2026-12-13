@@ -92,6 +92,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
     agentKit: call('preproduction:agentKit'),
     review: call('preproduction:review'),
     pdf: call('preproduction:pdf'),
+    html: call('preproduction:html'),
     onPdfProgress: on('preproduction:pdfProgress')
   },
   story: { operate: call('story:operate'), open: call('story:open') },
