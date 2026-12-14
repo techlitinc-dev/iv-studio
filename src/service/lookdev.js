@@ -174,15 +174,17 @@ export class LookDev {
   }
 
   updateExternal(filmId, patch = {}) {
-    return this._patchFilm(filmId, (p) => {
+    this._patchFilm(filmId, (p) => {
       if (patch.name !== undefined) p.name = String(patch.name || '').trim() || p.name
       if (patch.aspect && ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'].includes(patch.aspect)) p.aspect = patch.aspect
       if (patch.lookNotes !== undefined) {
         p.look ||= {}
         p.look.notes = String(patch.lookNotes || '').trim()
       }
-      return this.get(filmId)
     })
+    const view = this.get(filmId)
+    this.onChange(view)
+    return view
   }
 
   removeExternal(filmId) {
@@ -193,7 +195,7 @@ export class LookDev {
     return { removed: filmId }
   }
 
-  addExternalItem(filmId, { title = '', file = null, at = 0.1 } = {}) {
+  async addExternalItem(filmId, { title = '', file = null, at = 0.1 } = {}) {
     const id = `item_${crypto.randomUUID().slice(0, 8)}`
     this._patchFilm(filmId, (p) => {
       p.items ||= []
@@ -202,17 +204,20 @@ export class LookDev {
       p.lookdev ||= { beats: {} }
       p.lookdev.beats[id] = { history: [], refs: [], loras: [] }
     })
-    if (file) return this.setExternalGuide(filmId, id, { file, at })
-    this.onChange(this.get(filmId))
-    return this.get(filmId)
+    if (file) await this.setExternalGuide(filmId, id, { file, at })
+    const view = this.get(filmId)
+    this.onChange(view)
+    return view
   }
 
   removeExternalItem(filmId, itemId) {
-    return this._patchFilm(filmId, (p) => {
+    this._patchFilm(filmId, (p) => {
       p.items = (p.items || []).filter((x) => x.id !== itemId)
       if (p.lookdev?.beats) delete p.lookdev.beats[itemId]
-      return this.get(filmId)
     })
+    const view = this.get(filmId)
+    this.onChange(view)
+    return view
   }
 
   // Sets an external item's <Picture 1> from an image, or extracts a frame from a video at fraction `at` (0..1)
@@ -245,12 +250,27 @@ export class LookDev {
     return this.setSource(filmId, itemId, out)
   }
 
-  // MiniMax H3 Image only: its checkpoints, readiness and limits, for the page's header.
+  // The header defaults to MiniMax H3 Image; `families` lists every ready image model so a beat (or an external
+  // board) can pick another model and checkpoint.
   async status() {
     const st = await this.images().status()
     const fam = (st.families || []).find((f) => f.id === 'h3image')
-    if (!fam) return { ready: false, missing: ['MiniMax H3 Image (this ComfyUI doesn’t list it)'], models: [], sizes: [4, 8, 16], maxRefs: 16 }
-    return { ready: !!fam.ready && !!fam.edit, missing: fam.missing || [], models: fam.models || [], sizes: fam.sizes || [4, 8, 16], defaultMp: fam.defaultMp || 4, maxRefs: fam.maxRefs || 16, editNote: fam.edit ? null : fam.editNote, tips: fam.tips || null }
+    const families = (st.families || [])
+      .filter((f) => f.ready)
+      .map((f) => ({
+        id: f.id,
+        label: f.label,
+        models: f.models || [],
+        edit: !!f.edit,
+        editNote: f.editNote || null,
+        maxRefs: f.maxRefs || 6,
+        sizes: f.sizes || [0.5, 1, 1.5, 2, 4],
+        defaultMp: f.defaultMp || (f.sizes?.includes(1) ? 1 : f.sizes?.[0] || 1),
+        tips: f.tips || null,
+        noNegative: f.noNegative !== false
+      }))
+    if (!fam) return { ready: false, missing: ['MiniMax H3 Image (this ComfyUI doesn’t list it)'], models: [], sizes: [4, 8, 16], maxRefs: 16, families }
+    return { ready: !!fam.ready && !!fam.edit, missing: fam.missing || [], models: fam.models || [], sizes: fam.sizes || [4, 8, 16], defaultMp: fam.defaultMp || 4, maxRefs: fam.maxRefs || 16, editNote: fam.edit ? null : fam.editNote, tips: fam.tips || null, families }
   }
 
   record(film, beatId) {
@@ -287,7 +307,10 @@ export class LookDev {
       note: record?.note || '',
       lookDna: record?.lookDna || null,
       canUndo: !!record?.promptHistory?.length,
-      megapixels: record?.megapixels || 4,
+      mode: record?.mode === 'generate' ? 'generate' : 'edit',
+      family: record?.family || 'h3image',
+      model: record?.model || null,
+      megapixels: record?.megapixels || (record?.family && record.family !== 'h3image' ? 1 : 4),
       count: record?.count || 2,
       seed: record?.seed ?? null,
       aspect: film.aspect || '16:9',
@@ -361,12 +384,14 @@ export class LookDev {
   }
 
   patchBeat(filmId, beatId, fn) {
-    return this._patchFilm(filmId, (film) => {
+    this._patchFilm(filmId, (film) => {
       film.lookdev ||= { beats: {} }
       const record = (film.lookdev.beats[beatId] ||= { history: [], refs: [], loras: [] })
       fn(record, film)
-      return this.get(filmId)
     })
+    const view = this.get(filmId)
+    this.onChange(view)
+    return view
   }
 
   rowOf(film, beatId) {
@@ -408,6 +433,15 @@ export class LookDev {
       })
     }
     return this.patchBeat(filmId, beatId, (record) => {
+      if (patch.mode !== undefined && ['edit', 'generate'].includes(patch.mode)) record.mode = patch.mode
+      if (patch.family !== undefined && patch.family) {
+        if (record.family !== patch.family) {
+          record.family = patch.family
+          record.model = null
+          record.megapixels = null
+        }
+      }
+      if (patch.model !== undefined) record.model = patch.model || null
       if (patch.prompt !== undefined) record.prompt = String(patch.prompt ?? '').trim() || null
       if (patch.loras !== undefined) record.loras = (patch.loras || []).filter((l) => l?.name).map((l) => ({ name: l.name, strength: Number(l.strength ?? 1) }))
       if (patch.cinema !== undefined) record.cinema = (patch.cinema || []).map((c) => ({ id: c.id, label: c.label, snippet: c.snippet })).filter((c) => c.id && c.snippet)
@@ -443,7 +477,8 @@ export class LookDev {
   // there are more than six), reference roles, director's note, film lookbook, structured Cinema setups and the
   // stacked H3 Image LoRAs with their trigger ledger.
   async _lookContext(film, row, view, { note = '', engine = 'local', previousFrame = null } = {}) {
-    const all = [view.source, ...view.refs]
+    const generating = view.mode === 'generate'
+    const all = generating ? view.refs : [view.source, ...view.refs]
     const maxFull = this.harness.isHarness(engine) ? 16 : 6
     const full = all.slice(0, maxFull)
     const imageObjs = []
@@ -470,8 +505,8 @@ export class LookDev {
       ? `LoRAs attached to this repaint (keep their trigger words in the prompt; each LoRA supplies its style — describe the scene, faces, light and palette around them, never against them): ${stack.map((l) => `${l.name} at strength ${l.strength}${l.triggers.length ? ` (required trigger: "${l.triggers.join('", "')}")` : ''}`).join(', ')}.`
       : null
     const roleOf = (i) => {
-      if (i === 0) return '<Picture 1> is the grey 3D Blender (or blockout) frame for this beat: keep its exact composition, camera angle, framing and staging; never copy its grey viewport look.'
-      const role = view.refRoles?.[view.refs[i - 1]] || 'auto'
+      if (!generating && i === 0) return '<Picture 1> is the grey 3D Blender (or blockout) frame for this beat: keep its exact composition, camera angle, framing and staging; never copy its grey viewport look.'
+      const role = view.refRoles?.[view.refs[generating ? i : i - 1]] || 'auto'
       return `<Picture ${i + 1}>${role === 'auto' ? ' (auto: infer its job from what you see)' : ` (${role.replace(/_/g, ' ')})`}`
     }
     const cinema = view.cinema?.length ? `Chosen Cinematography setups (keep their wording intact): ${view.cinema.map((c) => c.snippet).join(' ')}` : null
@@ -480,11 +515,11 @@ export class LookDev {
       `Scene: ${row.scene.heading || row.scene.location || 'the scene'}.`,
       `The moment (${view.from}s–${view.to}s of the shot): ${view.action || 'the approved moment.'}`,
       view.camera ? `Camera: ${view.camera}.` : null,
-      look ? `The film’s look: ${look}.` : null,
+      look ? `${film.external ? 'The project’s look' : 'The film’s look'}: ${look}.` : null,
       cinema,
       loras,
       directorNote ? `The director's note (follow it without contradicting the pictures): ${directorNote}` : null,
-      `The pictures, in order (${all.length} total):\n${all.map((_, i) => `- ${roleOf(i)}`).join('\n')}`,
+      all.length ? `The pictures, in order (${all.length} total):\n${all.map((_, i) => `- ${roleOf(i)}`).join('\n')}` : 'No pictures attached: write a complete standalone image prompt from the words above.',
       contactNote,
       previousFrame && exists(previousFrame) ? 'The final image (lookdev-previous-beat.jpg) is the previously approved beat in this shot: match its face, wardrobe, palette, light and grain.' : null,
       view.prompt ? `The current draft prompt (improve it; keep every concrete fact and trigger word):\n${view.prompt}` : null,
@@ -510,9 +545,10 @@ export class LookDev {
       if (lookDna) rec.lookDna = lookDna
       if (Array.isArray(out.ref_roles)) {
         const refs = rec.refs || []
+        const offset = rec.mode === 'generate' ? 1 : 2
         rec.refRoles = { ...(rec.refRoles || {}) }
         for (const r of out.ref_roles) {
-          const idx = Number(String(r.tag || '').match(/(\d+)/)?.[1]) - 2
+          const idx = Number(String(r.tag || '').match(/(\d+)/)?.[1]) - offset
           if (idx >= 0 && refs[idx] && (!rec.refRoles[refs[idx]] || rec.refRoles[refs[idx]] === 'auto')) rec.refRoles[refs[idx]] = r.role
         }
       }
@@ -528,16 +564,20 @@ export class LookDev {
     const film = this._getFilm(filmId)
     const row = this.rowOf(film, beatId)
     const view = this.beatView(film, row)
-    if (!view.source) throw new Error('Upload the beat’s Blender frame first, so the writer has something to look at.')
+    if (view.mode !== 'generate' && !view.source) throw new Error('Upload the beat’s Blender frame first, so the writer has something to look at.')
     const prev = this._previousApproved(film, row)
     const { content, imageObjs, all } = await this._lookContext(film, row, view, { note, engine, previousFrame: prev })
+    const system = view.mode === 'generate'
+      ? HERMES_SYSTEM.replace('You turn a grey 3D Blender frame into the prompt for MiniMax H3 Image, a photorealistic image editor, so it repaints the frame as a finished film frame.', 'You write a complete image-generation prompt for the chosen image model, so it creates a finished film frame from the description and any attached reference pictures.')
+        .replace('- The first picture is a grey 3D previz frame: the prompt must keep its exact composition, camera angle, framing, character positions and staging, and must say not to copy its grey materials, flat light or viewport look. Call the pictures <Picture 1>, <Picture 2> in the order given.', '- Describe the whole frame concretely (subject, setting, composition, light, colour, texture). If reference pictures are attached, call them <Picture 1>, <Picture 2> in the order given and say what to take from each.')
+      : HERMES_SYSTEM
     let out = null
     let meta = null
     if (this.harness.isHarness(engine)) {
-      out = await this.harness.harnessJson({ engine, model, system: HERMES_SYSTEM, user: content, schema: REFINE_SCHEMA, images: imageObjs, onMeta: (m) => (meta = m) })
+      out = await this.harness.harnessJson({ engine, model, system, user: content, schema: REFINE_SCHEMA, images: imageObjs, onMeta: (m) => (meta = m) })
     } else {
       const { name } = await this.writer.localWriterModel(model, { needsEyes: 'look at the beat’s pictures' })
-      out = await this.writer.localChat({ model: name, system: HERMES_SYSTEM, messages: [{ role: 'user', content, images: imageObjs.map((im) => im.data) }], schema: REFINE_SCHEMA, temperature: 0.5, ctx: 16384, maxTokens: 2000 })
+      out = await this.writer.localChat({ model: name, system, messages: [{ role: 'user', content, images: imageObjs.map((im) => im.data) }], schema: REFINE_SCHEMA, temperature: 0.5, ctx: 16384, maxTokens: 2000 })
     }
     const saved = this._saveRefined(filmId, beatId, out, view.prompt, why)
     const visionWarning = meta && all.length > 0 && !meta.seesPictures
@@ -547,7 +587,9 @@ export class LookDev {
   }
 
   _previousApproved(film, row) {
-    const rows = shotBeats(film)
+    const rows = film.external
+      ? (film.items || []).map((x) => ({ scene: { id: 'external' }, shot: { id: 'external' }, beat: { id: x.id, fromFrame: 0, toFrame: 0, action: x.title, camera: '', source: this.record(film, x.id)?.source || null, sourceVideo: x.sourceVideo || null } }))
+      : shotBeats(film)
     const idx = rows.findIndex((r) => r.beat.id === row.beat.id)
     for (let i = idx - 1; i >= 0; i--) {
       if (rows[i].shot.id !== row.shot.id) break
@@ -571,7 +613,7 @@ export class LookDev {
     const film = this._getFilm(filmId)
     const row = this.rowOf(film, beatId)
     const view = this.beatView(film, row)
-    if (!view.source) throw new Error('Upload the beat’s Blender frame first.')
+    if (view.mode !== 'generate' && !view.source) throw new Error('Upload the beat’s Blender frame first.')
     const { content, imageObjs } = await this._lookContext(film, row, view, { note, engine })
     const system = `${HERMES_SYSTEM}\nInstead of one prompt, answer with exactly three variants of the prompt in "variants": [{"label":"Faithful to previz","prompt":"..."},{"label":"Cinematic light","prompt":"..."},{"label":"Texture & lens","prompt":"..."}]. Same composition lock, subjects, references and trigger words in all three.`
     let out
@@ -642,27 +684,33 @@ export class LookDev {
     return this.setSource(filmId, beatId, source)
   }
 
-  // One beat, one run: MiniMax H3 Image edits the uploaded frame with the beat's prompt, LoRAs and references.
-  // The results append to the history; nothing earlier is replaced.
+  // One beat, one run: the chosen image model edits the guide frame (Edit mode) or generates a new frame from
+  // words and references (Generate mode, external boards). Results append to the history; nothing is replaced.
   async generate(filmId, beatId) {
     if (this.running.has(filmId)) throw new Error('A beat is already generating in this film.')
-    const st = await this.status()
-    if (!st.ready) throw new Error(`MiniMax H3 Image isn't ready: ${[...st.missing, st.editNote].filter(Boolean).join('; ')}.`)
     const film = this._getFilm(filmId)
     const row = this.rowOf(film, beatId)
     const view = this.beatView(film, row)
-    if (!view.source) throw new Error('Upload the beat’s Blender frame first.')
+    const st = await this.images().status()
+    const fam = (st.families || []).find((f) => f.id === view.family) || (st.families || []).find((f) => f.id === 'h3image')
+    if (!fam) throw new Error('MiniMax H3 Image (this ComfyUI doesn’t list it).')
+    const mode = view.mode === 'generate' ? 'generate' : 'edit'
+    if (!fam.ready) throw new Error(`${fam.label} isn't ready: ${(fam.missing || []).join('; ') || 'not set up'}.`)
+    if (mode === 'edit' && !fam.edit) throw new Error(fam.editNote || `${fam.label} can't edit pictures. Pick Edit-capable model or switch to Generate.`)
+    if (mode === 'edit' && !view.source) throw new Error('Upload the beat’s Blender frame first (or pick a guide image / switch to Generate mode).')
     const prompt = String(view.prompt || '').trim()
     if (!prompt) throw new Error('Write the prompt first.')
-    const refs = [view.source, ...view.refs]
+    const refs = mode === 'edit' ? [view.source, ...view.refs] : view.refs
+    const maxRefs = fam.maxRefs || 16
+    if (refs.length > maxRefs) throw new Error(`${fam.label} takes up to ${maxRefs} reference pictures.`)
+    const model = view.model && fam.models.includes(view.model) ? view.model : fam.models[0]
     const run = { beatId, cancel: false, currentImageId: null }
     this.running.set(filmId, run)
     this.patchBeat(filmId, beatId, (record) => {
       record.status = 'generating'
       record.error = null
     })
-    this.onChange(this.get(filmId))
-    this._run(filmId, beatId, { model: st.models[0], prompt, refs, view, run })
+    this._run(filmId, beatId, { mode, model, prompt, refs, view, run })
       .catch(() => {})
       .finally(() => {
         this.running.delete(filmId)
@@ -671,10 +719,10 @@ export class LookDev {
     return this.get(filmId)
   }
 
-  async _run(filmId, beatId, { model, prompt, refs, view, run }) {
+  async _run(filmId, beatId, { mode, model, prompt, refs, view, run }) {
     try {
       const film = this._getFilm(filmId)
-      const created = await this.images().create({ mode: 'edit', model, prompt, aspect: film.aspect || '16:9', keepAspect: true, megapixels: view.megapixels, count: view.count, seed: view.seed, loras: view.loras, refs, name: `${film.name} ${beatId} look`, tag: `lookdev:${filmId}` })
+      const created = await this.images().create({ mode, model, prompt, aspect: film.aspect || '16:9', keepAspect: mode === 'edit', megapixels: view.megapixels, count: view.count, seed: view.seed, loras: view.loras, refs, name: `${film.name} ${beatId} look`, tag: `lookdev:${filmId}` })
       run.currentImageId = created.id
       let result = created
       while (!run.cancel && !['success', 'error', 'cancelled'].includes(result.status)) {
@@ -689,7 +737,7 @@ export class LookDev {
       if (result.status !== 'success' || !files.length) throw new Error(result.error || 'The image model returned no picture.')
       const row = this.rowOf(this._getFilm(filmId), beatId)
       const fingerprint = this._fingerprintOf(this._getFilm(filmId), row)
-      const items = files.map((file) => ({ file, sha256: sha256(file), imageId: created.id, model: result.model || model, prompt, seed: result.seed ?? created.seed ?? null, megapixels: view.megapixels, loras: view.loras, refs: refs.slice(1), source: view.source, sourceFingerprint: fingerprint, createdAt: now() }))
+      const items = files.map((file) => ({ file, sha256: sha256(file), imageId: created.id, model: result.model || model, prompt, seed: result.seed ?? created.seed ?? null, megapixels: view.megapixels, loras: view.loras, refs: mode === 'edit' ? refs.slice(1) : refs, source: mode === 'edit' ? view.source : null, sourceFingerprint: fingerprint, createdAt: now() }))
       this.patchBeat(filmId, beatId, (record) => {
         record.history = [...(record.history || []), ...items].slice(-HISTORY_MAX)
         record.approved = null

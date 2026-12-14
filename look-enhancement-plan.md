@@ -16,10 +16,13 @@ boilerplate.
     structured Cinema + lookbook + stacked H3 Image LoRAs, Look DNA with palette swatches, prompt history and
     **Undo writer**, **3 variants**, shot/scene **Lock look**, batch brief service/IPC, and a text-only Hermes warning.
   - **External projects in LookDev:** `+ New external project…` in LookDev's project picker creates standalone
-    image/video look-dev boards outside any film (`data/lookdev-external.json`). Drop an image as `<Picture 1>` or
-    attach a video and scrub to any frame (0–100%); renaming or changing the guide frame stales earlier generations.
-    Every board has the full Hermes refiner, role chips, variants, undo, Look DNA, and **Lock across items**, and
-    hands off to Create via **Use as first frame** or **Send as reference**.
+    look-dev boards outside any film (`data/lookdev-external.json`), with two starting modes:
+    **Edit guide image / video frame** (drop an image or scrub a video 0–100%) and **Generate new from words**
+    (no guide required). Pick any ready **image model and checkpoint** (MiniMax H3 Image, Flux, Krea, Qwen,
+    ChatGPT Images, GPT Image…), set picture roles, refine with Hermes, generate, approve, and hand off to Create
+    via **Use as first frame** or **Send as reference**. External writes flush to disk before the view is read
+    and every UI action reloads the board, so new items appear immediately; renaming or changing the guide stales
+    earlier generations.
   - **Create → Video:** `previs` / `role` / `roleHint` preserved into requests and approvals, real `<Video N>` previs
     rewrite with extracted frames, picture role chips and RefMod role/note fields, and an always-available multimodal
     **Enhance with …** diff (**Use this prompt / Dismiss**) across Text, Frames, Continue, and every References mix.

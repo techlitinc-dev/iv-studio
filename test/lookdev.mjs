@@ -500,4 +500,55 @@ await ok('External project: standalone image and video look-dev without a film, 
   fs.rmSync(dataDir, { recursive: true, force: true })
 })
 
+await ok('External project notifies listeners with the fresh board on add, and Generate mode works without a guide on another model family', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-gen-'))
+  const { productions, frame } = fixture(dataDir)
+  const made = []
+  const events = []
+  const images = {
+    ...fakeImages(dataDir, made),
+    status: async () => ({
+      families: [
+        { id: 'h3image', label: 'MiniMax H3 Image', ready: true, edit: true, models: ['h3.safetensors'], sizes: [4, 8, 16], defaultMp: 4, maxRefs: 16 },
+        { id: 'flux3', label: 'Flux 3 Klein', ready: true, edit: true, models: ['flux3-klein.safetensors'], sizes: [0.5, 1, 2], defaultMp: 1, maxRefs: 6, tips: 'Concrete paragraph.' }
+      ]
+    })
+  }
+  const harness = { isHarness: (e) => e === 'hermes', harnessJson: async () => ({ prompt: 'A glass perfume bottle on wet black stone, soft studio light, rain_look.' }) }
+  const lookdev = new LookDev({
+    films: () => productions,
+    images: () => images,
+    pollMs: 1,
+    harness,
+    dataDir,
+    onChange: (v) => { if (v?.acts) events.push(v) },
+    loraLibrary: () => ({ files: {}, prefs: { 'rain_look.safetensors': { triggers: ['rain_look'] } } })
+  })
+  const { id } = lookdev.createExternal('Standalone')
+  events.length = 0
+  await lookdev.addExternalItem(id, { title: 'Bottle still', file: frame })
+  assert.ok(events.length >= 1, 'onChange fired after adding an image')
+  const last = events.at(-1)
+  const beats = last.acts[0].scenes[0].shots[0].beats
+  assert.equal(beats.length, 1, 'the pushed view already contains the new item')
+  assert.equal(beats[0].source, frame)
+
+  // Generate mode on Flux 3 Klein without any guide picture
+  const st = await lookdev.status()
+  assert.equal(st.families.length, 2)
+  const itemId = beats[0].beatId
+  lookdev.updateBeat(id, itemId, { mode: 'generate', family: 'flux3', prompt: 'rain_look, a glass perfume bottle on wet black stone.' })
+  const refined = await lookdev.refinePrompt(id, itemId, { engine: 'hermes' })
+  assert.match(refined.prompt, /perfume bottle/)
+  await lookdev.generate(id, itemId)
+  while (lookdev.running.size) await wait(5)
+  assert.equal(made[0].mode, 'generate')
+  assert.equal(made[0].model, 'flux3-klein.safetensors')
+  assert.equal(made[0].keepAspect, false)
+  const after = lookdev.get(id).acts[0].scenes[0].shots[0].beats[0]
+  assert.equal(after.status, 'ready')
+  assert.equal(after.history.length, 2)
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
 console.log(`\n${n} ok`)

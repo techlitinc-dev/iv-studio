@@ -434,48 +434,59 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
     setPromptDraft(null)
     save({ cinema: next, prompt: withSetups(withoutSetups(prompt, removed), next) })
   }
-  const canMake = !(off || !status.ready || !beat.source || !prompt.trim())
+  const families = status.families?.length ? status.families : [{ id: 'h3image', label: 'MiniMax H3 Image', models: status.models || [], edit: true, maxRefs: status.maxRefs || 16, sizes: status.sizes || [4, 8, 16], defaultMp: status.defaultMp || 4, tips: status.tips }]
+  const fam = families.find((f) => f.id === beat.family) || families.find((f) => f.id === 'h3image') || families[0]
+  const generating = beat.mode === 'generate'
+  const shownRefs = generating ? beat.refs : beat.refs
+  const canMake = !(off || !fam?.models?.length || (!generating && !beat.source) || !prompt.trim())
 
   return (
     <main className="ld-editor images-page create-v2">
       <div className="ld-beat-head">
         <div>
-          <span className="mono small dim">BEAT · {beat.from}–{beat.to}s</span>
-          <p className="small dim">{beat.action || 'The approved moment.'}{beat.camera ? ` · ${beat.camera}` : ''}</p>
+          <span className="mono small dim">{beat.external ? `ITEM · ${beat.title}` : `BEAT · ${beat.from}–${beat.to}s`}</span>
+          <p className="small dim">{beat.external ? (generating ? 'Generate a new look frame from words and references.' : 'Repaint the guide image or video frame into the final look.') : `${beat.action || 'The approved moment.'}${beat.camera ? ` · ${beat.camera}` : ''}`}</p>
         </div>
         <span className={`ld-status ld-${beat.status}`}>{statusLabel(beat.status)}</span>
       </div>
-      {beat.stale && <p className="notice">The beat changed after these images were made. They stay below for reference, but regenerate before approving or sending.</p>}
-      {!status.ready && <p className="notice">MiniMax H3 Image isn’t ready: {[...status.missing, status.editNote].filter(Boolean).join('; ')}. <button className="link-btn small" onClick={() => go('settings')}>Open Setup</button></p>}
+      {beat.stale && <p className="notice">The guide changed after these images were made. They stay below for reference, but regenerate before approving or sending.</p>}
+      {!fam?.models?.length && <p className="notice">No ready image model here yet — set one up in Settings → Setup. <button className="link-btn small" onClick={() => go('settings')}>Open Setup</button></p>}
+      {fam && !generating && !fam.edit && <p className="notice">{fam.editNote || `${fam.label} can't edit a guide picture.`} Switch to <b>Generate new</b> or pick MiniMax H3 Image / Flux.</p>}
 
       <div className="create-layout">
         <div className="create-steps">
           <section className="create-step">
-            <StepHead n={1} title={beat.external ? 'The guide frame' : 'The beat frame'} sub={beat.external ? 'The picture or video frame you want to look-develop. Its composition, camera and staging stay; the look changes. Add reference pictures to bring faces, wardrobe, places or props in from them.' : 'The 3D-blockout guide for this beat — your Blender render, or the storyboard frame. Its composition, camera and staging stay; the look changes. Add pictures to bring things in from them.'} />
+            {beat.external && (
+              <div className="segmented" style={{ marginBottom: 10 }}>
+                <button className={!generating ? 'on' : ''} disabled={off} onClick={() => save({ mode: 'edit' })}>Edit guide image / video frame</button>
+                <button className={generating ? 'on' : ''} disabled={off} onClick={() => save({ mode: 'generate' })}>Generate new from words</button>
+              </div>
+            )}
+            <StepHead n={1} title={generating ? 'Reference pictures (optional)' : beat.external ? 'The guide frame' : 'The beat frame'} sub={generating ? 'No guide frame needed — Hermes writes a new image prompt from your words and any references you attach here.' : beat.external ? 'The picture or video frame you want to look-develop. Its composition, camera and staging stay; the look changes. Add reference pictures to bring faces, wardrobe, places or props in from them.' : 'The 3D-blockout guide for this beat — your Blender render, or the storyboard frame. Its composition, camera and staging stay; the look changes. Add pictures to bring things in from them.'} />
             <div className="image-refs create-drop" onDragOver={(e) => e.preventDefault()} onDrop={drop}>
-              {beat.source && (
+              {!generating && beat.source && (
                 <div className="image-ref">
                   <img src={fileUrl(beat.source)} alt={beat.external ? 'Guide frame' : 'Blender beat frame'} />
                   <span className="mono small">Picture 1 · {beat.external ? (beat.sourceVideo ? `Video @ ${Math.round((beat.sourceVideo.at || 0) * 100)}%` : 'External') : 'Blender'}</span>
                   <button className="lora-chip-x" title="Take it out" disabled={off} onClick={() => act(() => L().setSource(filmId, beat.beatId, null))}>×</button>
                 </div>
               )}
-              {!beat.source && beat.storyboardImage && (
+              {!generating && !beat.source && beat.storyboardImage && (
                 <button className="image-ref add" disabled={off} onClick={() => act(() => L().useStoryboardFrame(filmId, beat.beatId), 'The storyboard frame is the guide now — refine the prompt, then repaint it photorealistically.')}>
                   <img src={fileUrl(beat.storyboardImage)} alt="Storyboard frame" />
                   <span>Use the storyboard frame</span>
                   <span className="small dim">the 3D-blockout render for this beat</span>
                 </button>
               )}
-              {beat.refs.map((r, i) => (
+              {shownRefs.map((r, i) => (
                 <div key={r + i} className="image-ref">
                   <img src={fileUrl(r)} alt="" />
-                  <span className="mono small">Picture {i + 2}</span>
+                  <span className="mono small">Picture {generating ? i + 1 : i + 2}</span>
                   <select
                     className="mono small"
                     value={beat.refRoles?.[r] || 'auto'}
                     disabled={off}
-                    aria-label={`Role for Picture ${i + 2}`}
+                    aria-label={`Role for Picture ${generating ? i + 1 : i + 2}`}
                     title="What this reference supplies — Hermes uses it to give every picture one job."
                     onChange={(e) => save({ refRoles: { ...(beat.refRoles || {}), [r]: e.target.value } })}
                   >
@@ -484,17 +495,17 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
                   <button className="lora-chip-x" title="Take it out" disabled={off} onClick={() => act(() => L().removeRef(filmId, beat.beatId, r))}>×</button>
                 </div>
               ))}
-              {pictures.length < (status.maxRefs || 16) && (
+              {(generating ? shownRefs.length : pictures.length) < (fam?.maxRefs || status.maxRefs || 16) && (
                 <button className="image-ref add" disabled={off} onClick={async () => {
                   const files = await window.ivstudio.files.pick('picture').catch((e) => (notify(e.message), []))
-                  if (!beat.source && files?.length) {
+                  if (!generating && !beat.source && files?.length) {
                     await act(() => L().setSource(filmId, beat.beatId, files[0]))
                     return addRefs(files.slice(1))
                   }
                   addRefs(files)
                 }}>
                   <DropIcon />
-                  <span>{beat.source ? '+ Picture' : beat.external ? 'Upload guide image' : 'Upload Blender frame'}</span>
+                  <span>{generating ? '+ Reference picture' : beat.source ? '+ Picture' : beat.external ? 'Upload guide image' : 'Upload Blender frame'}</span>
                   <span className="small dim">or drop one here</span>
                 </button>
               )}
@@ -507,8 +518,8 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
               <span style={{ display: 'flex', gap: 10, flex: 'none', flexWrap: 'wrap' }}>
                 {beat.customPrompt && <button className="link-btn mono small" disabled={off} onClick={() => act(() => L().updateBeat(filmId, beat.beatId, { prompt: null }), 'Back to the default prompt.')}>Reset</button>}
                 {beat.canUndo && <button className="link-btn mono small" disabled={off || refining} title="Go back to the prompt before the last writer pass" onClick={() => act(async () => { await L().undoPrompt(filmId, beat.beatId); setPromptDraft(null); setProposal(null) }, 'Back to the earlier prompt.')}>Undo writer</button>}
-                <button className="link-btn mono small" disabled={refining || off || !beat.source} title="Three versions — Faithful to previz, Cinematic light, Texture & lens" onClick={makeVariants}>3 variants</button>
-                <button className="link-btn mono small" disabled={refining || off || !beat.source} title="The writer from Settings → Prompt writer (Hermes when that's the choice) looks at the beat frame and the references, and rewrites the prompt for a more realistic frame" onClick={refine}>{refining ? 'The writer is looking…' : 'Write / refine with writer'}</button>
+                <button className="link-btn mono small" disabled={refining || off || (!generating && !beat.source)} title="Three versions — Faithful to previz, Cinematic light, Texture & lens" onClick={makeVariants}>3 variants</button>
+                <button className="link-btn mono small" disabled={refining || off || (!generating && !beat.source)} title="The writer from Settings → Prompt writer (Hermes when that's the choice) looks at the pictures and rewrites the prompt for the final look" onClick={refine}>{refining ? 'The writer is looking…' : 'Write / refine with writer'}</button>
               </span>
             </span>
             <input
@@ -567,16 +578,16 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
             />
             <CinemaChips value={beat.cinema} onChange={changeCinema} onOpen={() => setCinemaOpen(true)} />
             {cinemaOpen && <CinemaPicker value={beat.cinema} onChange={changeCinema} onClose={() => setCinemaOpen(false)} />}
-            {status.tips && (
+            {(fam?.tips || status.tips) && (
               <details className="image-tips small">
-                <summary className="mono">How to write for MiniMax H3 Image</summary>
-                <p className="dim">{status.tips}</p>
+                <summary className="mono">How to write for {fam?.label || 'MiniMax H3 Image'}</summary>
+                <p className="dim">{fam?.tips || status.tips}</p>
               </details>
             )}
           </section>
 
           <section className="create-step">
-            <StepHead n={3} title="LoRAs" sub="Your H3 Image LoRAs: a look, a style, a person." />
+            <StepHead n={3} title="LoRAs" sub={`LoRAs for ${fam?.label || 'MiniMax H3 Image'}: a look, a style, a person.`} />
             <div className="lora-tray">
               {beat.loras.map((l, i) => {
                 const info = loraInfo(l.name)
@@ -596,16 +607,32 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
               })}
               <button className="lora-add" disabled={off} onClick={() => setPicking(true)}>+ Add LoRA</button>
             </div>
-            {picking && <LoraPicker family="h3image" notify={notify} go={go} onClose={() => setPicking(false)} onPick={addLora} />}
+            {picking && <LoraPicker family={fam?.id || 'h3image'} notify={notify} go={go} onClose={() => setPicking(false)} onPick={addLora} />}
           </section>
 
           <section className="create-step">
-            <StepHead n={4} title="Size and how many" sub="An edit keeps the film’s shape. Bigger takes more memory." />
+            <StepHead n={4} title="Model, size and how many" sub={generating ? 'Pick the image model and the shape of the new frame.' : 'An edit keeps the guide’s shape. Bigger takes more memory.'} />
+            <div className="create-grid" style={{ marginBottom: 10 }}>
+              <div className="create-field">
+                <span className="create-label mono">Image model</span>
+                <select value={fam?.id || 'h3image'} disabled={off} onChange={(e) => save({ family: e.target.value })}>
+                  {families.map((f) => <option key={f.id} value={f.id}>{f.label}{!f.edit ? ' (generate only)' : ''}</option>)}
+                </select>
+              </div>
+              {(fam?.models?.length || 0) > 1 && (
+                <div className="create-field">
+                  <span className="create-label mono">Checkpoint</span>
+                  <select value={beat.model || fam.models[0]} disabled={off} onChange={(e) => save({ model: e.target.value })}>
+                    {fam.models.map((m) => <option key={m} value={m}>{shortName(m)}</option>)}
+                  </select>
+                </div>
+              )}
+            </div>
             <div className="create-grid">
               <div className="create-field">
                 <span className="create-label mono">Size</span>
                 <div className="segmented">
-                  {(status.sizes || [4, 8, 16]).map((m) => (
+                  {(fam?.sizes || status.sizes || [4, 8, 16]).map((m) => (
                     <button key={m} className={beat.megapixels === m ? 'on' : ''} disabled={off} onClick={() => save({ megapixels: m })}>{m} MP</button>
                   ))}
                 </div>
@@ -632,13 +659,13 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
         <aside className="shot-card" aria-label="Your picture">
           <div className="shot-card-head mono">
             <span>Your picture</span>
-            <span className="dim">Edit</span>
+            <span className="dim">{generating ? 'Generate' : 'Edit'}</span>
           </div>
-          {beat.source ? <img className="shot-frame" src={fileUrl(beat.source)} alt="Blender beat frame" /> : <div className="ld-empty">No frame yet<span className="small dim">Upload the beat’s Blender frame</span></div>}
+          {beat.source && !generating ? <img className="shot-frame" src={fileUrl(beat.source)} alt="Guide frame" /> : <div className="ld-empty">{generating ? 'New frame' : 'No frame yet'}<span className="small dim">{generating ? 'Made from your prompt and references' : beat.external ? 'Pick an image or video above' : 'Upload the beat’s Blender frame'}</span></div>}
           <dl className="shot-facts">
             <div>
               <dt>Model</dt>
-              <dd>{status.ready ? `MiniMax H3 Image · ${shortName(status.models[0] || '')}` : 'Not ready'}</dd>
+              <dd>{fam?.models?.length ? `${fam.label} · ${shortName(beat.model || fam.models[0])}` : 'Not ready'}</dd>
             </div>
             {beat.loras.length > 0 && (
               <div>
@@ -779,7 +806,16 @@ export default function LookDev({ notify, filmShotToCreate, pictureToShot, go, o
 
   async function act(fn, success = null) {
     setBusy('work')
-    try { const result = await fn(); if (success) notify(success, 'info'); return result } catch (e) { notify(e.message) } finally { setBusy('') }
+    try {
+      const result = await fn()
+      if (success) notify(success, 'info')
+      return result
+    } catch (e) {
+      notify(e.message)
+    } finally {
+      await Promise.all([load(), refreshExternal()])
+      setBusy('')
+    }
   }
   const createExternal = () => act(async () => {
     const r = await L().createExternal(newProjectName)
@@ -865,6 +901,7 @@ export default function LookDev({ notify, filmShotToCreate, pictureToShot, go, o
               </button>
             ))}
             <button className="btn btn-small" disabled={!!busy} onClick={addExternalItem}>+ Image or video</button>
+            <button className="btn btn-small" disabled={!!busy} onClick={() => act(async () => { await L().addExternalItem(filmId, {}); const v = await L().get(filmId); const first = v.acts[0].scenes[0].shots[0].beats.at(-1); if (first) await L().updateBeat(filmId, first.beatId, { mode: 'generate' }) }, 'New Generate board added.')}>+ From words</button>
           </div>
           <label className="sb-field">
             <span className="mono small dim">Shape</span>
@@ -948,7 +985,32 @@ export default function LookDev({ notify, filmShotToCreate, pictureToShot, go, o
       ) : beat && status ? (
         <BeatEditor filmId={filmId} beat={beat} status={status} running={running} busy={busy} act={act} notify={notify} go={go} onSend={() => sendToVideo(beat)} onSendRef={(file) => lookdevRefToCreate?.(file)} />
       ) : (
-        <main className="ld-editor"><p className="dim">{isExternal ? 'Add an image or a video above to start look-developing this external project.' : 'Pick a beat above. Each shot’s chips show its steps: prompt, beat frame, generated, approved, sent to video.'}</p></main>
+        <main className="ld-editor">
+          {isExternal ? (
+            <div className="create-step" style={{ maxWidth: 620 }}>
+              <h3>What do you want to look-develop?</h3>
+              <p className="small dim">This external project stands on its own — no film or Blender scene needed. Pick a starting point:</p>
+              <div className="beat-actions" style={{ marginTop: 12 }}>
+                <button className="btn btn-primary" disabled={!!busy} onClick={addExternalItem}>Edit an image or video frame</button>
+                <button
+                  className="btn"
+                  disabled={!!busy}
+                  onClick={() => act(async () => {
+                    await L().addExternalItem(filmId, {})
+                    const v = await L().get(filmId)
+                    const last = v.acts[0].scenes[0].shots[0].beats.at(-1)
+                    if (last) await L().updateBeat(filmId, last.beatId, { mode: 'generate' })
+                  }, 'Board ready — describe the frame or press Write / refine with writer.')}
+                >
+                  Generate a new image from words
+                </button>
+              </div>
+              <p className="small dim" style={{ marginTop: 10 }}>Then pick your image model (MiniMax H3 Image, Flux, Krea, Qwen, ChatGPT Images…), add references and LoRAs, let Hermes write the prompt, generate, approve, and send it to Create.</p>
+            </div>
+          ) : (
+            <p className="dim">Pick a beat above. Each shot’s chips show its steps: prompt, beat frame, generated, approved, sent to video.</p>
+          )}
+        </main>
       )}
     </div>
   )
