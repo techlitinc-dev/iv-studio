@@ -622,8 +622,8 @@ export default function App() {
   }
   // A LookDev picture joins Create's video side as a reference: the form is not reset (unlike a run handoff);
   // Create appends it to the references and the approval gate marks the setup changed.
-  const lookdevRefToCreate = (file) => {
-    setLookdevForCreate(file)
+  const lookdevRefToCreate = (fileOrPayload) => {
+    setLookdevForCreate(fileOrPayload)
     pickCreateKind('video')
     switchSection('video')
     setPage('create')

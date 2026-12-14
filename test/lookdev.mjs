@@ -551,4 +551,95 @@ await ok('External project notifies listeners with the fresh board on add, and G
   fs.rmSync(dataDir, { recursive: true, force: true })
 })
 
+await ok('LookDev multi-model: family switch clears LoRAs, family-aware ref cap, negative/steps/CFG reach the render', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-fam-'))
+  const { productions, frame } = fixture(dataDir)
+  const made = []
+  const images = {
+    ...fakeImages(dataDir, made),
+    status: async () => ({
+      families: [
+        { id: 'h3image', label: 'MiniMax H3 Image', ready: true, edit: true, models: ['h3.safetensors'], sizes: [4, 8, 16], defaultMp: 4, maxRefs: 16, noNegative: true },
+        { id: 'flux2', label: 'Flux.2 Klein 9B', ready: true, edit: true, models: ['flux2.safetensors'], sizes: [0.5, 1, 2], defaultMp: 1, maxRefs: 3, steps: 4, cfg: 1, noNegative: false }
+      ]
+    })
+  }
+  const lookdev = new LookDev({ films: () => productions, images: () => images, pollMs: 1, dataDir })
+  await lookdev.status()
+  const { id } = lookdev.createExternal('Multi')
+  await lookdev.addExternalItem(id, { title: 'Shot', file: frame })
+  const itemId = lookdev.get(id).acts[0].scenes[0].shots[0].beats[0].beatId
+  lookdev.updateBeat(id, itemId, { loras: [{ name: 'h3_style.safetensors', strength: 0.8 }], prompt: '<Picture 1> as a photo.' })
+  lookdev.updateBeat(id, itemId, { family: 'flux2', negative: 'blurry', steps: 12, cfg: 3.5 })
+  let view = lookdev.get(id).acts[0].scenes[0].shots[0].beats[0]
+  assert.equal(view.family, 'flux2')
+  assert.deepEqual(view.loras, [], 'switching model families clears the old family’s LoRAs')
+  assert.equal(view.negative, 'blurry')
+  assert.equal(view.steps, 12)
+  assert.equal(view.cfg, 3.5)
+
+  const extra = path.join(dataDir, 'extra.png')
+  const extra2 = path.join(dataDir, 'extra2.png')
+  fs.writeFileSync(extra, 'png')
+  fs.writeFileSync(extra2, 'png')
+  lookdev.addRef(id, itemId, extra)
+  lookdev.addRef(id, itemId, extra2)
+  assert.throws(() => lookdev.addRef(id, itemId, frame), /Flux\.2 Klein 9B takes up to 3 pictures/)
+  await lookdev.generate(id, itemId)
+  while (lookdev.running.size) await wait(5)
+  assert.equal(made[0].negative, 'blurry')
+  assert.equal(made[0].steps, 12)
+  assert.equal(made[0].cfg, 3.5)
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('LookDev post-pass restores Picture 1 lock and Cinema phrases, warns on clay/negatives, craft tools and external lookbook work', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-post-'))
+  const { productions, frame, face } = fixture(dataDir)
+  const made = []
+  const seen = []
+  const harness = {
+    isHarness: (e) => e === 'hermes',
+    harnessJson: async (req) => {
+      seen.push(req)
+      if (req.user.includes('TASK: Shorten')) return { prompt: '<Picture 1> kept. rain_look, wet street, Portra 800.' }
+      if (req.user.includes('TASK:')) return { prompt: `<Picture 1> kept, no people in the background. rain_look, 3d render look. shot on Kodak Portra 800` }
+      return { prompt: 'rain_look, a wet night street, 3d render look, no people. shot on Kodak Portra 800', look_summary: 'Rainy night.' }
+    }
+  }
+  const lookdev = new LookDev({
+    films: () => productions,
+    images: () => fakeImages(dataDir, made),
+    pollMs: 1,
+    harness,
+    dataDir,
+    lookbookFn: async (_w, { source }) => ({ source, fields: { tone: 'Moody naturalism' }, words: `Moody naturalism for ${source}.` }),
+    loraLibrary: () => ({ files: {}, prefs: { 'rain_look.safetensors': { triggers: ['rain_look'] } } })
+  })
+  const { id } = lookdev.createExternal('Post')
+  await lookdev.addExternalItem(id, { title: 'Street', file: frame })
+  const itemId = lookdev.get(id).acts[0].scenes[0].shots[0].beats[0].beatId
+  lookdev.addRef(id, itemId, face)
+  lookdev.updateBeat(id, itemId, {
+    loras: [{ name: 'rain_look.safetensors', strength: 0.8 }],
+    cinema: [{ id: 'portra', label: 'Portra 800', snippet: 'shot on Kodak Portra 800' }]
+  })
+  const r = await lookdev.refinePrompt(id, itemId, { engine: 'hermes' })
+  assert.match(r.prompt, /^<Picture 1> keeps its exact composition/, 'missing Picture 1 lock restored')
+  assert.match(r.prompt, /rain_look/)
+  assert.ok(r.warnings.some((w) => w.includes('<Picture 2>')), 'unused reference flagged')
+  assert.ok(r.warnings.some((w) => w.includes('3D/clay/viewport')), 'clay leakage flagged')
+  assert.ok(r.warnings.some((w) => w.includes('positive wording')), 'negative phrasing flagged')
+
+  const t = await lookdev.craftPrompt(id, itemId, { tool: 'tighten', engine: 'hermes' })
+  assert.match(t.prompt, /wet street/)
+  assert.ok(lookdev.get(id).acts[0].scenes[0].shots[0].beats[0].canUndo, 'craft tool pushed prompt history')
+
+  await lookdev.updateExternal(id, { lookNotes: 'moody naturalism' })
+  await lookdev.externalLookbook(id, 'rain-soaked 90s night', { engine: 'hermes' })
+  assert.match(lookdev.get(id).lookbook.words, /Moody naturalism/)
+  assert.equal(lookdev.get(id).lookNotes, 'moody naturalism')
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
 console.log(`\n${n} ok`)

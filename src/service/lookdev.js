@@ -16,6 +16,8 @@ import { beatFingerprint, shotBeats } from './storyOperations.js'
 import { contactSheetOf, jpegOf, localChat, localWriterModel } from './prompter.js'
 import { harnessJson, isHarness } from './harness.js'
 import { applyTriggerLedger, buildTriggerLedger, collectLoraStack, PICTURE_ROLES } from './lookbrief.js'
+import { lookbook as makeLookbook } from './filmcraft.js'
+import { withSetups } from './setuptext.js'
 
 const now = () => new Date().toISOString()
 const exists = (file) => !!file && fs.existsSync(file)
@@ -83,7 +85,7 @@ export function lookdevPrompt(film, scene, shot, beat) {
 }
 
 export class LookDev {
-  constructor({ films, images, onChange = () => {}, pollMs = 1000, writer = null, dataDir = null, harness = null, loraLibrary = null }) {
+  constructor({ films, images, onChange = () => {}, pollMs = 1000, writer = null, dataDir = null, harness = null, loraLibrary = null, lookbookFn = null }) {
     this.films = films
     this.images = images
     this.onChange = onChange
@@ -91,9 +93,11 @@ export class LookDev {
     this.writer = writer || { jpegOf, localChat, localWriterModel, contactSheetOf }
     this.harness = harness || { isHarness, harnessJson }
     this.loraLibrary = loraLibrary || (() => [])
+    this.lookbookFn = lookbookFn || makeLookbook
     this.dataDir = dataDir
     this.externalFile = dataDir ? path.join(dataDir, 'lookdev-external.json') : null
     this._externalMem = { projects: [] }
+    this._familyLimits = new Map()
     this.running = new Map() // filmId -> { beatId, cancel, currentImageId }
   }
 
@@ -181,6 +185,10 @@ export class LookDev {
         p.look ||= {}
         p.look.notes = String(patch.lookNotes || '').trim()
       }
+      if (patch.lookbook !== undefined) {
+        p.look ||= {}
+        p.look.lookbook = patch.lookbook || null
+      }
     })
     const view = this.get(filmId)
     this.onChange(view)
@@ -255,6 +263,7 @@ export class LookDev {
   async status() {
     const st = await this.images().status()
     const fam = (st.families || []).find((f) => f.id === 'h3image')
+    for (const f of st.families || []) this._familyLimits.set(f.id, { maxRefs: f.maxRefs || 6, label: f.label || f.id })
     const families = (st.families || [])
       .filter((f) => f.ready)
       .map((f) => ({
@@ -266,6 +275,8 @@ export class LookDev {
         maxRefs: f.maxRefs || 6,
         sizes: f.sizes || [0.5, 1, 1.5, 2, 4],
         defaultMp: f.defaultMp || (f.sizes?.includes(1) ? 1 : f.sizes?.[0] || 1),
+        steps: f.steps ?? null,
+        cfg: f.cfg ?? null,
         tips: f.tips || null,
         noNegative: f.noNegative !== false
       }))
@@ -313,6 +324,9 @@ export class LookDev {
       megapixels: record?.megapixels || (record?.family && record.family !== 'h3image' ? 1 : 4),
       count: record?.count || 2,
       seed: record?.seed ?? null,
+      negative: record?.negative || '',
+      steps: record?.steps ?? null,
+      cfg: record?.cfg ?? null,
       aspect: film.aspect || '16:9',
       status: running?.beatId === row.beat.id ? 'generating' : !record?.history?.length ? (record?.status === 'error' ? 'error' : 'empty') : current ? 'ready' : 'stale',
       stale: !!record?.history?.length && !current,
@@ -349,6 +363,7 @@ export class LookDev {
         name: film.name,
         aspect: film.aspect || '16:9',
         lookNotes: film.look?.notes || '',
+        lookbook: film.look?.lookbook || null,
         running: running?.beatId || null,
         acts: [{ id: 'external', title: film.name, scenes: [{ sceneId: 'external', heading: film.name, shots: [{ shotId: 'external', action: '', seconds: 0, video: 'draft', steps: [], beats }] }] }]
       }
@@ -439,6 +454,8 @@ export class LookDev {
           record.family = patch.family
           record.model = null
           record.megapixels = null
+          record.loras = []
+          record.negative = ''
         }
       }
       if (patch.model !== undefined) record.model = patch.model || null
@@ -453,16 +470,27 @@ export class LookDev {
       if (patch.megapixels !== undefined) record.megapixels = Number(patch.megapixels) || 4
       if (patch.count !== undefined) record.count = Math.max(1, Math.min(4, Math.round(Number(patch.count) || 1)))
       if (patch.seed !== undefined) record.seed = patch.seed === null || patch.seed === '' ? null : Math.floor(Number(patch.seed))
+      if (patch.negative !== undefined) record.negative = String(patch.negative ?? '').trim()
+      if (patch.steps !== undefined) record.steps = patch.steps === null || patch.steps === '' ? null : Math.max(1, Math.round(Number(patch.steps) || 0)) || null
+      if (patch.cfg !== undefined) record.cfg = patch.cfg === null || patch.cfg === '' ? null : Math.max(0, Number(patch.cfg) || 0)
     })
   }
 
-  // Extra reference pictures (faces, the location, an earlier generation): <Picture 2> onward.
+  // Extra reference pictures (faces, the location, an earlier generation): <Picture 2> onward (<Picture 1> in Generate).
   addRef(filmId, beatId, file) {
     if (!exists(file)) throw new Error(`No picture at ${file}.`)
+    const rec = this.record(this._getFilm(filmId), beatId)
+    const generating = rec?.mode === 'generate'
+    const lim = this._familyLimits.get(rec?.family || 'h3image') || { maxRefs: MAX_REFS + 1, label: 'MiniMax H3 Image' }
+    const cap = generating ? lim.maxRefs : lim.maxRefs - 1
     return this.patchBeat(filmId, beatId, (record) => {
       record.refs ||= []
       if (record.refs.includes(file)) return
-      if (record.refs.length >= MAX_REFS) throw new Error(`MiniMax H3 Image takes up to ${MAX_REFS + 1} pictures, and the beat frame is always first.`)
+      if (record.refs.length >= cap) {
+        throw new Error(generating
+          ? `${lim.label} takes up to ${lim.maxRefs} reference pictures.`
+          : `${lim.label} takes up to ${lim.maxRefs} pictures, and the guide frame is always first.`)
+      }
       record.refs.push(file)
     })
   }
@@ -532,8 +560,13 @@ export class LookDev {
     let prompt = String(out?.prompt || '').trim()
     if (!prompt) throw new Error('The writer gave no prompt back. Try again.')
     const record = this.record(this._getFilm(filmId), beatId) || {}
+    const generating = record.mode === 'generate'
     const stack = collectLoraStack({ extraLoras: record.loras || [], loraLibrary: this.loraLibrary() })
     prompt = applyTriggerLedger(prompt, buildTriggerLedger(stack)).prompt
+    if (!generating && !/<Picture 1>/i.test(prompt)) {
+      prompt = `<Picture 1> keeps its exact composition, camera angle, framing, character positions and staging; do not copy its grey viewport materials or flat viewport light. ${prompt}`
+    }
+    if (record.cinema?.length) prompt = withSetups(prompt, record.cinema)
     const lookDna = out.look_summary
       ? { summary: String(out.look_summary).trim(), palette: (out.palette || []).slice(0, 6), lighting: String(out.lighting || '').trim(), materials: String(out.materials || '').trim(), updatedAt: now() }
       : null
@@ -545,7 +578,7 @@ export class LookDev {
       if (lookDna) rec.lookDna = lookDna
       if (Array.isArray(out.ref_roles)) {
         const refs = rec.refs || []
-        const offset = rec.mode === 'generate' ? 1 : 2
+        const offset = generating ? 1 : 2
         rec.refRoles = { ...(rec.refRoles || {}) }
         for (const r of out.ref_roles) {
           const idx = Number(String(r.tag || '').match(/(\d+)/)?.[1]) - offset
@@ -553,7 +586,17 @@ export class LookDev {
         }
       }
     })
-    return { prompt, lookDna, warnings: Array.isArray(out.warnings) ? out.warnings.filter(Boolean).map(String) : [] }
+    const postWarnings = []
+    const picCount = (record.refs?.length || 0) + (generating ? 0 : 1)
+    for (let k = 1; k <= picCount; k++) {
+      if (!new RegExp(`<Picture ${k}>`, 'i').test(prompt)) postWarnings.push(`<Picture ${k}> is attached but the prompt doesn't name it.`)
+    }
+    if (!generating && /\b(?:3d render|cgi render|viewport|clay|grey mannequin|gray mannequin|low[- ]poly|wireframe)\b/i.test(prompt)) {
+      postWarnings.push('The prompt mentions 3D/clay/viewport words — H3 Image may draw them instead of a photoreal frame.')
+    }
+    const negs = prompt.replace(/\bno (?:text|labels|markers|watermark)\b/gi, '').match(/\b(?:no|without|avoid)\s+[a-z][a-z -]{2,30}/gi)
+    if (negs?.length) postWarnings.push(`Image models show the nouns you name — prefer positive wording over "${negs[0].trim()}".`)
+    return { prompt, lookDna, warnings: [...(Array.isArray(out.warnings) ? out.warnings.filter(Boolean).map(String) : []), ...postWarnings] }
   }
 
   // The writer from Settings → Prompt writer looks at the beat's pictures (the Blender frame first, then the
@@ -630,6 +673,45 @@ export class LookDev {
     })).filter((v) => v.prompt)
     if (!variants.length) throw new Error('The writer gave no variants back. Try again.')
     return { variants, engine }
+  }
+
+  // Quick image-prompt craft tools under Step 2: apply the director's note to the current draft, Tighten,
+  // Enrich, or Distill — keeping every <Picture N> label, LoRA trigger and Cinema phrase intact.
+  async craftPrompt(filmId, beatId, { tool = 'note', note = '', engine = 'local', model } = {}) {
+    const film = this._getFilm(filmId)
+    const row = this.rowOf(film, beatId)
+    const view = this.beatView(film, row)
+    const prompt = String(view.prompt || '').trim()
+    if (!prompt) throw new Error('Write the prompt first.')
+    const tasks = {
+      tighten: 'Shorten this image prompt by about a third. Cut repetition and weak modifiers first; keep every concrete visual fact, material, light cue and reference label.',
+      enrich: 'Deepen this image prompt with specific, photographable detail: light direction and quality, lens behaviour, surface texture, fabric weave, skin detail and atmosphere. Enrich, do not pad.',
+      distill: 'Strip this image prompt to its strongest core in the fewest words that still carry every critical subject, composition, light and material fact.',
+      note: note.trim()
+        ? `Apply this director's note to the image prompt and change nothing else: "${note.trim()}".`
+        : ''
+    }
+    const task = tasks[tool]
+    if (!task) throw new Error('Write the director’s note first.')
+    const { content, imageObjs } = await this._lookContext(film, row, view, { engine })
+    const user = `${content}\n\nTASK: ${task}\n\nAnswer with JSON only: {"prompt": "the full edited image prompt", "warnings": []}. Keep every <Picture N> label and every LoRA trigger word exactly as written.`
+    const system = `You edit image-generation prompts inside Techlit Studio. Make only the edit asked for; keep the subject, composition, place, light, style and every <Picture N> label and LoRA trigger word.`
+    let out
+    if (this.harness.isHarness(engine)) out = await this.harness.harnessJson({ engine, model, system, user, schema: REFINE_SCHEMA, images: imageObjs })
+    else {
+      const { name } = await this.writer.localWriterModel(model, { needsEyes: 'look at the beat’s pictures' })
+      out = await this.writer.localChat({ model: name, system, messages: [{ role: 'user', content: user, images: imageObjs.map((im) => im.data) }], schema: REFINE_SCHEMA, temperature: 0.4, ctx: 16384, maxTokens: 2000 })
+    }
+    return { ...this._saveRefined(filmId, beatId, out, prompt, `craft: ${tool}`), engine }
+  }
+
+  // Turns a film, director or plain-words description into name-free look language for an external project.
+  async externalLookbook(filmId, source, { engine = 'local', model } = {}) {
+    if (!this._isExternal(filmId)) throw new Error('Lookbooks on external projects are made here; film lookbooks live in the film’s own setup.')
+    const s = String(source || '').trim()
+    if (!s) throw new Error('Name a look or describe it in a few words.')
+    const book = await this.lookbookFn({ engine, model }, { source: s })
+    return this.updateExternal(filmId, { lookbook: book })
   }
 
   // Copy an approved beat's Look DNA, Cinema setups, look LoRAs and shared references onto the other beats of its
@@ -722,7 +804,7 @@ export class LookDev {
   async _run(filmId, beatId, { mode, model, prompt, refs, view, run }) {
     try {
       const film = this._getFilm(filmId)
-      const created = await this.images().create({ mode, model, prompt, aspect: film.aspect || '16:9', keepAspect: mode === 'edit', megapixels: view.megapixels, count: view.count, seed: view.seed, loras: view.loras, refs, name: `${film.name} ${beatId} look`, tag: `lookdev:${filmId}` })
+      const created = await this.images().create({ mode, model, prompt, negative: view.negative || undefined, steps: view.steps || undefined, cfg: view.cfg ?? undefined, aspect: film.aspect || '16:9', keepAspect: mode === 'edit', megapixels: view.megapixels, count: view.count, seed: view.seed, loras: view.loras, refs, name: `${film.name} ${beatId} look`, tag: `lookdev:${filmId}` })
       run.currentImageId = created.id
       let result = created
       while (!run.cancel && !['success', 'error', 'cancelled'].includes(result.status)) {
@@ -737,7 +819,7 @@ export class LookDev {
       if (result.status !== 'success' || !files.length) throw new Error(result.error || 'The image model returned no picture.')
       const row = this.rowOf(this._getFilm(filmId), beatId)
       const fingerprint = this._fingerprintOf(this._getFilm(filmId), row)
-      const items = files.map((file) => ({ file, sha256: sha256(file), imageId: created.id, model: result.model || model, prompt, seed: result.seed ?? created.seed ?? null, megapixels: view.megapixels, loras: view.loras, refs: mode === 'edit' ? refs.slice(1) : refs, source: mode === 'edit' ? view.source : null, sourceFingerprint: fingerprint, createdAt: now() }))
+      const items = files.map((file) => ({ file, sha256: sha256(file), imageId: created.id, model: result.model || model, prompt, seed: result.seed ?? created.seed ?? null, megapixels: view.megapixels, loras: view.loras, refs: mode === 'edit' ? refs.slice(1) : refs, source: mode === 'edit' ? view.source : null, sourceFingerprint: fingerprint, negative: view.negative || '', steps: view.steps ?? null, cfg: view.cfg ?? null, createdAt: now() }))
       this.patchBeat(filmId, beatId, (record) => {
         record.history = [...(record.history || []), ...items].slice(-HISTORY_MAX)
         record.approved = null

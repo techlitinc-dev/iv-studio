@@ -12,17 +12,21 @@ boilerplate.
   - `src/service/lookbrief.js`: per-kind media and RefMod labels, Subject merge map with identity deduplication and
     backdrop exclusions, full LoRA stack (Pika + character + bible + shot), trigger ledger, adaptive precedence,
     rewrite invariant validation, and stack/mode/style clash checks.
-  - **LookDev:** picture role chips, director's note, all-reference vision (>6 references via a contact sheet),
-    structured Cinema + lookbook + stacked H3 Image LoRAs, Look DNA with palette swatches, prompt history and
-    **Undo writer**, **3 variants**, shot/scene **Lock look**, batch brief service/IPC, and a text-only Hermes warning.
-  - **External projects in LookDev:** `+ New external project…` in LookDev's project picker creates standalone
-    look-dev boards outside any film (`data/lookdev-external.json`), with two starting modes:
-    **Edit guide image / video frame** (drop an image or scrub a video 0–100%) and **Generate new from words**
-    (no guide required). Pick any ready **image model and checkpoint** (MiniMax H3 Image, Flux, Krea, Qwen,
-    ChatGPT Images, GPT Image…), set picture roles, refine with Hermes, generate, approve, and hand off to Create
-    via **Use as first frame** or **Send as reference**. External writes flush to disk before the view is read
-    and every UI action reloads the board, so new items appear immediately; renaming or changing the guide stales
+  - **LookDev page:** dynamic image-model header badge; picture role chips; director's note with **Apply note**,
+    **Tighten**, **Enrich**, **Distill** craft tools; writer-named **Write / refine with Hermes** button; **3 variants**;
+    **Undo writer** with prompt history; Look DNA with palette swatches; shot/scene **Lock look**; all-reference
+    vision (>6 via contact sheet); deterministic post-pass (restores `<Picture 1>` composition lock and Cinema
+    phrases; warns on unused `<Picture N>`, clay/viewport words, negative phrasing, and text-only Hermes models).
+  - **External projects & multi-model LookDev:** `+ New external project…` creates standalone boards outside any
+    film (`data/lookdev-external.json`) with **Edit guide image / video frame** (0–100% scrub) and **Generate new
+    from words** modes, plus auto-brief on guide upload, project look notes, and a **Make lookbook** builder. Any
+    ready **image model and checkpoint** (MiniMax H3 Image, Flux, Krea, Qwen, ChatGPT Images, GPT Image…) can run
+    with family-matched LoRAs (switching models clears old LoRAs and warns on mismatches), family-aware reference
+    caps, and **negative prompt / steps / CFG** controls where supported. Renaming or changing the guide stales
     earlier generations.
+  - **LookDev → Create handoff:** approved frames carry **Look DNA** onto Create's "Your shot" card (both **Use as
+    first frame** and **Send as reference**). The Progress tab has **Brief scene with writer** (batch briefs) and
+    **Send frames → Create** (2–6 approved beat frames handed off as one-take `H3Keyframes` for transition writing).
   - **Create → Video:** `previs` / `role` / `roleHint` preserved into requests and approvals, real `<Video N>` previs
     rewrite with extracted frames, picture role chips and RefMod role/note fields, and an always-available multimodal
     **Enhance with …** diff (**Use this prompt / Dismiss**) across Text, Frames, Continue, and every References mix.
@@ -36,12 +40,15 @@ boilerplate.
     policy badges, `Briefing…` status, and an **As approved vs As rendered** diff.
   - **Installer:** `install.sh --recommended-loras` (`download-models.mjs --loras`) installs the pinned 8-LoRA H3
     shelf; `--hermes-setup` runs `hermes setup` + `hermes model` with vision-model guidance.
-  - **Verification:** `npm run build` passes; all 668 preload IPC channels have main handlers; `npm run test:all`
-    passes **132/134** test files, including new `test/lookbrief.mjs` and `test/imageenhance.mjs` plus expanded
-    `lookdev`, `promptenhance`, `preflight`, `create-setups`, and `renderqueue` suites (`credits` and `muse` fail
+  - **Verification:** `npm run build` passes; all 670 preload IPC channels have main handlers; `npm run test:all`
+    passes **132/134** test files, including `test/lookbrief.mjs`, `test/imageenhance.mjs`, and expanded `lookdev`
+    (16 checks), `promptenhance`, `preflight`, `create-setups`, and `renderqueue` suites (`credits` and `muse` fail
     identically on untouched `main`).
-- **Remaining future work (Phase 5 UI):** "From your shelf" LoRA stack suggestions, the multi-beat `H3Keyframes`
-  handoff UI, and a Progress-view batch-brief button (`lookdev:briefBeats` service and IPC are already in place).
+- **Remaining future work:** "From your shelf" LoRA stack suggestions (§8.3); one-click confirmation of
+  Hermes-suggested `auto` roles; passing Create's Cinema chips and the Pika adapter into `buildLookBrief` in `main`;
+  writing `refMap` roles back into Create's media tray; Seedance/LTX-specific render-time enhancer dialects; a
+  queue-level "approved text only" override; Hermes LoRA weight-change diffs; and full cross-shot `continuityCheck`
+  in the overnight preflight.
 
 ---
 

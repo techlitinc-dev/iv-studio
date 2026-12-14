@@ -513,7 +513,7 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
     if (!list.length) return
     const added = await Promise.all(list.map(async (m) => ({ ...m, info: await window.ivstudio.media.probe(m.path).catch(() => null) })))
     setForm((f) => {
-      const limit = f.mode === 'frames' ? 2 : f.mode === 'continue' ? 1 : 12
+      const limit = f.mode === 'frames' ? (f.keyframes ? 6 : 2) : f.mode === 'continue' ? 1 : 12
       return { ...f, media: [...(f.mode === 'continue' ? [] : f.media), ...added].slice(0, limit) }
     })
   }
@@ -560,13 +560,17 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
       kind: m.kind,
       path: m.file || m.path,
       ...(m.softMouth ? { softMouth: true } : {}),
-      ...(m.roleHint ? { roleHint: m.roleHint } : {})
+      ...(m.roleHint ? { roleHint: m.roleHint } : {}),
+      ...(m.role ? { role: m.role } : {}),
+      ...(m.previs ? { previs: true } : {}),
+      ...(m.lookdev ? { lookdev: m.lookdev } : {})
     }))
     setForm((f) => ({
       ...f,
       projectId,
       projectName,
       mode: asked?.mode || q.mode,
+      keyframes: q.keyframes || null,
       engine: asked?.engine || q.engine || 'h3',
       variant: q.variant || 'h3',
       fast: q.fast || false,
@@ -661,27 +665,43 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
     addLora(incomingLora)
     clearIncomingLora?.()
   }, [incomingLora])
-  // a picture from Create -> Image (Use in a shot): the shot opens on it, as its first frame
+  // a picture from Create -> Image or LookDev (Use as first frame): the shot opens on it, as its first frame
   useEffect(() => {
     if (!incomingPicture) return
-    set({ mode: 'frames', media: [] })
-    addFiles([{ kind: 'picture', path: incomingPicture }])
+    const file = typeof incomingPicture === 'string' ? incomingPicture : incomingPicture.file
+    const lookDna = typeof incomingPicture === 'object' ? incomingPicture.lookDna : null
+    if (!file) return clearIncomingPicture?.()
+    set({ mode: 'frames', media: [], keyframes: null })
+    addFiles([{ kind: 'picture', path: file, ...(lookDna ? { lookdev: { file, lookDna } } : {}) }])
     clearIncomingPicture?.()
   }, [incomingPicture])
 
-  // a LookDev picture (Send as reference): appended to the references, the rest of the form stays as it is.
-  // Text mode becomes References (pictures need a mode that takes them); Frames/Continue keep their meaning.
+  // a LookDev picture (Send as reference) or a shot's approved LookDev frames (one-take keyframes):
+  // appended with LookDev provenance and Look DNA; the rest of the form stays as it is.
   useEffect(() => {
     if (!incomingLookdev) return
-    if (formNow.current.mode === 'frames' || formNow.current.mode === 'continue') {
+    const payload = typeof incomingLookdev === 'string' ? { files: [incomingLookdev] } : incomingLookdev
+    const files = payload.files || (payload.file ? [payload.file] : [])
+    if (!files.length) return clearIncomingLookdev?.()
+    const isKeyframes = Array.isArray(payload.files) && payload.files.length >= 2 && payload.keyframes
+    if (!isKeyframes && (formNow.current.mode === 'frames' || formNow.current.mode === 'continue')) {
       notify('The LookDev picture was not attached — Create is in Frames or Continue mode. Switch to References to use it.', 'info')
       clearIncomingLookdev?.()
       return
     }
-    const info = window.ivstudio.media.probe(incomingLookdev).catch(() => null)
-    setForm((f) => ({ ...f, mode: f.mode === 'text' ? 'reference' : f.mode, media: [...f.media, { kind: 'picture', path: incomingLookdev, lookdev: { file: incomingLookdev }, role: 'look_frame', roleHint: 'approved look development frame: final character appearance, environment, materials, lighting and colour palette' }].slice(0, 12) }))
-    Promise.resolve(info).then((i) => i && setForm((cur) => ({ ...cur, media: cur.media.map((m) => (m.path === incomingLookdev ? { ...m, info: i } : m)) })), () => {})
-    notify('LookDev picture added as a reference. Approve the setup again to render with it.', 'info')
+    const roleHint = isKeyframes
+      ? 'approved look development keyframe: match its exact character appearance, environment, materials, lighting and colour palette at this frame position'
+      : 'approved look development frame: final character appearance, environment, materials, lighting and colour palette'
+    const items = files.map((file) => ({ kind: 'picture', path: file, lookdev: { file, ...(payload.lookDna ? { lookDna: payload.lookDna } : {}) }, role: 'look_frame', roleHint }))
+    Promise.all(items.map((m) => window.ivstudio.media.probe(m.path).catch(() => null))).then((infos) => {
+      setForm((f) => ({
+        ...f,
+        mode: isKeyframes ? 'frames' : f.mode === 'text' ? 'reference' : f.mode,
+        ...(isKeyframes ? { keyframes: payload.keyframes } : {}),
+        media: [...(isKeyframes ? [] : f.media), ...items.map((m, i) => ({ ...m, ...(infos[i] ? { info: infos[i] } : {}) }))].slice(0, 12)
+      }))
+    })
+    notify(isKeyframes ? `${files.length} approved LookDev frames attached as one-take keyframes — press Enhance with writer to direct the transitions.` : 'LookDev picture added as a reference. Approve the setup again to render with it.', 'info')
     clearIncomingLookdev?.()
   }, [incomingLookdev])
 
@@ -1835,6 +1855,23 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
               <dt>Voice line</dt>
               <dd>{form.voiceLine ? base(form.voiceLine) : 'None'}</dd>
             </div>
+            {(() => {
+              const dna = form.media.find((m) => m.lookdev?.lookDna)?.lookdev?.lookDna
+              if (!dna) return null
+              return (
+                <div>
+                  <dt>Look DNA</dt>
+                  <dd>
+                    {!!dna.palette?.length && (
+                      <span className="ld-swatches" style={{ marginRight: 6 }}>
+                        {dna.palette.map((c) => <i key={c} className="ld-swatch" style={{ background: c }} title={c} />)}
+                      </span>
+                    )}
+                    <span className="small dim">{[dna.summary, dna.lighting].filter(Boolean).join(' · ') || 'From Look Development'}</span>
+                  </dd>
+                </div>
+              )
+            })()}
             {r ? (
               <>
                 <div>

@@ -118,7 +118,7 @@ function StatCard({ label, done, total, onClick, active }) {
   )
 }
 
-function ProgressView({ films, filmId, onFilm, acts, onOpenBeat }) {
+function ProgressView({ films, filmId, onFilm, acts, onOpenBeat, onBriefScene, onSendKeyframes, busy }) {
   const [actId, setActId] = useState('all')
   const [needsWork, setNeedsWork] = useState(false)
   const [stage, setStage] = useState(null) // a summary card picked: show only shots lagging at that stage
@@ -184,6 +184,9 @@ function ProgressView({ films, filmId, onFilm, acts, onOpenBeat }) {
                   <span className="small">{scene.heading}</span>
                   <ProgressBar done={counts.sent} total={counts.total} />
                   <span className="mono small dim">frames {counts.frame}/{counts.total} · looks {counts.generated}/{counts.total} · approved {counts.approved}/{counts.total} · sent {counts.sent}/{counts.total}</span>
+                  <button className="link-btn mono small" disabled={!!busy || !beats.some((b) => b.source)} title="Have the prompt writer look at each beat's guide frame and references in this scene and write its look prompt" onClick={() => onBriefScene(scene)}>
+                    Brief scene with writer
+                  </button>
                 </div>
                 {shots.map((shot, i) => (
                   <div className="ld-prog-shot" key={shot.shotId}>
@@ -201,6 +204,11 @@ function ProgressView({ films, filmId, onFilm, acts, onOpenBeat }) {
                     <StepChips steps={shot.steps} />
                     <span className={`ld-status ${videoDone(shot.video) ? 'ld-ready' : shot.video === 'error' ? 'ld-error' : shot.video === 'rendering' || shot.video === 'finishing' ? 'ld-generating' : ''}`}>{VIDEO_LABEL[shot.video] || shot.video}</span>
                     <span className={`ld-status ${upDone(shot.video) ? 'ld-ready' : ''}`}>upscale {upDone(shot.video) ? 'done' : '—'}</span>
+                    {shot.beats.filter((b) => b.approvedFile && !b.stale).length >= 2 && (
+                      <button className="link-btn mono small" disabled={!!busy} title="Send this shot's approved LookDev frames (2–6) to Create as one-take keyframes in beat order" onClick={() => onSendKeyframes(shot)}>
+                        Send frames → Create
+                      </button>
+                    )}
                     <button className="link-btn mono small" disabled={!shot.beats.length} onClick={() => onOpenBeat(shot.beats[0].beatId)}>Open</button>
                   </div>
                 ))}
@@ -343,8 +351,8 @@ function ZoomViewer({ beat, index, onIndex, onClose, act, filmId, off, onSend })
   )
 }
 
-// The beat's form, in Create → Image's own steps and pieces (create-step, StepHead, the refs tray, the LoRA
-// tray, the shot card): the beat frame is <Picture 1>, extra references follow, MiniMax H3 Image edits.
+// The beat/item form, in Create → Image's own steps and pieces: in Edit mode the guide frame is <Picture 1>
+// (extra references follow); in Generate mode all pictures are references. Any ready image family can run it.
 function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSend, onSendRef }) {
   const [promptDraft, setPromptDraft] = useState(null)
   const [picking, setPicking] = useState(false)
@@ -355,7 +363,13 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
   const [proposal, setProposal] = useState(null)
   const [variants, setVariants] = useState(null)
   const [zoomed, setZoomed] = useState(false)
+  const [more, setMore] = useState(false)
+  const [writerEngine, setWriterEngine] = useState('local')
   const [yours, , reloadYours] = useYours()
+  useEffect(() => {
+    window.ivstudio.prompts.status().then((s) => setWriterEngine(s?.engine || 'local'), () => {})
+  }, [])
+  const writerLabel = { hermes: 'Hermes', claude: 'Claude', codex: 'ChatGPT' }[writerEngine] || 'writer'
   useEffect(() => {
     setPromptDraft(null)
     setNoteDraft(null)
@@ -392,8 +406,9 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
     if (!beat.source) act(() => L().setSource(filmId, beat.beatId, files[0])).then(() => addRefs(files.slice(1)))
     else addRefs(files)
   }
-  // The writer from Settings → Prompt writer (Hermes when that's the choice) looks at the beat frame and the
-  // references, and rewrites the prompt for a more realistic frame. It saves the beat's prompt itself.
+  // The writer from Settings → Prompt writer (Hermes when that's the choice) looks at the guide frame and the
+  // references and proposes a finished-look prompt. The service saves it with prompt history for Undo and
+  // shows the before/after diff here.
   const WRITER_NAMES = { hermes: 'Hermes', claude: 'Claude', codex: 'ChatGPT', local: 'The prompt writer' }
   const refine = async () => {
     setRefining(true)
@@ -427,6 +442,19 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
       notify(`Look locked across ${r.updated} other beat${r.updated === 1 ? '' : 's'} in this ${scope}.`, 'info')
     } catch (e) {
       notify(e.message)
+    }
+  }
+  const craft = async (tool) => {
+    setRefining(true)
+    try {
+      const before = prompt
+      const out = await L().craftPrompt(filmId, beat.beatId, { tool, note: noteDraft ?? beat.note })
+      setPromptDraft(null)
+      setProposal({ before, after: out.prompt, warnings: out.warnings || [] })
+    } catch (e) {
+      notify(e.message)
+    } finally {
+      setRefining(false)
     }
   }
   const changeCinema = (next) => {
@@ -519,17 +547,25 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
                 {beat.customPrompt && <button className="link-btn mono small" disabled={off} onClick={() => act(() => L().updateBeat(filmId, beat.beatId, { prompt: null }), 'Back to the default prompt.')}>Reset</button>}
                 {beat.canUndo && <button className="link-btn mono small" disabled={off || refining} title="Go back to the prompt before the last writer pass" onClick={() => act(async () => { await L().undoPrompt(filmId, beat.beatId); setPromptDraft(null); setProposal(null) }, 'Back to the earlier prompt.')}>Undo writer</button>}
                 <button className="link-btn mono small" disabled={refining || off || (!generating && !beat.source)} title="Three versions — Faithful to previz, Cinematic light, Texture & lens" onClick={makeVariants}>3 variants</button>
-                <button className="link-btn mono small" disabled={refining || off || (!generating && !beat.source)} title="The writer from Settings → Prompt writer (Hermes when that's the choice) looks at the pictures and rewrites the prompt for the final look" onClick={refine}>{refining ? 'The writer is looking…' : 'Write / refine with writer'}</button>
+                <button className="link-btn mono small" disabled={refining || off || (!generating && !beat.source)} title="The writer from Settings → Prompt writer (Hermes when that's the choice) looks at the pictures and rewrites the prompt for the final look" onClick={refine}>{refining ? 'The writer is looking…' : `Write / refine with ${writerLabel}`}</button>
               </span>
             </span>
-            <input
-              value={noteDraft ?? beat.note}
-              disabled={off || refining}
-              placeholder="Optional director's note — e.g. 'wet asphalt, warm tungsten inside the shelter, keep the yellow raincoat'"
-              aria-label="Director's note"
-              onChange={(e) => setNoteDraft(e.target.value)}
-              onBlur={() => noteDraft !== null && noteDraft !== beat.note && save({ note: noteDraft })}
-            />
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                style={{ flex: 1, minWidth: 220 }}
+                value={noteDraft ?? beat.note}
+                disabled={off || refining}
+                placeholder="Optional director's note — e.g. 'wet asphalt, warm tungsten inside the shelter, keep the yellow raincoat'"
+                aria-label="Director's note"
+                onChange={(e) => setNoteDraft(e.target.value)}
+                onBlur={() => noteDraft !== null && noteDraft !== beat.note && save({ note: noteDraft })}
+                onKeyDown={(e) => e.key === 'Enter' && (noteDraft ?? beat.note)?.trim() && !refining && !off && craft('note')}
+              />
+              <button className="btn btn-small" disabled={off || refining || !(noteDraft ?? beat.note)?.trim() || !prompt.trim()} title="Apply the director's note to the current prompt" onClick={() => craft('note')}>Apply note</button>
+              <button className="btn btn-small" disabled={off || refining || !prompt.trim()} title="Shorter by about a third, every visual fact kept" onClick={() => craft('tighten')}>Tighten</button>
+              <button className="btn btn-small" disabled={off || refining || !prompt.trim()} title="More specific light, lens, texture and atmosphere" onClick={() => craft('enrich')}>Enrich</button>
+              <button className="btn btn-small" disabled={off || refining || !prompt.trim()} title="Just the strongest core in the fewest words" onClick={() => craft('distill')}>Distill</button>
+            </div>
             {beat.lookDna && (
               <div className="ld-look-dna small">
                 {!!beat.lookDna.palette?.length && (
@@ -607,6 +643,9 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
               })}
               <button className="lora-add" disabled={off} onClick={() => setPicking(true)}>+ Add LoRA</button>
             </div>
+            {beat.loras.some((l) => loraInfo(l.name)?.family && loraInfo(l.name).family !== fam?.id) && (
+              <p className="small pink">Some attached LoRAs are marked for a different model family than {fam?.label}. Switching the model clears them; take off any that don't belong.</p>
+            )}
             {picking && <LoraPicker family={fam?.id || 'h3image'} notify={notify} go={go} onClose={() => setPicking(false)} onPick={addLora} />}
           </section>
 
@@ -615,7 +654,15 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
             <div className="create-grid" style={{ marginBottom: 10 }}>
               <div className="create-field">
                 <span className="create-label mono">Image model</span>
-                <select value={fam?.id || 'h3image'} disabled={off} onChange={(e) => save({ family: e.target.value })}>
+                <select
+                  value={fam?.id || 'h3image'}
+                  disabled={off}
+                  onChange={(e) => {
+                    const hadLoras = beat.loras.length > 0
+                    save({ family: e.target.value })
+                    if (hadLoras) notify('Model changed — cleared the previous model’s LoRAs. Pick LoRAs for the new model.', 'info')
+                  }}
+                >
                   {families.map((f) => <option key={f.id} value={f.id}>{f.label}{!f.edit ? ' (generate only)' : ''}</option>)}
                 </select>
               </div>
@@ -653,6 +700,32 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
                 </div>
               </div>
             </div>
+            <div className={`more-settings ${more ? 'open' : ''}`}>
+              <button type="button" className="more-settings-toggle mono" onClick={() => setMore(!more)} aria-expanded={more}>
+                {more ? '−' : '+'} More: {fam?.noNegative === false ? 'negative prompt, steps, CFG' : 'steps, CFG'}
+                <span className="dim">{[beat.negative && 'negative', beat.steps && `${beat.steps} steps`, beat.cfg != null && `CFG ${beat.cfg}`].filter(Boolean).join(' · ')}</span>
+              </button>
+              {more && (
+                <div className="more-settings-body">
+                  {fam?.noNegative === false && (
+                    <div className="create-field">
+                      <span className="create-label mono">Negative prompt</span>
+                      <input value={beat.negative} placeholder="What to keep out (used when CFG is above 1)" disabled={off} onChange={(e) => save({ negative: e.target.value })} />
+                    </div>
+                  )}
+                  <div className="create-grid">
+                    <div className="create-field">
+                      <span className="create-label mono">Steps</span>
+                      <input type="number" min={1} max={100} value={beat.steps ?? ''} placeholder={fam?.steps ? `${fam.steps} (default)` : 'Model default'} disabled={off} onChange={(e) => save({ steps: e.target.value === '' ? null : Number(e.target.value) })} />
+                    </div>
+                    <div className="create-field">
+                      <span className="create-label mono">CFG</span>
+                      <input type="number" min={0} max={20} step={0.1} value={beat.cfg ?? ''} placeholder={fam?.cfg != null ? `${fam.cfg} (default)` : 'Model default'} disabled={off} onChange={(e) => save({ cfg: e.target.value === '' ? null : Number(e.target.value) })} />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </section>
         </div>
 
@@ -679,7 +752,7 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
             </div>
             <div>
               <dt>Size</dt>
-              <dd>about {beat.megapixels} MP, the film’s shape</dd>
+              <dd>about {beat.megapixels} MP · {beat.aspect || '16:9'}</dd>
             </div>
             <div>
               <dt>Makes</dt>
@@ -696,11 +769,11 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
       <section className="audio-section image-gallery">
         <div className="audio-section-head">
           <h2>
-            This beat’s pictures <span className="count">{beat.history.length}</span>
+            {beat.external ? 'This item’s pictures' : 'This beat’s pictures'} <span className="count">{beat.history.length}</span>
           </h2>
           <span className="small dim">Nothing is deleted — any picture can be a reference for the next run.</span>
         </div>
-        {!beat.history.length && <p className="small dim">No pictures yet. Upload the beat frame, write what it becomes, and make them.</p>}
+        {!beat.history.length && <p className="small dim">{generating ? 'No pictures yet. Describe the frame, write the prompt, and make pictures.' : 'No pictures yet. Add the guide frame, write what it becomes, and make pictures.'}</p>}
         {!!beat.history.length && (
           <div className="image-thumbs ld-history">
             {beat.history.map((h, i) => (
@@ -736,7 +809,7 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
                   {beat.external ? 'Use as first frame' : 'Send to video'}
                 </button>
               </div>
-              {beat.sentAt && <p className="small dim">Sent to video — this picture opens the shot in Create.</p>}
+              {beat.sentAt && <p className="small dim">{beat.external ? 'Sent to Create as the first frame.' : 'Sent to video — this picture opens the shot in Create.'}</p>}
             </div>
           </div>
         )}
@@ -758,6 +831,8 @@ export default function LookDev({ notify, filmShotToCreate, pictureToShot, go, o
   const [newProjectName, setNewProjectName] = useState(null)
   const [guideAt, setGuideAt] = useState(0.1)
   const [titleDraft, setTitleDraft] = useState(null)
+  const [lookDraft, setLookDraft] = useState(null)
+  const [bookSource, setBookSource] = useState('')
 
   const refreshExternal = () => L().listExternal().then(setExternalProjects, () => {})
 
@@ -800,9 +875,15 @@ export default function LookDev({ notify, filmShotToCreate, pictureToShot, go, o
     setGuideAt(beat?.sourceVideo?.at ?? 0.1)
     setTitleDraft(null)
   }, [beat?.beatId, beat?.sourceVideo?.at])
+  useEffect(() => {
+    setLookDraft(null)
+    setBookSource('')
+  }, [filmId])
   const running = !!view?.running
   const isExternal = !!view?.external
   const items = isExternal ? view.acts[0]?.scenes[0]?.shots[0]?.beats || [] : []
+  const headerFam = (status?.families || []).find((f) => f.id === (beat?.family || 'h3image'))
+  const readyCount = (status?.families || []).length
 
   async function act(fn, success = null) {
     setBusy('work')
@@ -828,14 +909,47 @@ export default function LookDev({ notify, filmShotToCreate, pictureToShot, go, o
     const [file] = await window.ivstudio.files.pick('guide').catch((e) => (notify(e.message), []))
     if (!file) return
     await L().addExternalItem(filmId, { file })
+    const v = await L().get(filmId)
+    const added = v.acts[0].scenes[0].shots[0].beats.at(-1)
+    if (added?.source && !added.customPrompt) {
+      notify('Guide added — the writer is drafting the first look prompt…', 'info')
+      try {
+        await L().refinePrompt(filmId, added.beatId, {})
+      } catch {
+        // the writer may not be set up yet; the board is ready for a manual pass
+      }
+    }
   }, 'Added to the external project.')
+  const briefScene = (scene) => act(async () => {
+    const ids = scene.shots.flatMap((s) => s.beats).filter((b) => b.source).map((b) => b.beatId)
+    if (!ids.length) return notify('Upload guide frames for this scene’s beats first.')
+    const res = await L().briefBeats(filmId, ids, {})
+    const okCount = res.filter((r) => r.ok).length
+    const failed = res.filter((r) => !r.ok)
+    if (failed.length) notify(`Briefed ${okCount} of ${ids.length} beats — ${failed[0].error}`, 'info')
+  }, `Briefed the scene's beats with the writer.`)
+  const sendKeyframes = (shot) => act(async () => {
+    const frames = shot.beats
+      .map((b, i) => ({ beat: b, index: i }))
+      .filter(({ beat: b }) => b.approvedFile && !b.stale)
+      .slice(0, 6)
+    if (frames.length < 2) return
+    const span = Math.max(1, Number(shot.seconds) || frames.at(-1).beat.to || frames.length * 2)
+    const positions = frames.map(({ beat: b }, i) => (i === 0 ? 0 : i === frames.length - 1 ? Math.round(span * 24) : Math.round(((b.from + b.to) / 2) * 24)))
+    lookdevRefToCreate?.({
+      files: frames.map(({ beat: b }) => b.approvedFile),
+      keyframes: { positions },
+      lookDna: frames.find(({ beat: b }) => b.lookDna)?.lookDna || null
+    })
+  }, `Sent ${shot.beats.filter((b) => b.approvedFile && !b.stale).length} approved frames to Create as one-take keyframes.`)
   const sendToVideo = (target) => act(async () => {
     const used = await L().useImage(filmId, target.beatId)
     if (target.external) {
-      pictureToShot(used.file)
+      pictureToShot({ file: used.file, lookDna: target.lookDna || null })
       return
     }
     const request = await P().createRequest(filmId, used.shotId)
+    if (target.lookDna && request?.request?.media?.[0]) request.request.media[0].lookdev = { file: used.file, lookDna: target.lookDna }
     filmShotToCreate(request)
   }, isExternal ? 'The approved look-dev frame opens in Create as the first frame.' : 'The approved picture opens this shot in Create.')
 
@@ -852,8 +966,11 @@ export default function LookDev({ notify, filmShotToCreate, pictureToShot, go, o
             {externalProjects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.count})</option>)}
           </optgroup>
         </select></label>
-        <span className={`ld-status ${status?.ready ? 'ld-ready' : 'ld-error'}`} title={status && !status.ready ? [...status.missing, status.editNote].filter(Boolean).join('; ') : 'MiniMax H3 Image'}>
-          MiniMax H3 Image{status ? (status.ready ? ' · ready' : ' · not ready') : ''}
+        <span
+          className={`ld-status ${headerFam?.models?.length ? 'ld-ready' : readyCount ? 'ld-ready' : 'ld-error'}`}
+          title={headerFam && !headerFam.models?.length ? headerFam.editNote || `${headerFam.label} isn't set up yet` : `${readyCount} image model${readyCount === 1 ? '' : 's'} ready`}
+        >
+          {status ? (headerFam?.models?.length ? `${headerFam.label} · ready` : readyCount ? `${readyCount} image models ready` : 'No image model ready') : 'Checking image models…'}
         </span>
         <span className="sb-spacer" />
         {!isExternal && (
@@ -921,6 +1038,32 @@ export default function LookDev({ notify, filmShotToCreate, pictureToShot, go, o
           >
             Delete project
           </button>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', flexBasis: '100%' }}>
+            <span className="mono small dim">Project look</span>
+            <input
+              style={{ flex: 1, minWidth: 180 }}
+              value={lookDraft ?? view.lookNotes ?? ''}
+              placeholder="Overall look notes — e.g. 'moody naturalism, teal shadows, warm skin'"
+              aria-label="Project look notes"
+              onChange={(e) => setLookDraft(e.target.value)}
+              onBlur={() => lookDraft !== null && lookDraft !== (view.lookNotes || '') && act(() => L().updateExternal(filmId, { lookNotes: lookDraft }))}
+            />
+            <input
+              style={{ flex: 1, minWidth: 180 }}
+              value={bookSource}
+              placeholder="Or name a look / film feel to make a lookbook…"
+              aria-label="Lookbook source"
+              onChange={(e) => setBookSource(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && bookSource.trim() && act(() => L().externalLookbook(filmId, bookSource))}
+            />
+            <button className="btn btn-small" disabled={!!busy || !bookSource.trim()} onClick={() => act(() => L().externalLookbook(filmId, bookSource), 'Lookbook saved to this project.')}>Make lookbook</button>
+          </div>
+          {view.lookbook && (
+            <p className="small dim" style={{ flexBasis: '100%', margin: 0 }}>
+              Lookbook: {Object.entries(view.lookbook.fields || {}).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join(' · ')}
+              <button className="link-btn mono small" style={{ marginLeft: 8 }} onClick={() => act(() => L().updateExternal(filmId, { lookbook: null }))}>Remove</button>
+            </p>
+          )}
         </div>
       )}
 
@@ -981,9 +1124,9 @@ export default function LookDev({ notify, filmShotToCreate, pictureToShot, go, o
 
       {view && !isExternal && tab === 'work' && <FilterBar acts={view.acts} beatId={beatId} onSelect={setBeatId} />}
       {view && !isExternal && tab === 'progress' ? (
-        <ProgressView films={films} filmId={filmId} onFilm={setFilmId} acts={view.acts} onOpenBeat={(id) => { setBeatId(id); setTab('work') }} />
+        <ProgressView films={films} filmId={filmId} onFilm={setFilmId} acts={view.acts} onOpenBeat={(id) => { setBeatId(id); setTab('work') }} onBriefScene={briefScene} onSendKeyframes={sendKeyframes} busy={busy} />
       ) : beat && status ? (
-        <BeatEditor filmId={filmId} beat={beat} status={status} running={running} busy={busy} act={act} notify={notify} go={go} onSend={() => sendToVideo(beat)} onSendRef={(file) => lookdevRefToCreate?.(file)} />
+        <BeatEditor filmId={filmId} beat={beat} status={status} running={running} busy={busy} act={act} notify={notify} go={go} onSend={() => sendToVideo(beat)} onSendRef={(file) => lookdevRefToCreate?.({ file, lookDna: beat.lookDna || null })} />
       ) : (
         <main className="ld-editor">
           {isExternal ? (
