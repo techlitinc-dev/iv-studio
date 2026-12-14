@@ -5,17 +5,22 @@
 #   3. a local ComfyUI in ~/ComfyUI (the render engine): ComfyUI at the version the app is tested with,
 #      torch at the pinned CUDA build, and the same node packs the app installs — Techlit Studio finds
 #      it by itself (Settings → ComfyUI) and starts it with its own venv Python
-#   4. Hermes, the agent the chat can run on (its official installer puts hermes-acp where the app looks)
+#   4. Hermes, the agent behind the chat and LookDev / Create prompt direction (its official installer puts
+#      hermes-acp where the app looks; pick a vision-capable model with `hermes model` so it sees your pictures)
 #   5. optional (--local-editor): the in-app Local ComfyUI editor — a CPU-only clone of RunPod ComfyUI
 #      (same version, node packs and mirrored 0-byte model list) for editing Muse Director workflows free
 #
 # The AI models are the one big thing this script does NOT fetch by default: the app downloads them itself
-# on first launch (Settings → Setup). Pass --models to pre-download them here (~60 GB, asked first).
+# on first launch (Settings → Setup). Pass --models to pre-download them here (~60 GB, asked first), and
+# --recommended-loras for the tested H3 LoRA shelf (~1.2 GB: Camera Motion, Natural Face Speech, Motion
+# Continuity Repair, Spatial Physics, FPV, 360° Orbit, Transformation, Turnaround).
 #
 # Usage:
 #   ./install.sh                  everything above
 #   ./install.sh --models         ...and pre-download the required H3 models into the local ComfyUI
 #   ./install.sh --optional-models  ...every model, optional ones too
+#   ./install.sh --recommended-loras  ...and the tested H3 LoRA shelf (--loras works too)
+#   ./install.sh --hermes-setup   ...and run `hermes setup` + `hermes model` at the end (pick a vision model)
 #   ./install.sh --local-editor   ...and pre-install the CPU-only Local ComfyUI editor (~1 GB, RunPod clone)
 #   ./install.sh --yes            don't ask, assume yes
 #   ./install.sh --dry-run        print every step without changing anything
@@ -50,6 +55,8 @@ DRY_RUN=0
 FORCE_CPU=0
 WANT_MODELS=0
 MODELS_OPTIONAL=0
+WANT_LORAS=0
+HERMES_SETUP=0
 APPIMAGE_PREF=0
 COMFYUI_DIR="$HOME/ComfyUI"
 STEPS="${STEPS:-os app comfyui hermes}"
@@ -58,6 +65,8 @@ while [ $# -gt 0 ]; do
     --uninstall) UNINSTALL=1 ;;
     --models) WANT_MODELS=1 ;;
     --optional-models) WANT_MODELS=1; MODELS_OPTIONAL=1 ;;
+    --recommended-loras|--loras) WANT_LORAS=1 ;;
+    --hermes-setup) HERMES_SETUP=1 ;;
     --yes) ASSUME_YES=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --cpu) FORCE_CPU=1 ;;
@@ -246,39 +255,59 @@ step_comfyui() {
     note "Models: not downloading now (about 60 GB). The app downloads them in Settings → Setup on first"
     note "launch, or rerun: ./install.sh --models"
   fi
+  if [ "$WANT_LORAS" = 1 ]; then
+    step_loras "$dir"
+  else
+    note "Tested H3 LoRAs (Camera Motion, Natural Face Speech, Spatial Physics…): rerun with --recommended-loras,"
+    note "or download them in the app under LoRAs → Recommended."
+  fi
   note ""
   note "Local ComfyUI ready in $dir — Techlit Studio shows it under Settings → ComfyUI."
 }
 
-step_models() {
-  local dir="$1" gb port
-  have_node || die "--models needs Node.js (the downloader is part of this repo)"
-  # Pick a free port so a running ComfyUI (8188) or the Local ComfyUI editor (8199) is never disturbed.
+# Starts the local ComfyUI headless on a free port (so a running ComfyUI on 8188 or the Local editor on 8199 is
+# never disturbed), runs "$@" with the base URL appended as the last argument, then stops that ComfyUI again.
+with_headless_comfyui() {
+  local dir="$1"; shift
+  local port
   port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
-  gb="$(node -p "const m=require('$SCRIPT_DIR/resources/models.json');Math.round(m.models.filter(x=>${MODELS_OPTIONAL:-0}||!x.optional).reduce((s,x)=>s+(x.size||0),0)/1e9)" 2>/dev/null || echo '?')"
-  confirm "Download ~$gb GB of models into $dir now? (interrupted downloads resume)" || { note "skipping models — the app downloads them on first launch (Settings → Setup)"; return 0; }
-  say "Starting ComfyUI headless to receive the models…"
   if [ "$DRY_RUN" = 1 ]; then
     printf '+ %s/venv/bin/python %s/main.py --listen 127.0.0.1 --port %s --disable-auto-launch &\n' "$dir" "$dir" "$port"
-    printf '+ node %s/scripts/download-models.mjs http://127.0.0.1:%s %s\n' "$SCRIPT_DIR" "$port" "$([ "$MODELS_OPTIONAL" = 1 ] && echo --optional)"
+    printf '+ %s http://127.0.0.1:%s\n' "$*" "$port"
     return 0
   fi
-  "$dir/venv/bin/python" "$dir/main.py" --listen 127.0.0.1 --port $port --disable-auto-launch > /tmp/iv-install-comfy.log 2>&1 &
-  local pid=$! up=0
+  say "Starting ComfyUI headless on port $port…"
+  "$dir/venv/bin/python" "$dir/main.py" --listen 127.0.0.1 --port "$port" --disable-auto-launch > /tmp/iv-install-comfy.log 2>&1 &
+  local pid=$! up=0 rc=0
   for i in $(seq 1 90); do
     if curl -sf "http://127.0.0.1:$port/system_stats" >/dev/null 2>&1; then up=1; break; fi
-    kill -0 $pid 2>/dev/null || break
+    kill -0 "$pid" 2>/dev/null || break
     sleep 2
   done
   if [ "$up" != 1 ]; then
-    kill $pid 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
     die "ComfyUI didn't start — the end of its log: $(tail -n 8 /tmp/iv-install-comfy.log 2>/dev/null || echo '(no log)')"
   fi
-  local rc=0
-  node "$SCRIPT_DIR/scripts/download-models.mjs" "http://127.0.0.1:$port" $([ "$MODELS_OPTIONAL" = 1 ] && echo --optional) || rc=$?
-  kill $pid 2>/dev/null || true
-  wait $pid 2>/dev/null || true
-  return $rc
+  "$@" "http://127.0.0.1:$port" || rc=$?
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  return "$rc"
+}
+
+step_models() {
+  local dir="$1" gb
+  have_node || die "--models needs Node.js (the downloader is part of this repo)"
+  gb="$(node -p "const m=require('$SCRIPT_DIR/resources/models.json');Math.round(m.models.filter(x=>${MODELS_OPTIONAL:-0}||!x.optional).reduce((s,x)=>s+(x.size||0),0)/1e9)" 2>/dev/null || echo '?')"
+  confirm "Download ~$gb GB of models into $dir now? (interrupted downloads resume)" || { note "skipping models — the app downloads them on first launch (Settings → Setup)"; return 0; }
+  with_headless_comfyui "$dir" node "$SCRIPT_DIR/scripts/download-models.mjs" $([ "$MODELS_OPTIONAL" = 1 ] && echo --optional)
+}
+
+step_loras() {
+  local dir="$1" gb
+  have_node || die "--recommended-loras needs Node.js (the downloader is part of this repo)"
+  gb="$(node --input-type=module -e "import('file://$SCRIPT_DIR/src/service/recommended.js').then((m) => console.log((m.RECOMMENDED.reduce((s, r) => s + r.size, 0) / 1e9).toFixed(1)))" 2>/dev/null || echo '1.2')"
+  confirm "Download ~$gb GB of tested H3 LoRAs into $dir now? (Camera Motion, Natural Face Speech, Motion Continuity Repair, Spatial Physics, FPV, 360° Orbit, Transformation, Turnaround)" || { note "skipping LoRAs — get them anytime in LoRAs → Recommended"; return 0; }
+  with_headless_comfyui "$dir" node "$SCRIPT_DIR/scripts/download-models.mjs" --loras
 }
 
 # --- 3b. optional in-app Local ComfyUI editor ----------------------------------
@@ -305,17 +334,35 @@ step_editor() {
 
 # --- 4. Hermes ----------------------------------------------------------------
 step_hermes() {
+  # The installer puts hermes and hermes-acp in ~/.local/bin (or ~/.hermes/bin); make them visible in this run.
+  export PATH="$HOME/.local/bin:$HOME/.hermes/bin:$PATH"
   if [ -x "$HOME/.hermes/bin/hermes-acp" ] || [ -x "$HOME/.local/bin/hermes-acp" ] || command -v hermes-acp >/dev/null 2>&1; then
     note "Hermes is already installed."
+  else
+    say "Installing Hermes (the agent behind the chat and LookDev / Create prompt direction)…"
+    if [ "$DRY_RUN" = 1 ]; then
+      printf '+ curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash\n'
+    else
+      curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+      hash -r
+    fi
+  fi
+  if [ "$DRY_RUN" = 1 ]; then
+    [ "$HERMES_SETUP" = 1 ] && printf '+ hermes setup && hermes model  # choose a model that accepts images\n'
     return 0
   fi
-  say "Installing Hermes (the agent the chat can run on)…"
-  if [ "$DRY_RUN" = 1 ]; then
-    printf '+ curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash\n'
-  else
-    curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+  if ! command -v hermes-acp >/dev/null 2>&1 && [ ! -x "$HOME/.hermes/bin/hermes-acp" ] && [ ! -x "$HOME/.local/bin/hermes-acp" ]; then
+    note "Warning: hermes-acp isn't on PATH yet. Open a new terminal (or add ~/.local/bin to PATH) before launching $APP_NAME."
   fi
-  note "Hermes needs a one-time sign-in: run 'hermes setup', then pick Hermes in Settings → You and your agent."
+  if command -v hermes >/dev/null 2>&1; then
+    if [ "$HERMES_SETUP" = 1 ] || { [ "$ASSUME_YES" = 0 ] && [ -t 0 ] && confirm "Run 'hermes setup' and 'hermes model' now? (pick a model that accepts images)"; }; then
+      hermes setup || note "hermes setup didn't finish — run it by hand before using Hermes."
+      hermes model || note "hermes model didn't finish — run it by hand and choose a vision-capable model."
+    fi
+  fi
+  note "Hermes prompt direction (LookDev's 'Write / refine with writer' and Create's 'Enhance with Hermes') looks at"
+  note "your Blender frames, reference pictures and previs frames: run 'hermes setup', then 'hermes model' and"
+  note "choose a model that accepts images, then pick Hermes in Settings → Prompt writer (and Settings → You and your agent)."
 }
 
 # --- run ----------------------------------------------------------------------
@@ -329,9 +376,15 @@ say ""
 say "All done."
 say ""
 say "First launch walks you through the rest: the AI models download in Settings → Setup"
-say "(or rerun this script with --models). RunPod/Modal keys are only needed for cloud rendering."
+say "(or rerun this script with --models and --recommended-loras). RunPod/Modal keys are only needed for cloud rendering."
 say ""
-say "Workflow editing & overnight renders:"
+say "Look development & overnight renders:"
+say "  • LookDev: drop a Blender frame (or the 3D-blockout storyboard frame) plus character/place references, set"
+say "    each picture's role, and let Hermes write the photoreal repaint prompt. Approve a frame and send it to Create."
+say "  • Create: attach reference pictures, LoRAs, RefMods, a guiding video or audio (all optional), pick roles,"
+say "    then press 'Enhance with Hermes' to review the diff — and click 'Approve setup' on every shot."
+say "  • Render queue → Approved overnight: run 'Check approved shots', then start the queue. Approved prompts"
+say "    render as approved; render-time Hermes enhancements are checked, cached for retries, and fall back safely."
 say "  • Local ComfyUI (sidebar): a CPU-only clone of your RunPod ComfyUI — same version, node packs and"
 say "    mirrored model list — for editing Muse Director workflows free; edits save locally and sync to RunPod."
 say "  • Render queue → Muse Director: pick your saved scene/shot workflows, run the up-front RunPod preflight,"
