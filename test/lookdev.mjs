@@ -348,4 +348,156 @@ await ok('the storyboard’s 3D-blockout frame can be the guide: it is copied, s
   fs.rmSync(dataDir, { recursive: true, force: true })
 })
 
+await ok('LookDev refine keeps prompt history for Undo, stores Look DNA, roles and director note, and warns when Hermes cannot see pictures', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-undo-'))
+  const { productions, filmId, frame, face } = fixture(dataDir)
+  const seen = []
+  const harness = {
+    isHarness: (e) => e === 'hermes',
+    harnessJson: async (req) => {
+      seen.push(req)
+      req.onMeta?.({ picturesSent: 0, requested: req.images.length, seesPictures: false })
+      return {
+        prompt: '<Picture 1> keeps its composition. Photoreal rainy night, <Picture 2> face, sodium light.',
+        look_summary: 'Cold blue night with warm sodium practicals.',
+        palette: ['#101820', '#d99a2b'],
+        lighting: 'Sodium streetlight key, soft sky fill',
+        materials: 'Wet wool, damp skin',
+        ref_roles: [{ tag: '<Picture 2>', role: 'face', subject: 'Mara' }],
+        warnings: ['Reference backdrop is brighter than the film lookbook.']
+      }
+    }
+  }
+  const writer = { jpegOf: async ({ file }) => `jpeg:${file}` }
+  const lookdev = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, []), pollMs: 1, writer, harness })
+  const [first] = beatIds(lookdev, filmId)
+  lookdev.setSource(filmId, first, frame)
+  lookdev.addRef(filmId, first, face)
+  lookdev.updateBeat(filmId, first, { prompt: 'Original draft prompt.', cinema: [{ id: 'portra', label: 'Portra 800', snippet: 'shot on Kodak Portra 800' }] })
+  const out = await lookdev.refinePrompt(filmId, first, { engine: 'hermes', note: 'Keep her raincoat dripping.' })
+  assert.match(out.prompt, /Photoreal rainy night/)
+  assert.match(out.visionWarning, /did not accept the pictures/)
+  assert.equal(out.lookDna.palette.length, 2)
+  assert.deepEqual(out.warnings, ['Reference backdrop is brighter than the film lookbook.'])
+  assert.match(seen[0].user, /Keep her raincoat dripping/)
+  assert.match(seen[0].user, /shot on Kodak Portra 800/)
+  assert.match(seen[0].user, /Original draft prompt/)
+  let view = lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0]
+  assert.equal(view.canUndo, true)
+  assert.equal(view.refRoles[face], 'face', 'auto role filled from Hermes ref_roles')
+  assert.equal(view.lookDna.lighting, 'Sodium streetlight key, soft sky fill')
+  lookdev.undoPrompt(filmId, first)
+  view = lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0]
+  assert.equal(view.prompt, 'Original draft prompt.')
+  assert.equal(view.canUndo, false)
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('LookDev shows more than six references via a contact sheet and offers three trigger-safe variants', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-sheet-'))
+  const { productions, filmId, frame, face } = fixture(dataDir)
+  const seen = []
+  const writer = {
+    jpegOf: async ({ file }) => `jpeg:${file}`,
+    contactSheetOf: async (files) => `sheet:${files.length}`,
+    localWriterModel: async () => ({ name: 'qwen3-vl' }),
+    localChat: async (req) => {
+      seen.push(req)
+      if (req.schema.properties.variants) {
+        return { variants: [
+          { label: 'Faithful to previz', prompt: '<Picture 1> preserved. rain_look, realistic frame.' },
+          { label: 'Cinematic light', prompt: '<Picture 1> preserved. Cinematic rim light.' },
+          { label: 'Texture & lens', prompt: '<Picture 1> preserved. Fine grain and 50mm lens.' }
+        ] }
+      }
+      return { prompt: 'Contact sheet used.' }
+    }
+  }
+  const lookdev = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, []), pollMs: 1, writer, loraLibrary: () => ({ files: {}, prefs: { 'rain_look.safetensors': { triggers: ['rain_look'], strength: 0.8 } } }) })
+  const [first] = beatIds(lookdev, filmId)
+  lookdev.setSource(filmId, first, frame)
+  for (let i = 0; i < 8; i++) {
+    const extra = path.join(dataDir, `ref-${i}.png`)
+    fs.writeFileSync(extra, `png-${i}`)
+    lookdev.addRef(filmId, first, extra)
+  }
+  lookdev.addRef(filmId, first, face)
+  lookdev.updateBeat(filmId, first, { loras: [{ name: 'rain_look.safetensors', strength: 0.8 }] })
+  await lookdev.refinePrompt(filmId, first)
+  assert.equal(seen[0].messages[0].images.length, 7, '6 full pictures + 1 contact sheet')
+  assert.equal(seen[0].messages[0].images[6], 'sheet:4', 'remaining 4 references go on the contact sheet')
+  assert.match(seen[0].messages[0].content, /<Picture 10> to <Picture 10>|contact sheet/)
+
+  const v = await lookdev.promptVariants(filmId, first)
+  assert.equal(v.variants.length, 3)
+  assert.equal(v.variants[0].label, 'Faithful to previz')
+  assert.ok(v.variants.every((x) => x.prompt.includes('rain_look')), 'missing trigger restored into every variant')
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
+await ok('External project: standalone image and video look-dev without a film, video scrub stales old frames, persists on disk', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-lookdev-ext-'))
+  const { productions, frame, face } = fixture(dataDir)
+  const filmsBefore = productions.list().length
+  const made = []
+  const seeks = []
+  const writer = {
+    jpegOf: async ({ file, at }) => {
+      seeks.push([file, at])
+      return `jpeg:${file}:${at}`
+    }
+  }
+  const harness = {
+    isHarness: (e) => e === 'hermes',
+    harnessJson: async () => ({ prompt: '<Picture 1> keeps its framing. Photoreal product film frame, rain_look, soft studio light.', look_summary: 'Clean studio look.', palette: ['#222222'], ref_roles: [] })
+  }
+  const lookdev = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, made), pollMs: 1, writer, harness, dataDir, loraLibrary: () => ({ files: {}, prefs: { 'rain_look.safetensors': { triggers: ['rain_look'] } } }) })
+  const { id } = lookdev.createExternal('Client — Perfume Ad')
+  assert.ok(id.startsWith('ext_'))
+  assert.equal(lookdev.listExternal().length, 1)
+
+  // 1. an external image board
+  lookdev.addExternalItem(id, { title: 'Hero bottle', file: frame })
+  // 2. an external video board: frame extracted at 25%
+  const clip = path.join(dataDir, 'external-clip.mp4')
+  fs.writeFileSync(clip, 'fake-video')
+  await lookdev.addExternalItem(id, { title: 'Opening frame', file: clip, at: 0.25 })
+  assert.deepEqual(seeks[0], [clip, 0.25])
+  let view = lookdev.get(id)
+  assert.equal(view.external, true)
+  assert.equal(view.name, 'Client — Perfume Ad')
+  const [imgBeat, vidBeat] = view.acts[0].scenes[0].shots[0].beats
+  assert.equal(imgBeat.title, 'Hero bottle')
+  assert.equal(imgBeat.source, frame)
+  assert.equal(vidBeat.sourceVideo.file, clip)
+  assert.ok(vidBeat.source.endsWith('.jpg') && fs.existsSync(vidBeat.source), 'extracted frame saved to disk')
+
+  // refine with Hermes + generate + approve + send for the video item
+  lookdev.updateBeat(id, vidBeat.beatId, { loras: [{ name: 'rain_look.safetensors', strength: 0.8 }] })
+  const refined = await lookdev.refinePrompt(id, vidBeat.beatId, { engine: 'hermes' })
+  assert.match(refined.prompt, /Photoreal product film frame/)
+  await lookdev.generate(id, vidBeat.beatId)
+  while (lookdev.running.size) await wait(5)
+  lookdev.approve(id, vidBeat.beatId, 0)
+  const used = lookdev.useImage(id, vidBeat.beatId)
+  assert.equal(used.external, true)
+  assert.ok(used.file.endsWith('job-1-0.png') || used.file.endsWith('job-1-1.png'))
+
+  // scrubbing the video to 75% extracts a new guide frame and stales the approved generation
+  await lookdev.setExternalGuide(id, vidBeat.beatId, { file: clip, at: 0.75 })
+  assert.deepEqual(seeks.at(-1), [clip, 0.75])
+  view = lookdev.get(id)
+  const vidAfter = view.acts[0].scenes[0].shots[0].beats[1]
+  assert.equal(vidAfter.stale, true)
+  assert.equal(vidAfter.sourceVideo.at, 0.75)
+  assert.throws(() => lookdev.useImage(id, vidBeat.beatId), /Approve an image first|stale/)
+
+  // persisted on disk: a fresh LookDev instance sees the same external project; no film was created
+  const again = new LookDev({ films: () => productions, images: () => fakeImages(dataDir, []), dataDir })
+  assert.equal(again.listExternal()[0].name, 'Client — Perfume Ad')
+  assert.equal(again.get(id).acts[0].scenes[0].shots[0].beats.length, 2)
+  assert.equal(productions.list().length, filmsBefore, 'no production/film was created')
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
+
 console.log(`\n${n} ok`)

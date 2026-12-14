@@ -30,6 +30,7 @@ import TemplateBar from './Templates'
 import SavedShotsBar from './SavedShots'
 import { PromptDiff } from './Compare'
 import { showFor } from '../../../service/bible'
+import { PICTURE_ROLES, REFMOD_ROLES } from '../../../service/lookbrief'
 
 // the preview pass's tested sampler and scheduler (plan.js DEFAULTS)
 const SAMPLER_DEFAULT = 'er_sde'
@@ -362,14 +363,27 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
     setStarter(null)
     notify(`Loaded "${shot.name}" — every setting is back. Save shot under the same name keeps it updated.`, 'info')
   }
-  // the enhancer's preview (promptenhance.js): the same pass the render runs when the toggle is on
+  // the enhancer's preview (promptenhance.js): the same pass the render runs when the toggle is on, with the
+  // full brief (media roles, stacked LoRAs, RefMods, beats) and reference frames so Hermes sees what you attached
   const [enhancing, setEnhancing] = useState(false)
   const [enhancePreview, setEnhancePreview] = useState(null)
+  const [writerEngine, setWriterEngine] = useState('local')
+  useEffect(() => {
+    window.ivstudio.prompts.status().then((s) => setWriterEngine(s?.engine || 'local'), () => {})
+  }, [])
+  const writerLabel = { hermes: 'Hermes', claude: 'Claude', codex: 'ChatGPT' }[writerEngine] || 'the prompt writer'
   async function previewEnhance() {
     setEnhancing(true)
     try {
-      const r = await window.ivstudio.prompts.enhance({ prompt: form.prompt, seconds: form.seconds, mode: form.mode, camera: form.camera, character: charName || null, motionStyle: form.motion_style, strength: form.enhanceStrength })
-      setEnhancePreview({ before: form.prompt, after: r.prompt })
+      const r = await window.ivstudio.prompts.enhance({
+        ...form,
+        character: charName || null,
+        hasCharPlaceholder: !!char,
+        media: form.media.map((m) => ({ kind: m.kind, file: m.path, ...(m.softMouth ? { softMouth: true } : {}), ...(m.previs ? { previs: true } : {}), ...(m.role ? { role: m.role } : {}), ...(m.roleHint ? { roleHint: m.roleHint } : {}), ...(m.lookdev ? { lookdev: m.lookdev } : {}) })),
+        strength: form.enhanceStrength
+      })
+      setEnhancePreview({ before: form.prompt, after: r.prompt, reply: r.reply, warnings: r.warnings || [], loraNotes: r.loraNotes || [], valid: r.valid !== false })
+      if (r.visionWarning) notify(r.visionWarning, 'info')
     } catch (err) {
       notify(err.message)
     } finally {
@@ -395,7 +409,7 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
   const request = useMemo(() => {
     const { projectId, projectName, voiceItem, ...r } = form
     // a Continue shot made here hunts takes and gets the full finish (plan.js continueFull)
-    return { ...r, ...(r.mode === 'continue' && r.engine !== 'seedance' ? { continueFull: true } : {}), speed: speedOfForm(form) || undefined, character: r.character ?? 'none', with: r.engine === 'seedance' ? undefined : (r.with || []).filter((id) => id !== r.character), media: r.media.map((m) => ({ kind: m.kind, file: m.path, ...(m.softMouth ? { softMouth: true } : {}) })) }
+    return { ...r, ...(r.mode === 'continue' && r.engine !== 'seedance' ? { continueFull: true } : {}), speed: speedOfForm(form) || undefined, character: r.character ?? 'none', with: r.engine === 'seedance' ? undefined : (r.with || []).filter((id) => id !== r.character), media: r.media.map((m) => ({ kind: m.kind, file: m.path, ...(m.softMouth ? { softMouth: true } : {}), ...(m.previs ? { previs: true } : {}), ...(m.role ? { role: m.role } : {}), ...(m.roleHint ? { roleHint: m.roleHint } : {}), ...(m.lookdev ? { lookdev: m.lookdev } : {}) })) }
   }, [form])
   const speed = request.speed || null
   // a Custom shot finishes like the saved preset (the Finish panel's default too)
@@ -665,7 +679,7 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
       return
     }
     const info = window.ivstudio.media.probe(incomingLookdev).catch(() => null)
-    setForm((f) => ({ ...f, mode: f.mode === 'text' ? 'reference' : f.mode, media: [...f.media, { kind: 'picture', path: incomingLookdev }].slice(0, 12) }))
+    setForm((f) => ({ ...f, mode: f.mode === 'text' ? 'reference' : f.mode, media: [...f.media, { kind: 'picture', path: incomingLookdev, lookdev: { file: incomingLookdev }, role: 'look_frame', roleHint: 'approved look development frame: final character appearance, environment, materials, lighting and colour palette' }].slice(0, 12) }))
     Promise.resolve(info).then((i) => i && setForm((cur) => ({ ...cur, media: cur.media.map((m) => (m.path === incomingLookdev ? { ...m, info: i } : m)) })), () => {})
     notify('LookDev picture added as a reference. Approve the setup again to render with it.', 'info')
     clearIncomingLookdev?.()
@@ -732,7 +746,13 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
   async function rewriteFromPrevis() {
     setRewriting(true)
     try {
-      const r = await window.ivstudio.prompts.previzRewrite({ prompt: form.prompt, seconds: form.seconds, mode: form.mode, previs: previsClip?.path })
+      const r = await window.ivstudio.prompts.previzRewrite({
+        prompt: form.prompt,
+        seconds: form.seconds,
+        mode: form.mode,
+        previs: previsClip?.path,
+        media: form.media.map((m) => ({ kind: m.kind, file: m.path, ...(m.previs ? { previs: true } : {}), ...(m.role ? { role: m.role } : {}), ...(m.roleHint ? { roleHint: m.roleHint } : {}) }))
+      })
       setRewrite({ before: form.prompt, after: r.prompt })
     } catch (err) {
       notify(err.message)
@@ -1109,6 +1129,12 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
                         <input type="range" min={0} max={1} step={0.05} value={m.strength} aria-label={`${refmodTitle(m.name)} strength`} onChange={(e) => set({ refmods: form.refmods.map((x, j) => (j === i ? { ...x, strength: Number(e.target.value) } : x)) })} />
                         <span className="mono small">{Number(m.strength).toFixed(2)}</span>
                       </div>
+                      <div className="lora-chip-strength">
+                        <select value={m.role || 'auto'} aria-label={`${refmodTitle(m.name)} role`} title="What this RefMod supplies (<RefMod N>)" onChange={(e) => set({ refmods: form.refmods.map((x, j) => (j === i ? { ...x, role: e.target.value } : x)) })}>
+                          {REFMOD_ROLES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                        </select>
+                        <input value={m.note || ''} placeholder="Note for Hermes (e.g. bus stop shelter)" aria-label={`${refmodTitle(m.name)} note`} onChange={(e) => set({ refmods: form.refmods.map((x, j) => (j === i ? { ...x, note: e.target.value } : x)) })} />
+                      </div>
                     </div>
                     <button className="lora-chip-x" title="Take it out of the shot" onClick={() => set({ refmods: form.refmods.filter((_, j) => j !== i) })}>
                       ×
@@ -1170,11 +1196,31 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
                         onEdit={() => setEditing(i)}
                         onRemove={() => set({ media: form.media.filter((_, j) => j !== i) })}
                         extra={
-                          form.mode === 'reference' && m.kind === 'video' && !sd ? (
-                            <label className="soft-mouth small" title={talks ? 'This shot has a spoken line, so the mouth has to move: soft mouth is off.' : 'Blurs the mouths in this video before H3 sees it, so the new face doesn’t mouth the words spoken in it. H3 can copy the blur into the first second; trim it in Edit. Needs the face models (Characters).'}>
-                              <input type="checkbox" disabled={talks} checked={!!m.softMouth && !talks} onChange={(e) => set({ media: form.media.map((x, j) => (j === i ? { ...x, softMouth: e.target.checked } : x)) })} />
-                              Soft mouth{talks ? ' (off: the shot speaks)' : ''}
-                            </label>
+                          form.mode === 'reference' && !sd ? (
+                            <>
+                              {m.kind === 'picture' && (
+                                <label className="soft-mouth small" title="What this picture supplies. Hermes uses it to give each reference one job and keep a face photo's backdrop out of the scene.">
+                                  Role{' '}
+                                  <select
+                                    value={m.role || 'auto'}
+                                    aria-label={`Role for <Picture ${form.media.filter((x, j) => x.kind === 'picture' && j <= i).length}>`}
+                                    onChange={(e) => {
+                                      const role = e.target.value
+                                      set({ media: form.media.map((x, j) => (j === i ? { ...x, role, roleHint: role === 'auto' ? undefined : `${role.replace(/_/g, ' ')} reference` } : x)) })
+                                    }}
+                                  >
+                                    {m.role === 'look_frame' && <option value="look_frame">LookDev frame</option>}
+                                    {PICTURE_ROLES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                                  </select>
+                                </label>
+                              )}
+                              {m.kind === 'video' && (
+                                <label className="soft-mouth small" title={talks ? 'This shot has a spoken line, so the mouth has to move: soft mouth is off.' : 'Blurs the mouths in this video before H3 sees it, so the new face doesn’t mouth the words spoken in it. H3 can copy the blur into the first second; trim it in Edit. Needs the face models (Characters).'}>
+                                  <input type="checkbox" disabled={talks} checked={!!m.softMouth && !talks} onChange={(e) => set({ media: form.media.map((x, j) => (j === i ? { ...x, softMouth: e.target.checked } : x)) })} />
+                                  Soft mouth{talks ? ' (off: the shot speaks)' : ''}
+                                </label>
+                              )}
+                            </>
                           ) : null
                         }
                       />
@@ -1255,6 +1301,16 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
                   {rewriting ? 'Rewriting… (the writer is working)' : 'Rewrite from previs'}
                 </button>
               )}
+              {h3 && (
+                <button
+                  className="link-btn mono"
+                  disabled={enhancing || !form.prompt.trim()}
+                  title={`${writerLabel} looks at your references, LoRAs, RefMods, camera and beats, and proposes an enhanced prompt as a diff — nothing changes until you accept.`}
+                  onClick={previewEnhance}
+                >
+                  {enhancing ? 'Enhancing…' : `Enhance with ${writerLabel === 'the prompt writer' ? 'writer' : writerLabel}`}
+                </button>
+              )}
               <button className="link-btn mono" onClick={() => set({ prompt: sd ? SEEDANCE_TEMPLATE : lx ? LTX_TEMPLATE : form.mode === 'reference' ? REF_TEMPLATE : TEMPLATE })}>
                 Insert template
               </button>
@@ -1304,10 +1360,33 @@ export default function Create({ setup, characters, notify, openShot, go, openMu
               )}
               {enhancePreview && (
                 <div className="enhance-preview">
+                  {enhancePreview.reply && <p className="small dim">{enhancePreview.reply}</p>}
                   <PromptDiff before={enhancePreview.before} after={enhancePreview.after} />
-                  <button className="link-btn mono small" onClick={() => setEnhancePreview(null)}>
-                    Hide
-                  </button>
+                  {enhancePreview.loraNotes?.length > 0 && (
+                    <p className="small dim">LoRAs: {enhancePreview.loraNotes.map((l) => `${l.name} — ${l.note}`).join(' · ')}</p>
+                  )}
+                  {enhancePreview.warnings?.length > 0 && (
+                    <ul className="small pink">
+                      {enhancePreview.warnings.map((w, i) => <li key={i}>{w}</li>)}
+                    </ul>
+                  )}
+                  <div className="beat-actions">
+                    <button
+                      className="btn btn-small"
+                      disabled={!enhancePreview.valid}
+                      title={enhancePreview.valid ? 'Replace the prompt with the enhanced version (Undo stays in the writer history)' : 'This rewrite dropped required words or tags — keep your prompt or try again.'}
+                      onClick={() => {
+                        set({ prompt: withSetups(enhancePreview.after, cinema.filter((c) => !enhancePreview.after.includes(c.snippet))) })
+                        setEnhancePreview(null)
+                        notify('Enhanced prompt applied.', 'info')
+                      }}
+                    >
+                      Use this prompt
+                    </button>
+                    <button className="link-btn mono small" onClick={() => setEnhancePreview(null)}>
+                      Dismiss
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

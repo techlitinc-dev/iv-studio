@@ -5,13 +5,14 @@
 // warns are judgement calls the person can wave through ("Render anyway").
 import { cleanBeats, beatLoad } from './beats.js'
 import { cleanMotionStyle, DEFAULT_MOTION_STYLE } from './contract.js'
+import { preflightLoraStack } from './lookbrief.js'
 import { spokenLines } from './ranking.js'
 
 const base = (p) => String(p).replace(/\\/g, '/').split('/').pop()
 // ~2.5 words a second is unhurried screen speech; each line also costs a breath
 const speechSeconds = (lines) => lines.reduce((s, l) => s + l.split(/\s+/).filter(Boolean).length / 2.5 + 0.5, 0)
 
-export function preflight(request, { fileExists = () => true, loraKnown = () => true } = {}) {
+export function preflight(request, { fileExists = () => true, loraKnown = () => true, brief = null, recommended = [] } = {}) {
   const r = request || {}
   const issues = []
   const err = (text) => issues.push({ level: 'error', text })
@@ -41,7 +42,9 @@ export function preflight(request, { fileExists = () => true, loraKnown = () => 
   const dupes = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))]
   if (dupes.length) warn(`The same LoRA twice (${dupes.map(base).join(', ')}): the second one does nothing.`)
   for (const n of names) if (!loraKnown(n)) warn(`${base(n)} isn't in any LoRA folder Techlit Studio can see, here or in the cloud.`)
-  if (names.length > 4) warn(`${names.length} LoRAs on one shot is heavy stacking: past four they fight each other more than they add.`)
+  if (!brief && names.length > 4) warn(`${names.length} LoRAs on one shot is heavy stacking: past four they fight each other more than they add.`)
+  for (const issue of preflightLoraStack({ extraLoras: r.extraLoras || [], brief, recommended })) issues.push(issue)
+  for (const w of brief?.warnings || []) warn(w)
 
   // each beat: its line against its own seconds, and how much one moment is asked to do
   for (const [i, b] of beats.entries()) {

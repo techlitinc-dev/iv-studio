@@ -7,6 +7,7 @@ import { AspectTiles, DropIcon, ImageModeIcon, StepHead } from './CreateKit'
 import PictureTools from './PictureTools'
 import HfLogin from './HfLogin'
 import TemplateBar from './Templates'
+import { PromptDiff } from './Compare'
 
 const I = () => window.ivstudio.images
 const MODES = [
@@ -172,8 +173,37 @@ export default function Images({ kindSwitch, notify, go, pictureToShot, info, in
   const [toFix, setToFix] = useState(null) // a picture handed to Tools from the viewer
   const [more, setMore] = useState(false)
   const [setupFam, setSetupFam] = useState(null) // a family that isn't set up, opened to see what it needs
+  const [writerEngine, setWriterEngine] = useState('local')
+  const [enhancing, setEnhancing] = useState(false)
+  const [enhanceNote, setEnhanceNote] = useState('')
+  const [enhancePreview, setEnhancePreview] = useState(null)
   const [yours, , reloadYours] = useYours()
   const set = (patch) => setForm((f) => ({ ...f, ...patch }))
+  useEffect(() => {
+    window.ivstudio.prompts.status().then((s) => setWriterEngine(s?.engine || 'local'), () => {})
+  }, [])
+  const writerLabel = { hermes: 'Hermes', claude: 'Claude', codex: 'ChatGPT' }[writerEngine] || 'writer'
+  async function enhancePrompt() {
+    setEnhancing(true)
+    try {
+      const r = await window.ivstudio.images.enhancePrompt({
+        prompt: form.prompt,
+        negative: form.negative,
+        mode: form.mode,
+        family: form.family,
+        aspect: form.aspect,
+        refs: form.refs,
+        loras: form.loras,
+        note: enhanceNote
+      })
+      setEnhancePreview({ before: form.prompt, after: r.prompt, negative: r.negative, reply: r.reply, warnings: r.warnings || [], loraNotes: r.loraNotes || [], valid: r.valid !== false })
+      if (r.visionWarning) notify(r.visionWarning, 'info')
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setEnhancing(false)
+    }
+  }
   // Templates and New (Templates.jsx; saved in the data folder). New keeps the model picked; the rest starts over.
   const imageSetup = (f) => JSON.stringify({ ...f, family: null, model: null })
   const pickTemplate = (f, { prompt, media }) => {
@@ -455,8 +485,48 @@ export default function Images({ kindSwitch, notify, go, pictureToShot, info, in
           )}
 
           <section className="create-step">
-            <StepHead n={n.prompt} title={editMode ? 'What to change' : 'What it shows'} sub={editMode ? 'Say what to change, and what to keep.' : 'Subject, place, light and style.'} />
+            <span className="wiz-field-head">
+              <StepHead n={n.prompt} title={editMode ? 'What to change' : 'What it shows'} sub={editMode ? 'Say what to change, and what to keep.' : 'Subject, place, light and style.'} />
+              <button
+                className="link-btn mono small"
+                disabled={enhancing || !form.prompt.trim() || !fam}
+                title={`${writerLabel === 'writer' ? 'The prompt writer' : writerLabel} looks at your prompt, attached pictures, LoRAs and the model family's style, and proposes an enhanced prompt as a diff — nothing changes until you accept.`}
+                onClick={enhancePrompt}
+              >
+                {enhancing ? 'Enhancing…' : `Enhance with ${writerLabel}`}
+              </button>
+            </span>
             <textarea className="prompt image-prompt" value={form.prompt} placeholder={editMode ? 'Make it night, keep her face and pose.' : 'An old farmer kneeling in a golden field at sunset, a 3D animated film still.'} onChange={(e) => set({ prompt: e.target.value })} aria-label={editMode ? 'What to change' : 'Prompt'} />
+            <input
+              value={enhanceNote}
+              disabled={enhancing}
+              placeholder="Optional note for the enhancer — e.g. 'keep her face, colder morning light, 50mm lens'"
+              aria-label="Enhancer note"
+              onChange={(e) => setEnhanceNote(e.target.value)}
+            />
+            {enhancePreview && (
+              <div className="enhance-preview">
+                {enhancePreview.reply && <p className="small dim">{enhancePreview.reply}</p>}
+                <PromptDiff before={enhancePreview.before} after={enhancePreview.after} />
+                {enhancePreview.loraNotes?.length > 0 && <p className="small dim">LoRAs: {enhancePreview.loraNotes.map((l) => `${l.name} — ${l.note}`).join(' · ')}</p>}
+                {enhancePreview.warnings?.length > 0 && <ul className="small pink">{enhancePreview.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
+                <div className="beat-actions">
+                  <button
+                    className="btn btn-small"
+                    disabled={!enhancePreview.valid}
+                    title={enhancePreview.valid ? 'Replace the prompt with the enhanced version' : 'This rewrite dropped a picture label or LoRA trigger — keep your prompt or try again.'}
+                    onClick={() => {
+                      set({ prompt: enhancePreview.after, ...(enhancePreview.negative !== undefined ? { negative: enhancePreview.negative } : {}) })
+                      setEnhancePreview(null)
+                      notify('Enhanced prompt applied.', 'info')
+                    }}
+                  >
+                    Use this prompt
+                  </button>
+                  <button className="link-btn mono small" onClick={() => setEnhancePreview(null)}>Dismiss</button>
+                </div>
+              </div>
+            )}
             {fam?.tips && (
               <details className="image-tips small">
                 <summary className="mono">How to write for {fam.label}</summary>

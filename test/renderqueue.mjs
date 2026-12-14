@@ -652,4 +652,90 @@ await ok('removeItems drops waiting items from a prepared queue, and clear empti
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+await ok('Approved overnight: preflightApproved checks files and writer; retries reuse the cached enhanced prompt', async () => {
+  const { CreateSetups } = await import('../src/service/createsetups.js')
+  const { Studio } = await import('../src/service/studio.js')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-rq-ap-'))
+  const mara = { id: 'mara', name: 'Mara', lora: 'mara.safetensors', trigger: 'mara' }
+  const form = {
+    mode: 'reference', engine: 'h3', character: 'mara', prompt: '{char} waits at <RefMod 1> in the <Picture 1> coat.',
+    seconds: 5, enhance: true, enhanceStrength: 'full',
+    media: [{ kind: 'picture', path: '/refs/coat.png', role: 'wardrobe' }],
+    refmods: [{ name: 'places/bus_stop', role: 'place' }],
+    extraLoras: [{ name: 'camera_motion.safetensors', strength: 0.9, triggers: ['camera motion'] }]
+  }
+  let writerCalls = 0
+  let failRender = true
+  let breakInvariant = false
+  const jobs = new Map()
+  const brief = { version: 2, mode: 'reference', cast: { lead: 'Mara' }, triggerLedger: { rules: [{ name: 'camera_motion.safetensors', phrase: 'camera motion', placement: 'any', viaChar: false }] }, pictures: [{ tag: '<Picture 1>' }], videos: [], audios: [], refmods: [{ tag: '<RefMod 1>' }], warnings: [] }
+  const setups = new CreateSetups({ dataDir: dir, briefOf: () => brief })
+  const film = { id: 'f1', name: 'Film', acts: [], scenes: [{ id: 'sc1', heading: 'EXT. BUS STOP', shots: [{ id: 'a', action: 'Waits', seconds: 5 }] }] }
+  setups.approve('f1', 'sc1', 'a', form)
+  let runSeq = 0
+  const studio = {
+    characters: () => [mara],
+    buildLookBrief: () => brief,
+    enhanceImages: async () => [],
+    promptEnhance: async () => {
+      writerCalls++
+      if (breakInvariant) return { prompt: 'She stands in the rain.', warnings: [] }
+      return { prompt: 'subject_definitions:\n<Subject 1> is {char}.\ndetailed_description:\n[Shot 1] camera motion. {char} waits at <RefMod 1> in the <Picture 1> coat, breathing softly.', warnings: [] }
+    },
+    enhanceAsked: Studio.prototype.enhanceAsked,
+    generatePreviews: async (req) => {
+      const res = await studio.enhanceAsked({ ...req }, req)
+      const id = `j${++runSeq}`
+      const job = { id, status: 'running', projectId: 'p1', enhanceStatus: res.enhanceStatus, enhancedPrompt: res.enhancedPrompt, note: res.note, plan: { asked: { prompt: res.originalPrompt }, promptEnhance: { status: res.enhanceStatus, enhancedPrompt: res.enhancedPrompt, warnings: res.enhanceWarnings || [] } } }
+      jobs.set(id, job)
+      return job
+    },
+    getJob: (id) => jobs.get(id),
+    refreshJob: async (id) => {
+      const j = jobs.get(id)
+      if (failRender) return { ...j, status: 'error', error: 'out of memory' }
+      return { ...j, status: 'success', progress: { value: 8, max: 8 } }
+    },
+    finishCandidate: async () => ({ id: 'fin1' }),
+    cancelJob: async () => {}
+  }
+  const rq = new RenderQueue({
+    studio: () => studio,
+    productions: () => ({ get: () => film, patch: (id, fn) => fn(film), shotState: () => ({ status: 'draft', candidates: [] }) }),
+    features: () => ({ get: () => ({ sequences: [] }) }),
+    setups: () => setups,
+    file: path.join(dir, 'queue.json')
+  })
+  const pre = await rq.preflightApproved({ filmId: 'f1' }, {
+    fileExists: (f) => f !== '/refs/coat.png',
+    loraKnown: () => true,
+    writerStatus: async () => ({ ready: false, error: 'Hermes offline' })
+  })
+  assert.equal(pre.total, 1)
+  assert.equal(pre.failed, 1, 'missing reference file fails preflight')
+  assert.ok(pre.items[0].warnings.some((w) => w.includes('Hermes offline')))
+  assert.equal(pre.items[0].policy, 'enhance-full')
+
+  await rq.startApproved({ filmId: 'f1', mode: 'previz' })
+  await runOut(rq)
+  assert.equal(rq.state().failed, 1)
+  assert.equal(writerCalls, 1)
+  assert.equal(rq.items[0].enhanceStatus, 'enhanced')
+  assert.match(rq.items[0].enhancedPrompt, /camera motion/)
+
+  failRender = false
+  await rq.retry()
+  await runOut(rq)
+  assert.equal(rq.state().done, 1)
+  assert.equal(writerCalls, 1, 'retry rendered the cached enhanced prompt without calling the writer again')
+
+  breakInvariant = true
+  const item = { ...rq.items[0], status: 'waiting', enhanceStatus: null, enhancedPrompt: null }
+  await rq._generateWithBrief({ ...form }, item)
+  assert.equal(writerCalls, 2)
+  assert.equal(item.enhanceStatus, 'fallback', 'an invariant-breaking rewrite falls back to the approved prompt')
+  assert.equal(item.enhancedPrompt, null)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 console.log(`\n${n} checks`)

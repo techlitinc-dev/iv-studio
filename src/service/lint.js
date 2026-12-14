@@ -212,7 +212,7 @@ export function lintPrompt(prompt, { mode = 'text', seconds = 5, media = [], cha
     if (mode === 'reference') for (let k = 1; k <= have[kind]; k++) if (!named.has(k)) add('warning', 'reference-unused', `<${label} ${k}> is attached but the prompt never names it, so H3 may ignore it.`)
   }
   // a previs only guides the camera and the blocking: if the prompt describes its mannequins, H3 may draw them
-  const previsAt = media.filter((m) => m.kind === 'video').findIndex((m) => isPrevis(m.file || m.path)) + 1
+  const previsAt = media.filter((m) => m.kind === 'video').findIndex((m) => isPrevis(m.file || m.path, m)) + 1
   if (mode === 'reference' && previsAt) {
     const outside = text.replace(/<Video \d+> is a grey previs[^\n]*?not its look[^.\n]*\./g, '')
     if (/mannequin|grey (?:figure|stage|box)|gray (?:figure|stage|box)/i.test(outside))

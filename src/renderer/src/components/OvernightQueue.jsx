@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { SPEEDS, SPEED_IDS } from '../../../service/speed'
 import { Step, Choices, Summary, SummaryDock, SummaryFrame } from './FlowKit'
 import Stage from './Stage'
+import { PromptDiff } from './Compare'
 
 // Render queue: ordinary shots and upscales, plus offline-prepared Muse Director workflows at saved revisions.
 // The person explicitly starts the cloud GPU; the queue shuts it down when its work ends.
@@ -86,6 +87,8 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
   const [includeScenes, setIncludeScenes] = useState(false)
   const [apMode, setApMode] = useState('previz')
   const [approvedPicked, setApprovedPicked] = useState(() => new Set())
+  const [apCheck, setApCheck] = useState(null) // { busy, result, error }
+  const [diffOpen, setDiffOpen] = useState(() => new Set())
   const [itemTab, setItemTab] = useState('all')
   const [itemQuery, setItemQuery] = useState('')
   // the sounds switch is the app's soundEffects setting (Settings), so the GPU-ready sound follows it too
@@ -197,6 +200,7 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
     const [filmKind, filmKey] = filmId.split(':')
     if (approvedMode) {
       if (saved) return setApprovedBoard(null)
+      setApCheck(null)
       window.ivstudio.renderQueue.approvedBoard(filmKey, { actId: actId || null, includeShots, includeScenes }).then((b) => {
         setApprovedBoard(b)
         setApprovedPicked(new Set(b.items.filter((i) => i.queueable).map((i) => i.key)))
@@ -326,6 +330,25 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
       notify(err.message)
     }
   }
+  async function checkApproved() {
+    try {
+      setApCheck({ busy: true, result: null, error: null })
+      const [, filmKey] = filmId.split(':')
+      const result = await window.ivstudio.renderQueue.preflightApproved({
+        filmId: filmKey,
+        actId: actId || null,
+        includeShots,
+        includeScenes,
+        shotIds: apShots.map((i) => i.shotId),
+        sceneIds: apScenes.map((i) => i.sceneId)
+      })
+      setApCheck({ busy: false, result, error: null })
+    } catch (err) {
+      setApCheck({ busy: false, result: null, error: err.message })
+    }
+  }
+  const apCheckFor = (key) => apCheck?.result?.items?.find((x) => x.key === key) || null
+  const policyLabel = (form) => (form?.enhance ? `Hermes · ${form.enhanceStrength === 'light' ? 'Light' : 'Full'}` : 'Approved text')
   async function startApprovedQueue() {
     try {
       const [, filmKey] = filmId.split(':')
@@ -647,22 +670,43 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
                       <span className="mono">{g.key}</span>
                       <span className="dim">{able.filter((i) => approvedPicked.has(i.key)).length}/{able.length} ready</span>
                     </label>
-                    {g.items.map((i) => (
-                      <div key={i.key} className={`rqueue-shot small ${i.queueable ? '' : 'off'}`}>
-                        <label className="rqueue-shot-pick">
-                          <input type="checkbox" checked={i.queueable && approvedPicked.has(i.key)} disabled={!i.queueable} onChange={() => toggleAp(i.key)} />
-                          <span className={`mono small rqueue-scope ${i.workflowScope === 'scene' ? 'scene' : ''}`}>{i.workflowScope === 'scene' ? 'Scene' : 'Shot'}</span>
-                          <span>
-                            {i.title}
-                            {i.note && <span className="dim rqueue-note"> — {i.note}</span>}
-                          </span>
-                        </label>
-                        <span className={`rqueue-chip ${i.queueable ? 'ok' : i.hasTakes ? 'muted' : 'warn'}`}>{apNoteOf(i)}</span>
-                      </div>
-                    ))}
+                    {g.items.map((i) => {
+                      const chk = apCheckFor(i.key)
+                      return (
+                        <div key={i.key} className={`rqueue-shot small ${i.queueable ? '' : 'off'}`}>
+                          <label className="rqueue-shot-pick">
+                            <input type="checkbox" checked={i.queueable && approvedPicked.has(i.key)} disabled={!i.queueable} onChange={() => toggleAp(i.key)} />
+                            <span className={`mono small rqueue-scope ${i.workflowScope === 'scene' ? 'scene' : ''}`}>{i.workflowScope === 'scene' ? 'Scene' : 'Shot'}</span>
+                            <span>
+                              {i.title}
+                              {i.note && <span className="dim rqueue-note"> — {i.note}</span>}
+                            </span>
+                          </label>
+                          {i.queueable && i.workflowScope !== 'scene' && <span className="mono small dim">{policyLabel(i.form)}</span>}
+                          <span className={`rqueue-chip ${i.queueable ? 'ok' : i.hasTakes ? 'muted' : 'warn'}`}>{apNoteOf(i)}</span>
+                          {chk && !chk.ok && <p className="rqueue-issue small">Preflight: {chk.issues.join(' ')}</p>}
+                          {chk?.warnings?.length > 0 && <p className="small dim">{chk.warnings.join(' ')}</p>}
+                        </div>
+                      )
+                    })}
                   </div>
                 )
               })}
+              {approvedBoard && apChosen.length > 0 && (
+                <div className="media-actions">
+                  <button className="btn btn-small" disabled={apCheck?.busy || running} onClick={checkApproved}>
+                    {apCheck?.busy ? 'Checking approved shots…' : 'Check approved shots'}
+                  </button>
+                  {apCheck?.error && <span className="small pink">{apCheck.error}</span>}
+                  {apCheck?.result && (
+                    <span className={`small ${apCheck.result.failed ? 'pink' : 'dim'}`}>
+                      {apCheck.result.ready} of {apCheck.result.total} ready
+                      {apCheck.result.failed ? ` · ${apCheck.result.failed} need fixing` : ''}
+                      {apCheck.result.writer ? ` · writer ${apCheck.result.writer.ready ? 'ready' : `offline (${apCheck.result.writer.error})`}` : ''}
+                    </span>
+                  )}
+                </div>
+              )}
               {approvedBoard && !apItems.length && <p className="small dim">No scenes in this act yet.</p>}
               {!approvedBoard && <p className="small dim">Loading approved setups…</p>}
             </div>
@@ -1076,11 +1120,25 @@ export default function OvernightQueue({ notify, setup, ownCloud, openShot }) {
                           <strong className="rqueue-card-title">{i.title}</strong>
                           {i.version ? <span className="dim small">v{i.version}{i.inherited ? ' · scene' : ''}</span> : null}
                           {i.workflowRevision ? <span className="dim small">rev {i.workflowRevision}</span> : null}
-                          <span className={`mono small rqueue-status ${i.status}`}>{STATUS_LABEL[i.status] || i.status}</span>
+                          {i.enhanceStatus === 'enhanced' && <span className="mono small dim">Hermes enhanced</span>}
+                          {i.enhanceStatus === 'fallback' && <span className="mono small pink">Approved text (enhancer fallback)</span>}
+                          <span className={`mono small rqueue-status ${i.status}`}>{i.phase === 'briefing' ? 'Briefing…' : STATUS_LABEL[i.status] || i.status}</span>
                         </div>
                         <div className="rqueue-card-sub small dim">
                           {[i.actTitle, i.seqTitle, i.note].filter(Boolean).join(' · ')}
                         </div>
+                        {i.enhanceNote && <p className="small dim">{i.enhanceNote}</p>}
+                        {i.enhancedPrompt && i.form?.prompt && (
+                          <div className="small">
+                            <button
+                              className="link-btn mono small"
+                              onClick={() => setDiffOpen((s) => (s.has(key) ? new Set([...s].filter((x) => x !== key)) : new Set([...s, key])))}
+                            >
+                              {diffOpen.has(key) ? 'Hide diff' : 'As approved vs As rendered'}
+                            </button>
+                            {diffOpen.has(key) && <PromptDiff before={i.form.prompt} after={i.enhancedPrompt} />}
+                          </div>
+                        )}
                         {active && (
                           <div className="rqueue-card-progress">
                             <div className="rqueue-bar"><span style={{ width: `${ipct ?? 100}%` }} className={ipct == null ? 'rqueue-indet' : ''} /></div>

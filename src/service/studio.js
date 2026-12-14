@@ -31,6 +31,10 @@ import { REFINE_DEFAULTS, refineGraph } from './h3refine.js'
 import { explainFailure } from './failures.js'
 import { FACE_DETECTOR, FACE_NODES, FACE_STRENGTHS, FACE_TURBO, PLUS_NODES, faceRefineGraph } from './facerefine.js'
 import { LTX, LTX_FILES, ltxGraph, ltxTakes, planLtx, writeLtx } from './ltx.js'
+import { cameraText } from './camera.js'
+import { cleanBeats, compileBeats } from './beats.js'
+import { buildShotLookBrief, validateEnhancedPrompt } from './lookbrief.js'
+import { blocking, lintPrompt } from './lint.js'
 
 const SHOT_BOILERPLATE = [/^there is no (?:writing|text|lettering)/i, /^no (?:signs|text|labels|captions|writing|lettering)\b/i, /^(?:one|a single) (?:continuous|unbroken)\b/i, /^(?:filmed|shot) (?:on|with)\b/i, /^the camera\b/i, /^(?:handheld|static|locked[- ]off)\b/i]
 // A new shot's name from its prompt: the first words of [Shot 1] (not "subject_definitions" or the frames line),
@@ -514,22 +518,56 @@ export class Studio {
 
   // The prompt enhancer (promptenhance.js), shared by the H3, LTX and Seedance preview paths: the writer adds
   // natural motion and cinematic texture to the prompt the model reads; the shot's own words stay in plan.asked.
-  // A writer that doesn't answer never blocks the render — it goes as written, with a note on the job.
+  // A writer that doesn't answer — or returns a rewrite that drops dialogue, tags or LoRA triggers — never blocks
+  // a render: the shot goes out as approved, with a note on the job. A queue retry passes preEnhancedPrompt so it
+  // renders the exact enhanced text of its first attempt instead of asking the writer again.
   async enhanceAsked(asked, given) {
     const originalPrompt = asked.prompt
     let note = null
+    if (typeof given.preEnhancedPrompt === 'string' && given.preEnhancedPrompt.trim() && given.preEnhancedPrompt !== originalPrompt) {
+      asked.prompt = given.preEnhancedPrompt
+      return { originalPrompt, enhancedPrompt: asked.prompt, enhanceStatus: 'enhanced', note: 'Rendered with the enhanced prompt cached on its first attempt.' }
+    }
     if (given.enhance && this.promptEnhance && String(originalPrompt || '').trim()) {
       try {
-        const better = await this.promptEnhance({ ...asked, strength: given.enhanceStrength === 'light' ? 'light' : 'full', character: this.characters().find((c) => c.id === asked.character)?.name || null })
+        const chars = this.characters()
+        const char = chars.find((c) => c.id === asked.character) || null
+        const brief = given.lookBrief || this.buildLookBrief?.(given) || buildShotLookBrief({ form: given, characters: chars })
+        const images = this.enhanceImages ? await this.enhanceImages(given.media || [], asked.mode || 'text').catch(() => []) : []
+        const motionStyle = asked.motion_style || 'live_action'
+        const beats = asked.beats?.length ? cleanBeats(asked.beats, asked.seconds, { motionStyle }) : []
+        const compiledBeats = beats.length ? compileBeats(beats, { intent: asked.intent, locks: asked.locks, motionStyle }) : null
+        const raw = await this.promptEnhance({
+          ...asked,
+          strength: given.enhanceStrength === 'light' ? 'light' : 'full',
+          character: char?.name || null,
+          brief,
+          images,
+          compiledCamera: cameraText(given.camera),
+          compiledBeats,
+          timeoutMs: given.enhanceTimeoutMs || 240000
+        })
+        const res = typeof raw === 'string' ? { prompt: raw } : raw || {}
+        const better = String(res.prompt || '').trim()
         if (better && better !== originalPrompt) {
+          const check = validateEnhancedPrompt({ before: originalPrompt, after: better, brief })
+          const ctx = { mode: asked.mode, seconds: asked.seconds, media: given.media || [], character: char, voiceLine: given.voiceLine }
+          const beforeErrs = new Set(blocking(lintPrompt(originalPrompt, ctx)).map((f) => f.code))
+          const newErrs = blocking(lintPrompt(better, ctx)).filter((f) => !beforeErrs.has(f.code))
+          if (!check.ok || newErrs.length) {
+            note = `The prompt enhancer’s rewrite broke its checks (${[...check.issues, ...newErrs.map((f) => f.message)].join(' ')}), so the shot rendered with your approved prompt.`
+            return { originalPrompt, enhancedPrompt: null, enhanceStatus: 'fallback', enhanceWarnings: [...(res.warnings || []), ...check.issues], note }
+          }
           asked.prompt = better
           note = 'The writer enhanced the prompt — the shot page shows your words and, under “As rendered”, the enhanced ones.'
+          return { originalPrompt, enhancedPrompt: better, enhanceStatus: 'enhanced', enhanceWarnings: res.warnings || [], note }
         }
       } catch (err) {
         note = `The prompt enhancer didn’t answer (${err.message}), so the shot rendered with your prompt as written.`
+        return { originalPrompt, enhancedPrompt: null, enhanceStatus: 'fallback', note }
       }
     }
-    return { originalPrompt, note }
+    return { originalPrompt, enhancedPrompt: null, enhanceStatus: given.enhance ? 'unchanged' : null, note }
   }
 
   // Local files (absolute paths) are uploaded into ComfyUI's input folder; names already in input pass through.
@@ -552,7 +590,8 @@ export class Studio {
     const asked = applySpeed(withPreviewSize(given, this.previewSize?.()))
     // the prompt enhancer (promptenhance.js): the writer adds natural motion and cinematic texture; the shot's
     // own words stay in plan.asked. A writer that doesn't answer never blocks the render — it goes as written.
-    const { originalPrompt, note: enhanceNote } = await this.enhanceAsked(asked, given)
+    const enhanceResult = await this.enhanceAsked(asked, given)
+    const { originalPrompt, note: enhanceNote } = enhanceResult
     // @ mentions (cast.js): the picked character's becomes {char}; anyone or anywhere else with a picture is attached.
     // extra: members only this shot can mention (a music video's references: people, products, places, things)
     const members = [...this.cast.members(), ...extra.filter((m) => m?.handle && m.picture)]
@@ -617,12 +656,17 @@ export class Studio {
     // the run keeps what was asked as written (mentions and all, media as local files), for "Edit and run again";
     // with the enhancer on, asked.prompt is the person's own words and request.prompt the enhanced one
     plan.asked = { prompt: originalPrompt, mode: asked.mode, media: (asked.media || []).map((m) => ({ kind: m.kind, file: m.file || m.path, ...(m.softMouth ? { softMouth: true } : {}) })), voiceLine: asked.voiceLine || null, ...(asked.with?.length ? { with: asked.with } : {}) }
+    if (enhanceResult.enhanceStatus) plan.promptEnhance = { status: enhanceResult.enhanceStatus, enhancedPrompt: enhanceResult.enhancedPrompt, warnings: enhanceResult.enhanceWarnings || [] }
     const run = project.jobs.length + 1
     const name = `${slug(project.name)}_${project.id}_r${run}`
     plan.values['80'] = name
     const job = await this.submit({ kind: 'previews', project, plan, name })
     const jobNotes = [cloudFast ? 'Fast render (SelfLift) crashes the cloud GPU’s ComfyUI, so this shot rendered on Pika’s standard schedule instead.' : null, enhanceNote].filter(Boolean)
-    return jobNotes.length ? this.updateJob(job.id, { note: jobNotes.join(' ') }) : job
+    const patch = {
+      ...(jobNotes.length ? { note: jobNotes.join(' ') } : {}),
+      ...(enhanceResult.enhanceStatus ? { enhanceStatus: enhanceResult.enhanceStatus, enhancedPrompt: enhanceResult.enhancedPrompt } : {})
+    }
+    return Object.keys(patch).length ? this.updateJob(job.id, patch) : job
   }
 
   // What a finish of this previews job would produce, without rendering.
@@ -1895,7 +1939,7 @@ export class Studio {
     // a failed job also says what went wrong in plain words (failures.js); job.error stays as ComfyUI wrote it
     const explain = job.status === 'error' && job.error ? explainFailure(job.error, { where: job.where, kind: job.kind }) : null
     // the request goes out whole: the shot page shows its prompt in full
-    return { ...rest, ...(explain ? { explain } : {}), plan: { resolved: job.plan?.resolved, request: job.plan?.request, finish: job.plan?.finish, asked: job.plan?.asked, enhance: job.plan?.enhance, engine: job.plan?.engine, refs: job.plan?.refs } }
+    return { ...rest, ...(explain ? { explain } : {}), plan: { resolved: job.plan?.resolved, request: job.plan?.request, finish: job.plan?.finish, asked: job.plan?.asked, enhance: job.plan?.enhance, promptEnhance: job.plan?.promptEnhance, engine: job.plan?.engine, refs: job.plan?.refs } }
   }
 
   listJobs(projectId) {
