@@ -236,10 +236,13 @@ export class Cloud {
     return JSON.parse(line.slice(9))
   }
 
-  // A local file (a character LoRA or RefMod) into the models volume, at the same relative path.
-  uploadModel(localFile, remotePath) {
+  // A local file (a character LoRA or RefMod) into the models volume, at the same relative path. Modal's CLI
+  // put reports no intermediate progress: onProgress gets 0 at the start and the size when the put returns.
+  uploadModel(localFile, remotePath, onProgress) {
     this.onLog(`Uploading ${path.basename(localFile)}…`)
-    return this.modal(['volume', 'put', 'iv-studio-models', localFile, remotePath, '--force'])
+    const size = fs.statSync(localFile).size
+    onProgress?.(0, size)
+    return this.modal(['volume', 'put', 'iv-studio-models', localFile, remotePath, '--force']).then((r) => (onProgress?.(size, size), r))
   }
 
   // The containers running Techlit Studio's cloud app right now (each holds a GPU while it's up).

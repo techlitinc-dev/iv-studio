@@ -316,6 +316,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
     runpodAllGpus: call('cloud:runpodAllGpus'),
     runpodPods: call('cloud:runpodPods'),
     syncLoras: call('cloud:syncLoras'),
+    uploadLora: call('cloud:uploadLora'),
     dash: call('cloud:dash'),
     setBudget: call('cloud:setBudget'),
     setRate: call('cloud:setRate'),

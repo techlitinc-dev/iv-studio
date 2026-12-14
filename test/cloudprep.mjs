@@ -314,8 +314,54 @@ async function syncTests() {
   fs.rmSync(dir, { recursive: true, force: true })
 }
 
+async function uploadOneTests() {
+  console.log('uploading one LoRA on demand (the LoRAs page’s Upload button)')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-one-'))
+  const a = path.join(dir, 'a.safetensors')
+  fs.writeFileSync(a, Buffer.alloc(2048, 1))
+  const calls = []
+  const events = []
+  const provider = {
+    name: 'runpod',
+    download: async () => {},
+    // the provider reports bytes as the chunks land (runpod.js); the prep forwards them on the event
+    upload: async (file, remote, sha, onProgress) => (calls.push(['upload', remote, sha]), onProgress?.(fs.statSync(file).size, fs.statSync(file).size)),
+    changed: async () => calls.push(['changed']),
+    room: async () => null
+  }
+  const prep = new CloudPrep({
+    dataDir: dir,
+    provider,
+    catalog,
+    stamp: 's1',
+    ask: async () => true,
+    localFile: async (kind, name) => (name === 'a.safetensors' ? a : null),
+    localNames: async () => ({ loras: ['a.safetensors'], refmods: [] }),
+    hfToken: () => null,
+    fetchInfo: async () => snapshot,
+    onEvent: (e) => events.push(e)
+  })
+  const r1 = await prep.uploadOne('loras', 'a.safetensors')
+  ok(r1.uploaded.join() === 'a.safetensors' && calls.filter((c) => c[0] === 'upload').length === 1, 'uploadOne: the picked LoRA goes up, with its SHA-256')
+  ok(events.some((e) => e.state === 'uploading' && e.sent === 2048 && e.total === 2048), 'uploadOne: byte progress rides the uploading event (sent/total)')
+  const r2 = await prep.uploadOne('loras', 'a.safetensors')
+  ok(r2.already === true && calls.filter((c) => c[0] === 'upload').length === 1, 'uploadOne: one already up there is not sent again')
+  let missingMsg = null
+  try {
+    await prep.uploadOne('loras', 'ghost.safetensors')
+  } catch (e) {
+    missingMsg = e.message
+  }
+  ok(missingMsg && /isn't on this PC/.test(missingMsg), 'uploadOne: a LoRA this PC doesn’t have is refused in words')
+  fs.writeFileSync(a, Buffer.alloc(4096, 3))
+  const r3 = await prep.uploadOne('loras', 'a.safetensors')
+  ok(r3.uploaded.join() === 'a.safetensors' && calls.filter((c) => c[0] === 'upload').length === 2, 'uploadOne: a changed file (its size moved) goes up again')
+  fs.rmSync(dir, { recursive: true, force: true })
+}
+
 await prepTests()
 await syncTests()
+await uploadOneTests()
 await comfyTests()
 bundleTests()
 await pythonTests()

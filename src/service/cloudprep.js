@@ -270,9 +270,10 @@ export class CloudPrep {
     return run
   }
 
-  // Every LoRA and RefMod on this PC pushed to the volume, new or changed ones only: after a pod wakes, after a
-  // Civitai download lands, or from the Cloud page's Sync button, so a render never waits for an upload the app
-  // could have done earlier. "Changed" is the file's size against the upload ledger (a new version of a LoRA is a
+  // Every LoRA and RefMod on this PC pushed to the volume, new or changed ones only, from the Cloud page's
+  // Sync button — nothing goes up by itself: a single LoRA uploads on the person's click (uploadOne, the LoRAs
+  // page's Upload button) and a render still missing one uploads just that file after asking (prepareNow).
+  // "Changed" is the file's size against the upload ledger (a new version of a LoRA is a
   // different size); the SHA-256 is still checked on the way up, and the ledger remembers it.
   syncLocal() {
     const run = this.queue.then(() => this.syncLocalNow())
@@ -307,13 +308,48 @@ export class CloudPrep {
     for (const [i, f] of todo.entries()) {
       this.onEvent({ state: 'uploading', label: f.name, index: i + 1, count: todo.length })
       const sha256 = await sha256Of(f.file)
-      await this.provider.upload(f.file, f.remote, sha256)
+      await this.provider.upload(f.file, f.remote, sha256, (sent, total) => this.onEvent({ state: 'uploading', label: f.name, index: i + 1, count: todo.length, sent, total }))
       this.record({ [f.remote]: true })
       this.saveLedger({ uploads: { ...this.ledger().uploads, [f.remote]: { sha256, size: f.size, at: new Date().toISOString() } } })
     }
     await this.provider.changed?.()
     this.onEvent({ state: 'done' })
     return { uploaded: todo.map((f) => f.name) }
+  }
+
+  // One named LoRA or RefMod from this PC onto the volume, on the person's click (the LoRAs page's Upload
+  // button) — nothing is uploaded without that. Room is asked about when it won't fit; the SHA-256 is checked
+  // on the way up and the ledger remembers it, so a render never re-sends it.
+  uploadOne(kind, name) {
+    const run = this.queue.then(() => this.uploadOneNow(kind, name))
+    this.queue = run.catch(() => {})
+    return run
+  }
+  async uploadOneNow(kind, name) {
+    if (!['loras', 'refmods'].includes(kind)) throw new Error('Only LoRAs and RefMods can be uploaded.')
+    if (!name || typeof name !== 'string') throw new Error('Pick a LoRA first.')
+    // a catalog model under the same name is the volume's own download, never this PC's to push
+    if (kind === 'loras' && this.catalog.find((x) => x.rel === name)) throw new Error(`${name} is one of the cloud's own models, not a file from this PC.`)
+    const remote = kind === 'refmods' ? `refmods/${name}.safetensors` : `loras/${name}`
+    const file = await this.localFile(kind, name)
+    if (!file) throw new Error(`${name} isn't on this PC.`)
+    const size = fs.statSync(file).size
+    const known = this.ledger().uploads?.[remote]
+    if (known && known.size === size && this.have().has(remote)) return { uploaded: [], already: true }
+    const grow = (await this.provider.room?.(size)) || null
+    if (grow) {
+      const ok = await this.ask({ downloads: [{ id: remote, label: name, size }], bytes: size, grow, provider: this.provider.name })
+      if (!ok) throw Object.assign(new Error('Not uploaded: it needs more room on your cloud storage.'), { code: 'declined' })
+      await this.provider.grow(grow.toGb)
+    }
+    this.onEvent({ state: 'uploading', label: name, index: 1, count: 1 })
+    const sha256 = await sha256Of(file)
+    await this.provider.upload(file, remote, sha256, (sent, total) => this.onEvent({ state: 'uploading', label: name, index: 1, count: 1, sent, total }))
+    this.record({ [remote]: true })
+    this.saveLedger({ uploads: { ...this.ledger().uploads, [remote]: { sha256, size, at: new Date().toISOString() } } })
+    await this.provider.changed?.()
+    this.onEvent({ state: 'done' })
+    return { uploaded: [name] }
   }
 
   async prepareNow(graph) {
@@ -357,7 +393,7 @@ export class CloudPrep {
     for (const [i, f] of files.entries()) {
       this.onEvent({ state: 'uploading', label: f.name, index: i + 1, count: files.length })
       const sha256 = await sha256Of(f.file)
-      await this.provider.upload(f.file, f.remote, sha256)
+      await this.provider.upload(f.file, f.remote, sha256, (sent, total) => this.onEvent({ state: 'uploading', label: f.name, index: i + 1, count: files.length, sent, total }))
       this.record({ [f.remote]: true })
       this.saveLedger({ uploads: { ...this.ledger().uploads, [f.remote]: { sha256, size: f.size, at: new Date().toISOString() } } })
     }

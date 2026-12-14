@@ -547,7 +547,7 @@ function RunPodSteps({ st, busy, run, notify, refresh, links }) {
             <button
               className="link-btn mono small"
               disabled={!!busy || st.target !== 'cloud'}
-              title={st.target !== 'cloud' ? 'Switch rendering to your cloud first (the button above)' : 'Every LoRA and RefMod on this PC to the volume, new and changed ones only. Starts the pod if it’s off. New LoRAs also go up by themselves: when one downloads while the pod is on, and after every wake.'}
+              title={st.target !== 'cloud' ? 'Switch rendering to your cloud first (the button above)' : 'Every LoRA and RefMod on this PC to the volume, new and changed ones only. Starts the pod if it’s off. To send just one, use the Upload button on its card in LoRAs → Yours.'}
               onClick={() => run('Syncing LoRAs', () => window.ivstudio.cloud.syncLoras())}
             >
               Sync LoRAs

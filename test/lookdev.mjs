@@ -268,7 +268,8 @@ await ok('Hermes looks at the pictures and rewrites the prompt; cinematography p
   assert.match(req.messages[0].content, /EXT\. BUS STOP - NIGHT/)
   assert.match(req.messages[0].content, /rainy naturalism/)
   assert.match(req.system, /grey 3D previz frame/)
-  assert.match(req.system, /skin texture, fabric weave/)
+  assert.match(req.system, /full photorealism/)
+  assert.match(req.system, /visible pores/)
   assert.equal(lookdev.get(filmId).acts[0].scenes[0].shots[0].beats[0].prompt, out.prompt, 'the rewritten prompt is saved on the beat')
 
   // cinematography setups are stored per beat and their phrases live in the prompt

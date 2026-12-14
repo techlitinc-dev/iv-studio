@@ -439,6 +439,35 @@ function Yours({ items, setItems, onPick, onOpenCivitai, compact = false, notify
   const [all, setAll] = useState(false)
   const [q, setQ] = useState('')
   const [looking, setLooking] = useState(null)
+  // the Upload button shows only when rendering goes to the person's own RunPod (nothing uploads by itself:
+  // the button puts just that LoRA on the volume; Sync LoRAs on the Cloud page pushes everything)
+  const [cloudTarget, setCloudTarget] = useState(null)
+  const [uploading, setUploading] = useState(null) // the LoRA name currently going up
+  const [progress, setProgress] = useState(null) // { name, sent, total } of the upload the cloud is reporting
+  useEffect(() => {
+    window.ivstudio.cloud
+      .usage()
+      .then((u) => setCloudTarget(u && u.setup && u.provider === 'runpod' && u.target === 'cloud' ? 'runpod' : null), () => {})
+    // byte progress for the Upload button's bar: the main process re-reports the uploading event with
+    // sent/total as the chunks land, and 'done'/'error' retire the bar
+    const offPrep = window.ivstudio.cloud.onPrep?.((e) => {
+      if (e.state === 'uploading' && e.sent != null) setProgress({ name: e.label, sent: e.sent, total: e.total })
+      else if (e.state === 'done' || e.state === 'error') setProgress(null)
+    })
+    return () => offPrep?.()
+  }, [])
+  async function upload(x) {
+    setUploading(x.name)
+    try {
+      const r = await window.ivstudio.cloud.uploadLora({ kind: 'loras', name: x.name })
+      notify(r?.already ? `${loraTitle(x.name)} is already on your cloud volume.` : `${loraTitle(x.name)} is on your RunPod volume now — renders there can use it.`, 'info')
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setUploading(null)
+      setProgress(null)
+    }
+  }
   const shown = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean)
     const mine = (x) => x.family === family
@@ -515,6 +544,14 @@ function Yours({ items, setItems, onPick, onOpenCivitai, compact = false, notify
                     {x.size ? MB(x.size) : ''}
                     {x.civitai?.trainedWords?.length ? ` · ${x.civitai.trainedWords[0]}` : ''}
                   </span>
+                  {progress?.name === x.name && (
+                    <span className="lora-up" title={`Uploading to your cloud volume — ${MB(progress.sent)} of ${MB(progress.total)}`}>
+                      <span className="bar">
+                        <span style={{ width: `${progress.total ? Math.min(100, Math.round((progress.sent / progress.total) * 100)) : 0}%` }} />
+                      </span>
+                      <span className="mono small">{progress.total ? Math.min(100, Math.round((progress.sent / progress.total) * 100)) : 0}%</span>
+                    </span>
+                  )}
                 </span>
                 <span className="lora-card-tools">
                   <button className={`lora-fav ${x.prefs.favourite ? 'on' : ''}`} title={x.prefs.favourite ? 'Remove from favourites' : 'Add to favourites'} onClick={(e) => (e.stopPropagation(), fav(x))}>
@@ -538,6 +575,16 @@ function Yours({ items, setItems, onPick, onOpenCivitai, compact = false, notify
                   {x.civitai && onOpenCivitai && (
                     <button className="link-btn mono small" onClick={(e) => (e.stopPropagation(), onOpenCivitai(x.civitai.modelId))}>
                       Info
+                    </button>
+                  )}
+                  {cloudTarget && (
+                    <button
+                      className="link-btn mono small"
+                      disabled={!!uploading}
+                      title={`Upload ${loraTitle(x.name)} to your RunPod cloud storage, so renders there can use it. Starts the cloud GPU if it's off.`}
+                      onClick={(e) => (e.stopPropagation(), upload(x))}
+                    >
+                      {uploading === x.name ? 'Uploading…' : 'Upload'}
                     </button>
                   )}
                 </span>

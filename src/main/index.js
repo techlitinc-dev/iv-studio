@@ -1164,17 +1164,7 @@ app.whenReady().then(() => {
   handle('loras:meta', () => ({ tags: LORA_TAGS, sorts: LORA_SORTS, families: LORA_FAMILIES, sites: CIVITAI_SITES, mature: !!readSettings(BASE).civitaiMature, hasKey: !!readSettings(BASE).civitaiKey }))
   handle('loras:search', (opts) => civitai.search(opts))
   handle('loras:model', (id) => civitai.model(id))
-  handle('loras:download', (opts) =>
-    civitai.download(opts).then((r) => {
-      // a LoRA that landed while the cloud pod is up goes straight to its volume, so the next render has it
-      const s = readSettings(BASE)
-      if (s.target === 'cloud' && (s.cloudProvider || 'modal') === 'runpod' && s.runpod?.url)
-        cloudPrepFor('runpod', null)
-          .syncLocal()
-          .catch(() => {})
-      return r
-    })
-  )
+  handle('loras:download', (opts) => civitai.download(opts))
   handle('loras:downloads', () => civitai.downloadState())
   handle('loras:yours', () => civitai.yours())
   handle('loras:identify', (name) => civitai.identify(name))
@@ -2350,14 +2340,23 @@ app.whenReady().then(() => {
     return { pods, volumeGone }
   })
   // The Cloud page's Sync LoRAs button: every LoRA and RefMod on this PC to the volume, new and changed ones only.
-  // Starts the pod when it's off (the person asked — one of the few places a pod may start); after a fresh start
-  // the wake's own sync has already run, and this one finds nothing left (the ledger), so it costs nothing.
+  // Starts the pod when it's off (the person asked — one of the few places a pod may start).
   handle('cloud:syncLoras', () =>
     cloudTask('syncing LoRAs to your cloud', async () => {
       const s = readSettings(BASE)
       if (s.target !== 'cloud' || (s.cloudProvider || 'modal') !== 'runpod') throw new Error('Syncing LoRAs is for your own RunPod cloud: set it up and switch rendering to it on the Cloud page.')
       await wakeRunpod({ create: true })
       return cloudPrepFor('runpod', null).syncLocal()
+    })
+  )
+  // The LoRAs page's Upload button on one LoRA/RefMod card: just that file to the volume. Starts the pod when it's
+  // off (the person asked); nothing is uploaded to the cloud without a click here, Sync LoRAs, or a render asking.
+  handle('cloud:uploadLora', ({ kind = 'loras', name } = {}) =>
+    cloudTask(`uploading ${name} to your cloud`, async () => {
+      const s = readSettings(BASE)
+      if (s.target !== 'cloud' || (s.cloudProvider || 'modal') !== 'runpod') throw new Error('Uploading LoRAs is for your own RunPod cloud: set it up and switch rendering to it on the Cloud page.')
+      await wakeRunpod({ create: true })
+      return cloudPrepFor('runpod', null).uploadOne(kind, name)
     })
   )
   // the pod's own ComfyUI canvas in a browser: the gate wants the token on every call, which a browser can't send,
@@ -2674,11 +2673,9 @@ app.whenReady().then(() => {
         }
         t.finish()
         send('cloud:setupDone', { ok: true, title: 'Cloud GPU is ready', body: `ComfyUI is up on your RunPod (${about(t.snapshot().elapsed)}).` })
-        // the pod is up: push any new or changed LoRAs to the volume in the background, so no render waits on them
-        cloudPrepFor('runpod', null)
-          .syncLocal()
-          .catch(() => {})
-        // and bring home, in the background, the renders that finished while no pod was up to send them
+        // LoRAs are no longer pushed by themselves: one uploads on the person's click (cloud:uploadLora, the
+        // LoRAs page's Upload button) and a render still missing one uploads just that file after asking.
+        // Bring home, in the background, the renders that finished while no pod was up to send them.
         bringHomeCloudJobs().catch(() => {})
         return url
       } catch (err) {
@@ -2778,7 +2775,7 @@ app.whenReady().then(() => {
         }
       )
     },
-    upload: (file, remote) => cloud.uploadModel(file, remote),
+    upload: (file, remote, sha256, onProgress) => cloud.uploadModel(file, remote, onProgress),
     async changed() {
       const running = await cloud.containers().catch(() => [])
       if (!running.length) return
@@ -2814,7 +2811,7 @@ app.whenReady().then(() => {
       const url = await freshPod()
       await runpod.fetchModels(url, runpodToken(), entries.map((e) => e.id), { hf: hfToken(), onProgress: (f) => f.current && onEvent(f.current) })
     },
-    upload: async (file, remote) => runpod.uploadModel(await freshPod(), runpodToken(), file, remote),
+    upload: async (file, remote, sha256, onProgress) => runpod.uploadModel(await freshPod(), runpodToken(), file, remote, { onProgress }),
     async room(bytes) {
       const r = readSettings(BASE).runpod || {}
       const vol = r.volumeId ? await runpod.volume(r.volumeId) : null

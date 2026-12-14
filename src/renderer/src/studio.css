@@ -4070,6 +4070,21 @@ body.resizing * {
   background: rgba(16, 12, 14, 0.75);
   padding: 4px 8px;
 }
+/* the Upload button's bar: bytes sent of the LoRA on its way to the cloud volume */
+.lora-up {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+.lora-up .bar {
+  flex: 1;
+  max-width: none;
+  min-width: 60px;
+}
+.lora-up .mono {
+  color: var(--paper-dim);
+}
 .lora-fav {
   width: 30px;
   height: 30px;

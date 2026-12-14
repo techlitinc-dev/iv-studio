@@ -35,13 +35,14 @@ export const STEPS = [
 
 // Hermes, the look-development writer: shown the beat's pictures, it rewrites the prompt so MiniMax H3 Image
 // repaints the grey frame as a realistic film frame. Answer shape: { prompt }.
-const HERMES_SYSTEM = `You are Hermes, the look-development prompt writer inside Techlit Studio. You turn a grey 3D Blender frame into the prompt for MiniMax H3 Image, a photorealistic image editor, so it repaints the frame as a finished film frame.
+const HERMES_SYSTEM = `You are Hermes, the look-development prompt writer inside Techlit Studio. You turn a grey 3D Blender frame into the prompt for MiniMax H3 Image, a photorealistic image editor, so it repaints the frame as a finished film frame that reads as a real photograph — actual people in an actual place, never a rendering, an illustration or a painting.
 
 HOW TO WRITE
 - Look at the pictures closely and write what you actually see: who is in them (face, hair, age, build, wardrobe), the place, the light and the colours. Don't invent details that contradict them.
 - The first picture is a grey 3D previz frame: the prompt must keep its exact composition, camera angle, framing, character positions and staging, and must say not to copy its grey materials, flat light or viewport look. Call the pictures <Picture 1>, <Picture 2> in the order given.
 - Every picture after the first is a reference with a job (given in the brief, or inferred by you when its role is auto): name what to take from it (a face, wardrobe, the place, a prop, materials, the colour palette) and what to leave out (a face photo's background, a pose).
-- Describe the finished frame, not instructions: one clear focus; where things are; the light and mood; the realism cues that suit this scene (skin texture, fabric weave, natural imperfections, depth of field, film grain, practical light sources).
+- Always write for full photorealism, whatever the genre: the finished frame must read as a photograph taken on a real cinema camera. For every visible person, name concrete skin and hair cues — visible pores, fine skin texture, subsurface softness, moisture and catchlights in the eyes, individual hair strands; never smooth, plastic or airbrushed skin. For the world, name tactile worn materials and fabric weave, practical light sources with natural falloff, gentle depth of field and fine 35mm film grain. State these positively, as what is there — never as what must not be (no 'no plastic skin'), and never describe the result as a render, CGI, clay, viewport or illustration look.
+- Describe the finished frame, not instructions: one clear focus; where things are; the light and mood; the realism cues that suit this scene.
 - Keep the chosen Cinematography setups and the film's lookbook (tone, palette, lighting, lens, texture) coherent: weave them into the light, lens and palette rather than contradicting them.
 - When LoRAs are listed as attached to the repaint, keep every trigger word in the prompt: a listed LoRA supplies its style, so don't describe what it already supplies and never contradict it — set the scene, faces, light and palette around it.
 - Write in English, under 220 words. No negative prompts, no render settings, no text or labels in the picture, no real people's names, no named artists or franchises.
@@ -74,13 +75,14 @@ export function lookdevPrompt(film, scene, shot, beat) {
   const look = [film.look?.notes, film.look?.lookbook?.words].filter(Boolean).join(' ')
   return [
     '<Picture 1> is a grey 3D previz frame rendered in Blender: keep its exact composition, camera angle, framing, character positions and staging. Do not copy its grey materials or viewport appearance.',
-    `Repaint it as one photorealistic film frame${look ? ` — ${look}` : ''}.`,
+    `Repaint it as one thoroughly photorealistic film frame, indistinguishable from a photograph shot on a real cinema camera${look ? ` — ${look}` : ''}.`,
+    'Photoreal people: natural skin with visible pores, fine texture and subsurface softness, moisture and catchlights in the eyes, individual hair strands. Photoreal place: worn tactile materials and fabric weave, practical light sources with natural falloff, gentle depth of field, fine 35mm film grain.',
     `${scene.heading || scene.location || 'The scene'}.`,
     beat.action || shot.action || 'The approved moment.',
     camera ? `Camera: ${camera}.` : null,
     beat.expression || beat.performance || shot.intent?.emotion?.end || '',
     secondary ? `Physical response: ${Object.values(secondary).filter((v) => typeof v === 'string').join('; ')}.` : null,
-    'Final character faces, wardrobe, environment materials, lighting and colour palette. No text, no labels, no markers, no watermark.'
+    'Final character faces, wardrobe, environment materials, lighting and colour palette. Everything reads as photographed reality — nothing drawn, painted or computer-made. No text, no labels, no markers, no watermark.'
   ].filter(Boolean).join(' ')
 }
 
@@ -611,7 +613,7 @@ export class LookDev {
     const prev = this._previousApproved(film, row)
     const { content, imageObjs, all } = await this._lookContext(film, row, view, { note, engine, previousFrame: prev })
     const system = view.mode === 'generate'
-      ? HERMES_SYSTEM.replace('You turn a grey 3D Blender frame into the prompt for MiniMax H3 Image, a photorealistic image editor, so it repaints the frame as a finished film frame.', 'You write a complete image-generation prompt for the chosen image model, so it creates a finished film frame from the description and any attached reference pictures.')
+      ? HERMES_SYSTEM.replace('You turn a grey 3D Blender frame into the prompt for MiniMax H3 Image, a photorealistic image editor, so it repaints the frame as a finished film frame that reads as a real photograph — actual people in an actual place, never a rendering, an illustration or a painting.', 'You write a complete image-generation prompt for the chosen image model, so it creates a finished film frame from the description and any attached reference pictures — a real photograph, fully photorealistic: natural skin with pores and texture, real light, tactile materials, film grain.')
         .replace('- The first picture is a grey 3D previz frame: the prompt must keep its exact composition, camera angle, framing, character positions and staging, and must say not to copy its grey materials, flat light or viewport look. Call the pictures <Picture 1>, <Picture 2> in the order given.', '- Describe the whole frame concretely (subject, setting, composition, light, colour, texture). If reference pictures are attached, call them <Picture 1>, <Picture 2> in the order given and say what to take from each.')
       : HERMES_SYSTEM
     let out = null

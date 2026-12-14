@@ -362,8 +362,9 @@ export class RunPod {
   }
 
   // A local file (a character LoRA or RefMod) into the volume's models folder, through the running pod's
-  // gate in 64 MB chunks, then checked against its SHA-256 there.
-  async uploadModel(url, token, localFile, remotePath) {
+  // gate in 64 MB chunks, then checked against its SHA-256 there. onProgress(sent, total) reports bytes as
+  // the chunks land, for the LoRAs page's upload bar.
+  async uploadModel(url, token, localFile, remotePath, { onProgress } = {}) {
     this.onLog(`Uploading ${path.basename(localFile)}…`)
     const size = fs.statSync(localFile).size
     const hash = createHash('sha256')
@@ -375,6 +376,7 @@ export class RunPod {
         hash.update(buf)
         const res = await this.fetch(`${url}/iv/upload?path=${encodeURIComponent(remotePath)}&offset=${offset}`, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: buf })
         if (!res.ok) throw new Error(`Uploading ${path.basename(localFile)} failed (${res.status}): ${(await res.text()).slice(0, 200)}`)
+        onProgress?.(Math.min(offset + buf.length, size), size)
         if (size === 0) break
       }
     } finally {
