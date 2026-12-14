@@ -58,7 +58,8 @@ import { writeReviewHtmlSite } from '../service/review-html'
 import { doodActs, runBreakdown, stripboard } from '../service/breakdown'
 import { RenderQueue, estimate as queueEstimate } from '../service/renderqueue'
 import { SavedShots } from '../service/savedshots'
-import { enhancePrompt } from '../service/promptenhance'
+import { enhanceVideoPrompt } from '../service/promptenhance'
+import { buildShotLookBrief } from '../service/lookbrief'
 import { rewritePrevisPrompt } from '../service/previzrewrite'
 import { DEFAULT_TRACKS } from '../service/timeline'
 import { SCENE_KINDS, SIZZLE_FORMATS, Sizzles } from '../service/sizzle'
@@ -67,7 +68,7 @@ import { AppUpdate } from '../service/appupdate'
 import { MediaTools } from '../service/media'
 import ffmpegStatic from 'ffmpeg-ffprobe-static'
 import { ModelInstaller, hfLoginFrom, setSavedHfToken } from '../service/models'
-import { CONTEXT_IR_PRICE, localChat, localWriterModel, normalizeOllamaUrl, ollamaExe, ollamaIsLocal, ollamaStatus, pullModel, setOllamaSource, unloadOllama } from '../service/prompter'
+import { CONTEXT_IR_PRICE, imagesFor, jpegOf, localChat, localWriterModel, normalizeOllamaUrl, ollamaExe, ollamaIsLocal, ollamaStatus, pullModel, setOllamaSource, unloadOllama } from '../service/prompter'
 import { normalizeApiBase, openaiStatus, parseHeaders, setLlmSource } from '../service/llm'
 import { askWriter, loadSlate, lookbook, promptVariants, rewritePrompt, writerName } from '../service/filmcraft'
 import { planContract } from '../service/planner'
@@ -405,7 +406,9 @@ function makeStudio() {
   if (s.target === 'cloud' && (s.cloudProvider || 'modal') === 'modal') studio.comfy.gate = () => modalGate?.()
   // the prompt enhancer (promptenhance.js): Create's "Enhance" toggle and the queue's saved shots both come
   // through generatePreviews, so the pass lives here, on the writer picked in Settings → Prompt writer
-  studio.promptEnhance = (asked) => enhancePrompt(asked, { writer: writerOf(readSettings(BASE)), gpuBusy: () => studio.gpuBusy?.() })
+  studio.buildLookBrief = (form) => buildShotLookBrief({ form, characters: studio.characters(), loraLibrary: civitai?.library?.() || null, recommended: RECOMMENDED })
+  studio.enhanceImages = (media, mode) => imagesFor(media, mode)
+  studio.promptEnhance = (asked) => enhanceVideoPrompt(asked, { writer: writerOf(readSettings(BASE)), gpuBusy: () => studio.gpuBusy?.() })
   // the person's own cloud: model lists without a GPU, and a render's models and LoRAs put there first (cloudprep.js)
   if (s.target === 'cloud' && (onRunPod || ((s.cloudProvider || 'modal') === 'modal' && s.cloud?.url))) {
     const comfy = studio.comfy
@@ -1512,6 +1515,28 @@ app.whenReady().then(() => {
   })
   handle('renderqueue:start', (opts) => renderQueue.start(opts))
   handle('renderqueue:approvedBoard', (filmId, opts) => renderQueue.approvedBoard(filmId, opts))
+  handle('renderqueue:preflightApproved', async (opts) => {
+    const names = await localNames().catch(() => ({ loras: [] }))
+    const known = new Set((names.loras || []).map((n) => String(n).replace(/\\/g, '/')))
+    const w = writerOf(readSettings(BASE))
+    const writerStatus = async () => {
+      if (isHarness(w.engine)) return agentsStatus()?.[w.engine]?.installed ? { ready: true, engine: w.engine } : { ready: false, engine: w.engine, error: `${w.engine} isn't installed` }
+      if (readSettings(BASE).promptEngine === 'openai') {
+        const st = await openaiStatus({ ...llmOf(readSettings(BASE)), provider: 'openai' }).catch((e) => ({ ok: false, error: e.message }))
+        return st.ok ? { ready: true, engine: 'openai' } : { ready: false, engine: 'openai', error: st.error || "the OpenAI-compatible writer isn't answering" }
+      }
+      const st = await ollamaStatus()
+      const model = w.model || readSettings(BASE).ollamaModel
+      return st.running && (!model || st.models.some((m) => m.name === model)) ? { ready: true, engine: 'local' } : { ready: false, engine: 'local', error: st.running ? `the writer model ${model} isn't installed in Ollama` : "Ollama isn't answering" }
+    }
+    return renderQueue.preflightApproved(opts || {}, {
+      fileExists: (f) => fs.existsSync(f),
+      loraKnown: (n) => known.has(n) || cloudCatalogList.some((e) => e.root === 'loras' && e.rel === n),
+      briefOf: (form) => studio.buildLookBrief(form),
+      recommended: RECOMMENDED,
+      writerStatus
+    })
+  })
   handle('renderqueue:startApproved', (opts) => renderQueue.startApproved(opts))
   handle('renderqueue:retryItems', (keys) => renderQueue.retryItems(keys))
   handle('renderqueue:removeItems', (keys) => renderQueue.removeItems(keys))
@@ -1774,7 +1799,7 @@ app.whenReady().then(() => {
   ivWorkspace = workspaceHost({appId:'studio',dataDir:DATA,disabled:INCOGNITO,receive:(h,w)=>receiveStudio(h,w,productions)})
   ivWorkspace.capture(pendingWorkspaceArgs);ivWorkspace.ready()
   const storyboards = new Storyboards({ films: () => productions, images: () => images, edits, onChange: () => send('storyboard:changed', {}) })
-  const lookdev = new LookDev({ films: () => productions, images: () => images, onChange: () => send('lookdev:changed', {}), dataDir: DATA })
+  const lookdev = new LookDev({ films: () => productions, images: () => images, onChange: () => send('lookdev:changed', {}), dataDir: DATA, loraLibrary: () => civitai?.library?.() || null })
   const skillsDir = path.join(resourcesDir(path.join(app.getAppPath(), 'resources')), 'agent-skills', 'director-skills')
   const preproductions = new Preproductions({ dataDir: DATA, productions, characters: () => studio.characters(), skillsDir: fs.existsSync(skillsDir) ? skillsDir : '' })
   handle('preproduction:pick', async (directory = false) => {
@@ -1863,7 +1888,11 @@ app.whenReady().then(() => {
   handle('lookdev:get', (filmId) => lookdev.get(filmId))
   handle('lookdev:setSource', (filmId, beatId, file) => lookdev.setSource(filmId, beatId, file))
   handle('lookdev:updateBeat', (filmId, beatId, patch) => lookdev.updateBeat(filmId, beatId, patch))
-  handle('lookdev:refinePrompt', (filmId, beatId) => lookdev.refinePrompt(filmId, beatId, writerOf(readSettings(BASE))))
+  handle('lookdev:refinePrompt', (filmId, beatId, opts) => lookdev.refinePrompt(filmId, beatId, { ...(opts || {}), ...writerOf(readSettings(BASE)) }))
+  handle('lookdev:undoPrompt', (filmId, beatId) => lookdev.undoPrompt(filmId, beatId))
+  handle('lookdev:variants', (filmId, beatId, opts) => lookdev.promptVariants(filmId, beatId, { ...(opts || {}), ...writerOf(readSettings(BASE)) }))
+  handle('lookdev:lockLook', (filmId, beatId, opts) => lookdev.lockLook(filmId, beatId, opts))
+  handle('lookdev:briefBeats', (filmId, beatIds, opts) => lookdev.briefBeats(filmId, beatIds, { ...(opts || {}), ...writerOf(readSettings(BASE)) }))
   handle('lookdev:useStoryboardFrame', (filmId, beatId) => lookdev.useStoryboardFrame(filmId, beatId))
   handle('lookdev:addRef', (filmId, beatId, file) => lookdev.addRef(filmId, beatId, file))
   handle('lookdev:removeRef', (filmId, beatId, file) => lookdev.removeRef(filmId, beatId, file))
@@ -4354,6 +4383,7 @@ app.whenReady().then(() => {
   // generatePreviews), so takes land in the shot's own project exactly as "Open in Create" leaves them.
   const createSetups = new CreateSetups({
     dataDir: DATA,
+    briefOf: (form) => studio.buildLookBrief(form),
     hasTakes: (shot) => {
       try {
         const project = shot?.projectId && studio.getProject(shot.projectId)
@@ -4406,10 +4436,26 @@ app.whenReady().then(() => {
   handle('savedshots:remove', (id) => savedShots.remove(id))
   handle('savedshots:move', (id, dir) => savedShots.move(id, dir))
   // The prompt enhancer's preview (promptenhance.js): the same pass a render runs when the shot's toggle is on
-  handle('prompt:enhance', (req) => enhancePrompt(req, { writer: writerOf(readSettings(BASE)), gpuBusy: () => studio.gpuBusy?.() }).then((prompt) => ({ prompt })))
+  handle('prompt:enhance', async (req) => {
+    const brief = req.brief || studio.buildLookBrief(req)
+    const images = await imagesFor(req.media || [], req.mode || 'text').catch(() => [])
+    return enhanceVideoPrompt({ ...req, brief, images }, { writer: writerOf(readSettings(BASE)), gpuBusy: () => studio.gpuBusy?.() })
+  })
   // The previz rewrite's preview (previzrewrite.js): the same writer rewrites the prompt to follow an uploaded
   // previsualization's camera move and blocking; Create shows the result as a proposal, never overwrites silently
-  handle('prompt:previzRewrite', (req) => rewritePrevisPrompt(req, { writer: writerOf(readSettings(BASE)), gpuBusy: () => studio.gpuBusy?.() }).then((prompt) => ({ prompt })))
+  handle('prompt:previzRewrite', async (req) => {
+    const media = req.media || (req.previs ? [{ kind: 'video', file: req.previs, previs: true }] : [])
+    const brief = studio.buildLookBrief({ ...req, media })
+    const previsFile = media.find((m) => m.kind === 'video' && (m.previs || /[\\/]previs[\\/][^\\/]+\.mp4$/i.test(m.file || m.path || '')))
+    const images = []
+    if (previsFile) {
+      for (const [i, at] of [0.15, 0.5, 0.85].entries()) {
+        try { images.push({ name: `previs-${i + 1}.jpg`, data: await jpegOf({ file: previsFile.file || previsFile.path, at }), label: `frame at ${Math.round(at * 100)}% of the previs` }) } catch {}
+      }
+    }
+    const prompt = await rewritePrevisPrompt({ ...req, media, brief, images }, { writer: writerOf(readSettings(BASE)), gpuBusy: () => studio.gpuBusy?.() })
+    return { prompt }
+  })
   handle('cast:list', () => studio.cast.members())
   handle('cast:places', () => studio.cast.places())
   handle('cast:savePlace', (place) => studio.cast.savePlace(place))

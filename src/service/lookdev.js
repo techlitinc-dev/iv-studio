@@ -12,8 +12,9 @@ import fs from 'node:fs'
 import crypto from 'node:crypto'
 import path from 'node:path'
 import { beatFingerprint, shotBeats } from './storyOperations.js'
-import { jpegOf, localChat, localWriterModel } from './prompter.js'
+import { contactSheetOf, jpegOf, localChat, localWriterModel } from './prompter.js'
 import { harnessJson, isHarness } from './harness.js'
+import { applyTriggerLedger, buildTriggerLedger, collectLoraStack, PICTURE_ROLES } from './lookbrief.js'
 
 const now = () => new Date().toISOString()
 const exists = (file) => !!file && fs.existsSync(file)
@@ -36,12 +37,31 @@ const HERMES_SYSTEM = `You are Hermes, the look-development prompt writer inside
 HOW TO WRITE
 - Look at the pictures closely and write what you actually see: who is in them (face, hair, age, build, wardrobe), the place, the light and the colours. Don't invent details that contradict them.
 - The first picture is a grey 3D previz frame: the prompt must keep its exact composition, camera angle, framing, character positions and staging, and must say not to copy its grey materials, flat light or viewport look. Call the pictures <Picture 1>, <Picture 2> in the order given.
-- Every picture after the first is a reference: name what to take from it (a face, wardrobe, the place, materials, the colour palette).
+- Every picture after the first is a reference with a job (given in the brief, or inferred by you when its role is auto): name what to take from it (a face, wardrobe, the place, a prop, materials, the colour palette) and what to leave out (a face photo's background, a pose).
 - Describe the finished frame, not instructions: one clear focus; where things are; the light and mood; the realism cues that suit this scene (skin texture, fabric weave, natural imperfections, depth of field, film grain, practical light sources).
-- When LoRAs are listed as attached to the repaint, keep their trigger words in the prompt: a listed LoRA supplies its style, so don't describe what it already supplies and never contradict it — set the scene, faces, light and palette around it.
+- Keep the chosen Cinematography setups and the film's lookbook (tone, palette, lighting, lens, texture) coherent: weave them into the light, lens and palette rather than contradicting them.
+- When LoRAs are listed as attached to the repaint, keep every trigger word in the prompt: a listed LoRA supplies its style, so don't describe what it already supplies and never contradict it — set the scene, faces, light and palette around it.
 - Write in English, under 220 words. No negative prompts, no render settings, no text or labels in the picture, no real people's names, no named artists or franchises.
-Answer with JSON only: {"prompt": "..."}`
-const REFINE_SCHEMA = { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] }
+Answer with JSON only: {"prompt": "...", "look_summary": "one paragraph of Look DNA: palette, light, materials, mood", "palette": ["#hex", "..."], "lighting": "key, fill and practical sources", "materials": "skin, fabric, surfaces, atmosphere", "ref_roles": [{"tag": "<Picture 2>", "role": "face | wardrobe | environment | prop | light_palette | style", "subject": "who or what"}], "warnings": ["any reference that fights the film lookbook"]}`
+const REFINE_SCHEMA = {
+  type: 'object',
+  properties: {
+    prompt: { type: 'string' },
+    look_summary: { type: 'string' },
+    palette: { type: 'array', items: { type: 'string' } },
+    lighting: { type: 'string' },
+    materials: { type: 'string' },
+    ref_roles: { type: 'array', items: { type: 'object', properties: { tag: { type: 'string' }, role: { type: 'string', enum: PICTURE_ROLES.map(([id]) => id) }, subject: { type: 'string' } }, required: ['tag', 'role'] } },
+    warnings: { type: 'array', items: { type: 'string' } }
+  },
+  required: ['prompt']
+}
+const VARIANTS_SCHEMA = {
+  type: 'object',
+  properties: { variants: { type: 'array', minItems: 3, maxItems: 3, items: { type: 'object', properties: { label: { type: 'string' }, prompt: { type: 'string' } }, required: ['label', 'prompt'] } } },
+  required: ['variants']
+}
+const PROMPT_HISTORY_MAX = 20
 
 // The beat's starting prompt: the viewport frame owns composition, the words own the look. The user edits and
 // refines it from here; it is saved per beat, so their version always wins over this default.
@@ -62,13 +82,14 @@ export function lookdevPrompt(film, scene, shot, beat) {
 }
 
 export class LookDev {
-  constructor({ films, images, onChange = () => {}, pollMs = 1000, writer = null, dataDir = null, harness = null }) {
+  constructor({ films, images, onChange = () => {}, pollMs = 1000, writer = null, dataDir = null, harness = null, loraLibrary = null }) {
     this.films = films
     this.images = images
     this.onChange = onChange
     this.pollMs = pollMs
-    this.writer = writer || { jpegOf, localChat, localWriterModel }
+    this.writer = writer || { jpegOf, localChat, localWriterModel, contactSheetOf }
     this.harness = harness || { isHarness, harnessJson }
+    this.loraLibrary = loraLibrary || (() => [])
     this.dataDir = dataDir
     this.running = new Map() // filmId -> { beatId, cancel, currentImageId }
   }
@@ -108,6 +129,10 @@ export class LookDev {
       cinema: record?.cinema || [],
       loras: record?.loras || [],
       refs: (record?.refs || []).filter(exists),
+      refRoles: record?.refRoles || {},
+      note: record?.note || '',
+      lookDna: record?.lookDna || null,
+      canUndo: !!record?.promptHistory?.length,
       megapixels: record?.megapixels || 4,
       count: record?.count || 2,
       seed: record?.seed ?? null,
@@ -197,6 +222,11 @@ export class LookDev {
       if (patch.prompt !== undefined) record.prompt = String(patch.prompt ?? '').trim() || null
       if (patch.loras !== undefined) record.loras = (patch.loras || []).filter((l) => l?.name).map((l) => ({ name: l.name, strength: Number(l.strength ?? 1) }))
       if (patch.cinema !== undefined) record.cinema = (patch.cinema || []).map((c) => ({ id: c.id, label: c.label, snippet: c.snippet })).filter((c) => c.id && c.snippet)
+      if (patch.refRoles !== undefined) {
+        record.refRoles = Object.fromEntries(Object.entries(patch.refRoles || {}).filter(([, v]) => PICTURE_ROLES.some(([id]) => id === v)))
+      }
+      if (patch.note !== undefined) record.note = String(patch.note ?? '').trim()
+      if (patch.lookDna !== undefined) record.lookDna = patch.lookDna || null
       if (patch.megapixels !== undefined) record.megapixels = Number(patch.megapixels) || 4
       if (patch.count !== undefined) record.count = Math.max(1, Math.min(4, Math.round(Number(patch.count) || 1)))
       if (patch.seed !== undefined) record.seed = patch.seed === null || patch.seed === '' ? null : Math.floor(Number(patch.seed))
@@ -220,46 +250,188 @@ export class LookDev {
     })
   }
 
-  // The writer from Settings → Prompt writer looks at the beat's pictures (the Blender frame first, then the
-  // references) and rewrites the prompt for a more realistic frame. When the chosen writer is an agent harness
-  // (Hermes, Claude, ChatGPT) the agent itself sees the pictures as files; the local/OpenAI-compatible writer
-  // sees them as images on the chat. The rewritten prompt is saved on the beat; the person's own edits win from
-  // there. LoRAs attached to the beat are named so the prompt keeps their trigger words and works with them.
-  async refinePrompt(filmId, beatId, { engine = 'local', model } = {}) {
-    const film = this.films().get(filmId)
-    const row = this.rowOf(film, beatId)
-    const view = this.beatView(film, row)
-    if (!view.source) throw new Error('Upload the beat’s Blender frame first, so the writer has something to look at.')
-    const pictures = [view.source, ...view.refs].slice(0, 6)
+  // Shared context for the LookDev writer: every attached picture (full frames first, then a contact sheet when
+  // there are more than six), reference roles, director's note, film lookbook, structured Cinema setups and the
+  // stacked H3 Image LoRAs with their trigger ledger.
+  async _lookContext(film, row, view, { note = '', engine = 'local', previousFrame = null } = {}) {
+    const all = [view.source, ...view.refs]
+    const maxFull = this.harness.isHarness(engine) ? 16 : 6
+    const full = all.slice(0, maxFull)
     const imageObjs = []
-    for (const [index, file] of pictures.entries()) imageObjs.push({ name: `lookdev-${index + 1}.jpg`, data: await this.writer.jpegOf({ file }) })
-    const look = [film.look?.notes, film.look?.lookbook?.words].filter(Boolean).join(' ')
-    const loras = view.loras?.length
-      ? `LoRAs attached to this repaint (keep their trigger words in the prompt; each LoRA supplies its style — describe the scene, faces, light and palette around them, never against them): ${view.loras.map((l) => `${l.name} at strength ${l.strength}`).join(', ')}.`
+    for (const [index, file] of full.entries()) {
+      const data = await this.writer.jpegOf({ file }).catch(() => fs.readFileSync(file).toString('base64'))
+      imageObjs.push({ name: `lookdev-${index + 1}.jpg`, data })
+    }
+    let contactNote = null
+    if (all.length > full.length && this.writer.contactSheetOf) {
+      const sheet = await this.writer.contactSheetOf(all.slice(full.length)).catch(() => null)
+      if (sheet) {
+        imageObjs.push({ name: 'lookdev-contact-sheet.jpg', data: sheet })
+        contactNote = `The last image (lookdev-contact-sheet.jpg) is a 3-column contact sheet of <Picture ${full.length + 1}> to <Picture ${all.length}>, left to right, top to bottom.`
+      }
+    }
+    if (previousFrame && exists(previousFrame) && this.harness.isHarness(engine)) {
+      imageObjs.push({ name: 'lookdev-previous-beat.jpg', data: await this.writer.jpegOf({ file: previousFrame }) })
+    }
+    const lookbook = film.look?.lookbook?.fields || film.look?.fields || null
+    const look = [film.look?.notes, film.look?.lookbook?.words, lookbook && Object.entries(lookbook).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join('; ')].filter(Boolean).join(' ')
+    const stack = collectLoraStack({ extraLoras: view.loras, loraLibrary: this.loraLibrary() })
+    const ledger = buildTriggerLedger(stack)
+    const loras = stack.length
+      ? `LoRAs attached to this repaint (keep their trigger words in the prompt; each LoRA supplies its style — describe the scene, faces, light and palette around them, never against them): ${stack.map((l) => `${l.name} at strength ${l.strength}${l.triggers.length ? ` (required trigger: "${l.triggers.join('", "')}")` : ''}`).join(', ')}.`
       : null
+    const roleOf = (i) => {
+      if (i === 0) return '<Picture 1> is the grey 3D Blender (or blockout) frame for this beat: keep its exact composition, camera angle, framing and staging; never copy its grey viewport look.'
+      const role = view.refRoles?.[view.refs[i - 1]] || 'auto'
+      return `<Picture ${i + 1}>${role === 'auto' ? ' (auto: infer its job from what you see)' : ` (${role.replace(/_/g, ' ')})`}`
+    }
+    const cinema = view.cinema?.length ? `Chosen Cinematography setups (keep their wording intact): ${view.cinema.map((c) => c.snippet).join(' ')}` : null
+    const directorNote = String(note || view.note || '').trim()
     const content = [
       `Scene: ${row.scene.heading || row.scene.location || 'the scene'}.`,
       `The moment (${view.from}s–${view.to}s of the shot): ${view.action || 'the approved moment.'}`,
       view.camera ? `Camera: ${view.camera}.` : null,
       look ? `The film’s look: ${look}.` : null,
+      cinema,
       loras,
-      `The pictures, in order: <Picture 1> is the grey 3D Blender frame for this beat${pictures.length > 1 ? `; <Picture 2>${pictures.length > 2 ? ` to <Picture ${pictures.length}>` : ''} ${pictures.length > 2 ? 'are references' : 'is a reference'} (a face, wardrobe, the place or the style)` : ''}.`,
-      view.prompt ? `The current draft prompt:\n${view.prompt}` : null,
-      'Write the improved prompt.'
-    ].filter(Boolean).join('\n')
-    let out
+      directorNote ? `The director's note (follow it without contradicting the pictures): ${directorNote}` : null,
+      `The pictures, in order (${all.length} total):\n${all.map((_, i) => `- ${roleOf(i)}`).join('\n')}`,
+      contactNote,
+      previousFrame && exists(previousFrame) ? 'The final image (lookdev-previous-beat.jpg) is the previously approved beat in this shot: match its face, wardrobe, palette, light and grain.' : null,
+      view.prompt ? `The current draft prompt (improve it; keep every concrete fact and trigger word):\n${view.prompt}` : null,
+      'Write the improved prompt and the Look DNA.'
+    ].filter(Boolean).join('\n\n')
+    return { content, imageObjs, ledger, all }
+  }
+
+  _saveRefined(filmId, beatId, out, beforePrompt, why) {
+    let prompt = String(out?.prompt || '').trim()
+    if (!prompt) throw new Error('The writer gave no prompt back. Try again.')
+    const record = this.record(this.films().get(filmId), beatId) || {}
+    const stack = collectLoraStack({ extraLoras: record.loras || [], loraLibrary: this.loraLibrary() })
+    prompt = applyTriggerLedger(prompt, buildTriggerLedger(stack)).prompt
+    const lookDna = out.look_summary
+      ? { summary: String(out.look_summary).trim(), palette: (out.palette || []).slice(0, 6), lighting: String(out.lighting || '').trim(), materials: String(out.materials || '').trim(), updatedAt: now() }
+      : null
+    this.patchBeat(filmId, beatId, (rec) => {
+      if (beforePrompt && beforePrompt !== prompt) {
+        rec.promptHistory = [{ prompt: beforePrompt, why, at: now() }, ...(rec.promptHistory || [])].slice(0, PROMPT_HISTORY_MAX)
+      }
+      rec.prompt = prompt
+      if (lookDna) rec.lookDna = lookDna
+      if (Array.isArray(out.ref_roles)) {
+        const refs = rec.refs || []
+        rec.refRoles = { ...(rec.refRoles || {}) }
+        for (const r of out.ref_roles) {
+          const idx = Number(String(r.tag || '').match(/(\d+)/)?.[1]) - 2
+          if (idx >= 0 && refs[idx] && (!rec.refRoles[refs[idx]] || rec.refRoles[refs[idx]] === 'auto')) rec.refRoles[refs[idx]] = r.role
+        }
+      }
+    })
+    return { prompt, lookDna, warnings: Array.isArray(out.warnings) ? out.warnings.filter(Boolean).map(String) : [] }
+  }
+
+  // The writer from Settings → Prompt writer looks at the beat's pictures (the Blender frame first, then the
+  // references) and rewrites the prompt for a more realistic frame. When the chosen writer is an agent harness
+  // (Hermes, Claude, ChatGPT) the agent itself sees the pictures as files; the local/OpenAI-compatible writer
+  // sees them as images on the chat. The previous prompt is kept on promptHistory so Undo restores it.
+  async refinePrompt(filmId, beatId, { engine = 'local', model, note = '', why = 'Hermes refine' } = {}) {
+    const film = this.films().get(filmId)
+    const row = this.rowOf(film, beatId)
+    const view = this.beatView(film, row)
+    if (!view.source) throw new Error('Upload the beat’s Blender frame first, so the writer has something to look at.')
+    const prev = this._previousApproved(film, row)
+    const { content, imageObjs, all } = await this._lookContext(film, row, view, { note, engine, previousFrame: prev })
+    let out = null
+    let meta = null
     if (this.harness.isHarness(engine)) {
-      out = await this.harness.harnessJson({ engine, model, system: HERMES_SYSTEM, user: content, schema: REFINE_SCHEMA, images: imageObjs })
+      out = await this.harness.harnessJson({ engine, model, system: HERMES_SYSTEM, user: content, schema: REFINE_SCHEMA, images: imageObjs, onMeta: (m) => (meta = m) })
     } else {
       const { name } = await this.writer.localWriterModel(model, { needsEyes: 'look at the beat’s pictures' })
       out = await this.writer.localChat({ model: name, system: HERMES_SYSTEM, messages: [{ role: 'user', content, images: imageObjs.map((im) => im.data) }], schema: REFINE_SCHEMA, temperature: 0.5, ctx: 16384, maxTokens: 2000 })
     }
-    const prompt = String(out?.prompt || '').trim()
-    if (!prompt) throw new Error('The writer gave no prompt back. Try again.')
-    this.patchBeat(filmId, beatId, (record) => {
-      record.prompt = prompt
+    const saved = this._saveRefined(filmId, beatId, out, view.prompt, why)
+    const visionWarning = meta && all.length > 0 && !meta.seesPictures
+      ? 'Hermes’s selected model did not accept the pictures, so it wrote from the scene brief alone. Choose a vision-capable model in Hermes (hermes model) to have it look at your frames.'
+      : null
+    return { ...saved, engine, visionWarning }
+  }
+
+  _previousApproved(film, row) {
+    const rows = shotBeats(film)
+    const idx = rows.findIndex((r) => r.beat.id === row.beat.id)
+    for (let i = idx - 1; i >= 0; i--) {
+      if (rows[i].shot.id !== row.shot.id) break
+      const v = this.beatView(film, rows[i])
+      if (v.approvedFile) return v.approvedFile
+    }
+    return null
+  }
+
+  undoPrompt(filmId, beatId) {
+    return this.patchBeat(filmId, beatId, (record) => {
+      const hist = record.promptHistory || []
+      if (!hist.length) throw new Error('No earlier prompt to go back to.')
+      const [last, ...rest] = hist
+      record.promptHistory = rest
+      record.prompt = last.prompt
     })
-    return { prompt, engine }
+  }
+
+  async promptVariants(filmId, beatId, { engine = 'local', model, note = '' } = {}) {
+    const film = this.films().get(filmId)
+    const row = this.rowOf(film, beatId)
+    const view = this.beatView(film, row)
+    if (!view.source) throw new Error('Upload the beat’s Blender frame first.')
+    const { content, imageObjs } = await this._lookContext(film, row, view, { note, engine })
+    const system = `${HERMES_SYSTEM}\nInstead of one prompt, answer with exactly three variants of the prompt in "variants": [{"label":"Faithful to previz","prompt":"..."},{"label":"Cinematic light","prompt":"..."},{"label":"Texture & lens","prompt":"..."}]. Same composition lock, subjects, references and trigger words in all three.`
+    let out
+    if (this.harness.isHarness(engine)) out = await this.harness.harnessJson({ engine, model, system, user: content, schema: VARIANTS_SCHEMA, images: imageObjs })
+    else {
+      const { name } = await this.writer.localWriterModel(model, { needsEyes: 'look at the beat’s pictures' })
+      out = await this.writer.localChat({ model: name, system, messages: [{ role: 'user', content, images: imageObjs.map((im) => im.data) }], schema: VARIANTS_SCHEMA, temperature: 0.7, ctx: 16384, maxTokens: 3000 })
+    }
+    const stack = collectLoraStack({ extraLoras: view.loras, loraLibrary: this.loraLibrary() })
+    const ledger = buildTriggerLedger(stack)
+    const variants = (out?.variants || []).slice(0, 3).map((v, i) => ({
+      label: String(v.label || ['Faithful to previz', 'Cinematic light', 'Texture & lens'][i]).trim(),
+      prompt: applyTriggerLedger(String(v.prompt || '').trim(), ledger).prompt
+    })).filter((v) => v.prompt)
+    if (!variants.length) throw new Error('The writer gave no variants back. Try again.')
+    return { variants, engine }
+  }
+
+  // Copy an approved beat's Look DNA, Cinema setups, look LoRAs and shared references onto the other beats of its
+  // shot (or scene), leaving each beat's own <Picture 1> and action untouched.
+  lockLook(filmId, beatId, { scope = 'shot' } = {}) {
+    const film = this.films().get(filmId)
+    const src = this.rowOf(film, beatId)
+    const from = this.record(film, beatId) || {}
+    const targets = shotBeats(film).filter((r) => r.beat.id !== beatId && (scope === 'scene' ? r.scene.id === src.scene.id : r.shot.id === src.shot.id))
+    for (const t of targets) {
+      this.patchBeat(filmId, t.beat.id, (rec) => {
+        rec.cinema = (from.cinema || []).map((c) => ({ ...c }))
+        rec.loras = (from.loras || []).map((l) => ({ ...l }))
+        if (from.lookDna) rec.lookDna = { ...from.lookDna }
+        rec.refs = [...new Set([...(rec.refs || []), ...(from.refs || [])])].filter((f) => f !== rec.source).slice(0, MAX_REFS)
+        rec.refRoles = { ...(from.refRoles || {}), ...(rec.refRoles || {}) }
+      })
+    }
+    return { updated: targets.length }
+  }
+
+  async briefBeats(filmId, beatIds, opts = {}) {
+    const out = []
+    for (const beatId of beatIds) {
+      try {
+        const r = await this.refinePrompt(filmId, beatId, { ...opts, why: 'Batch brief' })
+        out.push({ beatId, ok: true, prompt: r.prompt })
+      } catch (e) {
+        out.push({ beatId, ok: false, error: e.message })
+      }
+      this.onChange(this.get(filmId))
+    }
+    return out
   }
 
   // The app's own 3D-blockout storyboard frame becomes the beat's <Picture 1>: the same guide role as an

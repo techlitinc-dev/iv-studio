@@ -162,8 +162,8 @@ function run(command, args, { input, cwd, timeoutMs }) {
 
 // One structured answer from Claude Code or Codex. images: [{ name, data }] (base64 JPEGs), saved into the run's
 // folder; the user text names them. Returns the parsed object.
-export async function harnessJson({ engine, model, system, user, schema, images = [], timeoutMs = 300000, salvage = false }) {
-  if (engine === 'hermes') return hermesJson({ model, system, user, schema, images, timeoutMs, salvage })
+export async function harnessJson({ engine, model, system, user, schema, images = [], timeoutMs = 300000, salvage = false, onMeta = null }) {
+  if (engine === 'hermes') return hermesJson({ model, system, user, schema, images, timeoutMs, salvage, onMeta })
   const exe = findHarnesses()[engine]
   if (!exe) throw new Error(`${HARNESSES[engine] || engine} isn't installed on this PC. Choose another writer in Settings → Prompt writer.`)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-studio-writer-'))
@@ -237,11 +237,12 @@ export async function harnessJson({ engine, model, system, user, schema, images 
 
 // One structured answer from Hermes: a fresh ACP session with no MCP servers, the instructions and the JSON shape in
 // the message, and the reply read back as JSON. Pictures go along when its model takes them.
-export async function hermesJson({ model, system, user, schema, images = [], timeoutMs = 300000, salvage = false }, { find = findHermes, turnFactory = hermesTurn } = {}) {
+export async function hermesJson({ model, system, user, schema, images = [], timeoutMs = 300000, salvage = false, onMeta = null }, { find = findHermes, turnFactory = hermesTurn } = {}) {
   const exe = find()
   if (!exe) throw new Error('Hermes isn’t installed on this PC. Choose another writer in Settings → Prompt writer.')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-studio-writer-'))
   let lastError = null
+  let picturesSent = 0
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       let said = ''
@@ -250,13 +251,26 @@ export async function hermesJson({ model, system, user, schema, images = [], tim
       try {
         const retry = attempt ? '\n\nYour previous answer was malformed JSON. Return only a complete, strictly valid JSON object. Escape every quote and newline inside string values; do not truncate the shots array.' : ''
         const text = `${system}\n\n${user}\n\nAnswer with one JSON object only (no other words, no code fences), shaped like this JSON Schema:\n${JSON.stringify(schema)}\nDon't use any tools.${retry}`
-        turn = turnFactory({ exe, cwd: dir, server: null, text, model, images: images.map((im) => ({ data: im.data, mimeType: 'image/jpeg' })), emit: (e) => e.type === 'say' && (said += `${e.text}\n`) })
+        turn = turnFactory({
+          exe,
+          cwd: dir,
+          server: null,
+          text,
+          model,
+          images: images.map((im) => ({ data: im.data, mimeType: 'image/jpeg' })),
+          emit: (e) => {
+            if (e.type === 'say') said += `${e.text}\n`
+            else if (e.type === 'pictures') picturesSent = e.sent || 0
+          }
+        })
         const r = await Promise.race([turn.done, new Promise((_, no) => (timer = setTimeout(() => (turn.cancel(), turn.child.kill(), no(new Error('The writer took too long. Try again.'))), timeoutMs)))])
         clearTimeout(timer)
         timer = null
         if (!r.ok && !said.trim()) throw new Error(`Hermes: ${r.error || 'no answer'}`)
         try {
-          return parseJsonAnswer(said)
+          const parsed = parseJsonAnswer(said)
+          onMeta?.({ picturesSent, requested: images.length, seesPictures: images.length === 0 || picturesSent > 0 })
+          return parsed
         } catch (error) {
           const saved = salvage ? salvageJson(said) : null
           if (saved) return saved

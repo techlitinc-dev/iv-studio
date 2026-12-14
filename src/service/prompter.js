@@ -319,11 +319,11 @@ export function systemPrompt({ mode = 'text', seconds = 5, character, sequence =
     const label = { picture: 'Picture', video: 'Video', audio: 'Audio' }
     parts.push('Attached references, in order:\n' + media.map((m) => {
       const tag = `<${label[m.kind]} ${++count[m.kind]}>`
-      const base = isPrevis(m.file || m.path) ? 'video: a grey previs, for the camera move and blocking only' : `${m.kind}: ${path.basename(m.file || m.path || '')}`
+      const base = isPrevis(m.file || m.path, m) ? 'video: a grey previs, for the camera move and blocking only' : `${m.kind}: ${path.basename(m.file || m.path || '')}`
       return `${tag} (${m.roleHint ? `${m.roleHint} — ${base}` : base})`
     }).join('\n'))
     if (count.audio) parts.push(AUDIO_RULE)
-    const p = media.filter((m) => m.kind === 'video').findIndex((m) => isPrevis(m.file || m.path)) + 1
+    const p = media.filter((m) => m.kind === 'video').findIndex((m) => isPrevis(m.file || m.path, m)) + 1
     if (p) parts.push(PREVIS_RULE(p))
   }
   if (sequence) parts.push(SEQUENCE_RULES)
@@ -414,7 +414,7 @@ export function imagePlan(media, mode) {
     if (m.kind === 'picture' && mode === 'frames' && k <= 2) plan.push({ file, label: k === 1 ? 'the first frame (the video opens exactly on it)' : 'the last frame (the video ends on it)' })
     else if (m.kind === 'picture' && mode === 'reference') plan.push({ file, label: m.roleHint ? `<Picture ${k}> (${m.roleHint})` : `<Picture ${k}>` })
     else if (m.kind === 'video' && mode === 'reference') {
-      const what = isPrevis(file) ? ' (the grey previs: camera and blocking only)' : ''
+      const what = isPrevis(file, m) ? ' (the grey previs: camera and blocking only)' : ''
       plan.push({ file, at: 0.15, label: `<Video ${k}>${what}, a frame near its start` }, { file, at: 0.6, label: `<Video ${k}>${what}, a frame later on` })
     }
     else if (m.kind === 'video' && mode === 'continue' && k === 1) plan.push({ file, at: 'end', label: 'the last frame of the video this shot continues' })
@@ -444,7 +444,7 @@ export async function jpegOf({ file, at }) {
   return jpg.toString('base64')
 }
 
-async function imagesFor(media, mode) {
+export async function imagesFor(media, mode) {
   const shown = []
   for (const item of imagePlan(media, mode)) {
     try {
@@ -455,6 +455,19 @@ async function imagesFor(media, mode) {
     }
   }
   return shown
+}
+
+// A labelled 3-column contact sheet of extra reference pictures (base64 JPEG), so a writer that takes a handful
+// of images still sees every attached reference instead of silently dropping pictures past the sixth.
+export async function contactSheetOf(files) {
+  const list = (files || []).filter((f) => f && fs.existsSync(f)).slice(0, 12)
+  if (!list.length) return null
+  const cols = Math.min(3, list.length)
+  const scales = list.map((_, i) => `[${i}:v]scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24[v${i}]`).join(';')
+  const layout = list.map((_, i) => `${(i % cols) * 480}_${Math.floor(i / cols) * 270}`).join('|')
+  const args = ['-v', 'error', ...list.flatMap((f) => ['-i', f]), '-filter_complex', `${scales};${list.map((_, i) => `[v${i}]`).join('')}xstack=inputs=${list.length}:layout=${layout}[out]`, '-map', '[out]', '-frames:v', '1', '-q:v', '4', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-']
+  const jpg = await run(FFMPEG, args)
+  return jpg.length ? jpg.toString('base64') : null
 }
 
 const LOOK_RULE = `The images attached to this message are the references, listed below. Look at them closely and write what you actually see into the shots: who is in them (face, hair, age, build, wardrobe), the objects, the place, the light and the colours. Refer to each reference by its label, and don't invent details that contradict them. "Image 1", "Image 2" are only how they're listed here: never write "Image N" in the prompt.`

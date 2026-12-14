@@ -3,6 +3,8 @@ import { fileUrl } from './edit/model'
 import { LoraPicker, LoraThumb, loraTitle, useYours } from './Loras'
 import { DropIcon, StepHead } from './CreateKit'
 import { CinemaChips, CinemaPicker } from './CraftKit'
+import { PromptDiff } from './Compare'
+import { PICTURE_ROLES } from '../../../service/lookbrief'
 import { withSetups, withoutSetups } from '../../../service/setuptext'
 
 const P = () => window.ivstudio.productions
@@ -348,10 +350,16 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
   const [cinemaOpen, setCinemaOpen] = useState(false)
   const [picked, setPicked] = useState(beat.approved ?? Math.max(0, beat.history.length - 1))
   const [refining, setRefining] = useState(false)
+  const [noteDraft, setNoteDraft] = useState(null)
+  const [proposal, setProposal] = useState(null)
+  const [variants, setVariants] = useState(null)
   const [zoomed, setZoomed] = useState(false)
   const [yours, , reloadYours] = useYours()
   useEffect(() => {
     setPromptDraft(null)
+    setNoteDraft(null)
+    setProposal(null)
+    setVariants(null)
     setPicked(beat.approved ?? Math.max(0, beat.history.length - 1))
     setZoomed(false)
   }, [beat.beatId])
@@ -389,13 +397,35 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
   const refine = async () => {
     setRefining(true)
     try {
-      const out = await L().refinePrompt(filmId, beat.beatId)
+      const before = prompt
+      const out = await L().refinePrompt(filmId, beat.beatId, { note: noteDraft ?? beat.note })
       setPromptDraft(null)
+      setProposal({ before, after: out.prompt, warnings: [...(out.warnings || []), ...(out.visionWarning ? [out.visionWarning] : [])] })
       notify(`${WRITER_NAMES[out?.engine] || 'The writer'} looked at the pictures and rewrote the prompt.`, 'info')
     } catch (e) {
       notify(e.message)
     } finally {
       setRefining(false)
+    }
+  }
+  const makeVariants = async () => {
+    setRefining(true)
+    try {
+      const out = await L().variants(filmId, beat.beatId, { note: noteDraft ?? beat.note })
+      setVariants(out.variants || [])
+      setProposal(null)
+    } catch (e) {
+      notify(e.message)
+    } finally {
+      setRefining(false)
+    }
+  }
+  const lockLook = async (scope) => {
+    try {
+      const r = await L().lockLook(filmId, beat.beatId, { scope })
+      notify(`Look locked across ${r.updated} other beat${r.updated === 1 ? '' : 's'} in this ${scope}.`, 'info')
+    } catch (e) {
+      notify(e.message)
     }
   }
   const changeCinema = (next) => {
@@ -440,6 +470,16 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
                 <div key={r + i} className="image-ref">
                   <img src={fileUrl(r)} alt="" />
                   <span className="mono small">Picture {i + 2}</span>
+                  <select
+                    className="mono small"
+                    value={beat.refRoles?.[r] || 'auto'}
+                    disabled={off}
+                    aria-label={`Role for Picture ${i + 2}`}
+                    title="What this reference supplies — Hermes uses it to give every picture one job."
+                    onChange={(e) => save({ refRoles: { ...(beat.refRoles || {}), [r]: e.target.value } })}
+                  >
+                    {PICTURE_ROLES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                  </select>
                   <button className="lora-chip-x" title="Take it out" disabled={off} onClick={() => act(() => L().removeRef(filmId, beat.beatId, r))}>×</button>
                 </div>
               ))}
@@ -463,11 +503,59 @@ function BeatEditor({ filmId, beat, status, running, busy, act, notify, go, onSe
           <section className="create-step">
             <span className="wiz-field-head">
               <StepHead n={2} title="What it becomes" sub="The finished film frame: faces, wardrobe, materials, light, colour. Say what stays." />
-              <span style={{ display: 'flex', gap: 10, flex: 'none' }}>
+              <span style={{ display: 'flex', gap: 10, flex: 'none', flexWrap: 'wrap' }}>
                 {beat.customPrompt && <button className="link-btn mono small" disabled={off} onClick={() => act(() => L().updateBeat(filmId, beat.beatId, { prompt: null }), 'Back to the default prompt.')}>Reset</button>}
-                <button className="link-btn mono small" disabled={refining || off || !beat.source} title="The writer from Settings → Prompt writer (Hermes when that's the choice) looks at the beat frame and the references, and rewrites the prompt for a more realistic frame" onClick={refine}>{refining ? 'The writer is looking…' : 'Refine the prompt'}</button>
+                {beat.canUndo && <button className="link-btn mono small" disabled={off || refining} title="Go back to the prompt before the last writer pass" onClick={() => act(async () => { await L().undoPrompt(filmId, beat.beatId); setPromptDraft(null); setProposal(null) }, 'Back to the earlier prompt.')}>Undo writer</button>}
+                <button className="link-btn mono small" disabled={refining || off || !beat.source} title="Three versions — Faithful to previz, Cinematic light, Texture & lens" onClick={makeVariants}>3 variants</button>
+                <button className="link-btn mono small" disabled={refining || off || !beat.source} title="The writer from Settings → Prompt writer (Hermes when that's the choice) looks at the beat frame and the references, and rewrites the prompt for a more realistic frame" onClick={refine}>{refining ? 'The writer is looking…' : 'Write / refine with writer'}</button>
               </span>
             </span>
+            <input
+              value={noteDraft ?? beat.note}
+              disabled={off || refining}
+              placeholder="Optional director's note — e.g. 'wet asphalt, warm tungsten inside the shelter, keep the yellow raincoat'"
+              aria-label="Director's note"
+              onChange={(e) => setNoteDraft(e.target.value)}
+              onBlur={() => noteDraft !== null && noteDraft !== beat.note && save({ note: noteDraft })}
+            />
+            {beat.lookDna && (
+              <div className="ld-look-dna small">
+                {!!beat.lookDna.palette?.length && (
+                  <span className="ld-swatches">
+                    {beat.lookDna.palette.map((c) => <i key={c} className="ld-swatch" style={{ background: c }} title={c} />)}
+                  </span>
+                )}
+                <span className="dim">{[beat.lookDna.summary, beat.lookDna.lighting, beat.lookDna.materials].filter(Boolean).join(' · ')}</span>
+                <span style={{ display: 'inline-flex', gap: 8, marginLeft: 8 }}>
+                  <button className="link-btn mono small" disabled={off} title="Copy this look's Cinema setups, look LoRAs, shared references and Look DNA to the other beats of this shot" onClick={() => lockLook('shot')}>Lock across shot</button>
+                  <button className="link-btn mono small" disabled={off} title="Copy this look across the whole scene" onClick={() => lockLook('scene')}>Lock across scene</button>
+                </span>
+              </div>
+            )}
+            {proposal && (
+              <div className="enhance-preview">
+                <PromptDiff before={proposal.before} after={proposal.after} />
+                {proposal.warnings.length > 0 && <ul className="small pink">{proposal.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
+                <div className="beat-actions">
+                  <button className="btn btn-small" onClick={() => { save({ prompt: proposal.after }); setPromptDraft(null); setProposal(null) }}>Use this prompt</button>
+                  <button className="link-btn mono small" onClick={() => setProposal(null)}>Dismiss</button>
+                </div>
+              </div>
+            )}
+            {variants && (
+              <div className="craft-variants">
+                {variants.map((v, i) => (
+                  <div key={i} className="craft-variant">
+                    <div className="craft-variant-head">
+                      <span className="mono small">{v.label}</span>
+                      <button className="btn btn-small" onClick={() => { save({ prompt: v.prompt }); setPromptDraft(null); setVariants(null) }}>Use this one</button>
+                    </div>
+                    <p className="small">{v.prompt}</p>
+                  </div>
+                ))}
+                <button className="link-btn mono small" onClick={() => setVariants(null)}>Keep the prompt as it is</button>
+              </div>
+            )}
             <textarea
               className="prompt image-prompt"
               value={prompt}

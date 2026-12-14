@@ -15,15 +15,16 @@ export const setupKey = (form) => JSON.stringify(cleanForm(form))
 // media entries become { kind, file } (a previs upload keeps its flag, so renders and prompts know it leads
 // the video references), Continue shots carry on to the full finish, and passing details (project ids, probed
 // tiles) stay out.
-export function requestOfForm(form) {
+export function requestOfForm(form, { lookBrief = null } = {}) {
   const { projectId, projectName, voiceItem, ...r } = JSON.parse(JSON.stringify(form || {}))
   const request = {
     ...r,
     character: r.character ?? 'none',
     media: (r.media || [])
       .filter((m) => m?.path || m?.file)
-      .map((m) => ({ kind: m.kind, file: m.path || m.file, ...(m.softMouth ? { softMouth: true } : {}), ...(m.previs ? { previs: true } : {}) })),
-    voiceLine: typeof r.voiceLine === 'object' ? r.voiceLine?.path || r.voiceLine?.file || null : r.voiceLine || null
+      .map((m) => ({ kind: m.kind, file: m.path || m.file, ...(m.softMouth ? { softMouth: true } : {}), ...(m.previs ? { previs: true } : {}), ...(m.role ? { role: m.role } : {}), ...(m.roleHint ? { roleHint: m.roleHint } : {}), ...(m.lookdev ? { lookdev: m.lookdev } : {}) })),
+    voiceLine: typeof r.voiceLine === 'object' ? r.voiceLine?.path || r.voiceLine?.file || null : r.voiceLine || null,
+    ...(lookBrief ? { lookBrief } : {})
   }
   if (request.mode === 'continue' && request.engine !== 'seedance') request.continueFull = true
   return request
@@ -40,8 +41,8 @@ export function refsOfForm(form) {
   const auds = []
   for (const m of media) {
     const file = m.path || m.file
-    if (m.kind === 'picture') pics.push({ file, tag: `<Picture ${pics.length + 1}>` })
-    else if (m.kind === 'video') vids.push({ file, tag: `<Video ${vids.length + 1}>`, role: m.previs ? 'previs' : 'guidance' })
+    if (m.kind === 'picture') pics.push({ file, tag: `<Picture ${pics.length + 1}>`, ...(m.roleHint ? { roleHint: m.roleHint } : {}), ...(m.role ? { role: m.role } : {}) })
+    else if (m.kind === 'video') vids.push({ file, tag: `<Video ${vids.length + 1}>`, role: m.previs ? 'previs' : 'guidance', ...(m.roleHint ? { roleHint: m.roleHint } : {}) })
     else if (m.kind === 'audio') auds.push({ file, tag: `<Audio ${auds.length + 1}>` })
   }
   return { pictures: pics, videos: vids, audios: auds, people: [], media }
@@ -51,11 +52,12 @@ export class CreateSetups {
   // hasTakes: (shot) => whether the shot already has preview takes (main wires it to the shot's project jobs).
   // render: ({ filmId, shotId, request }) => the FINISHED job (main renders and waits). onNight: progress
   // events for the window. None of them touch the disk store, so tests stand them in freely.
-  constructor({ dataDir, hasTakes = () => false, render = null, onNight = () => {} }) {
+  constructor({ dataDir, hasTakes = () => false, render = null, onNight = () => {}, briefOf = null }) {
     this.dir = path.join(dataDir, 'create-setups')
     this.hasTakes = hasTakes
     this.render = render
     this.onNight = onNight
+    this.briefOf = briefOf
     this.nightRun = null
   }
 
@@ -129,9 +131,12 @@ export class CreateSetups {
   approve(filmId, sceneId, shotId, form) {
     const d = this.read(filmId)
     const prev = d.shots[shotId]
+    const clean = cleanForm(form)
+    const lookBrief = this.briefOf ? this.briefOf(clean) : clean.lookBrief || null
     d.shots[shotId] = {
       sceneId,
-      form: cleanForm(form),
+      form: clean,
+      ...(lookBrief ? { lookBrief } : {}),
       approved: true,
       approvedAt: new Date().toISOString(),
       runKey: setupKey(form),
@@ -228,7 +233,7 @@ export class CreateSetups {
         }
         this.onNight({ state: 'rendering', shotId: item.shotId, title: item.title, done: run.done, count: list.length })
         try {
-          const job = await this.render({ filmId, shotId: item.shotId, request: requestOfForm(entry.form) })
+          const job = await this.render({ filmId, shotId: item.shotId, request: requestOfForm(entry.form, { lookBrief: entry.lookBrief || null }) })
           results.push({ ...item, status: job.status === 'success' ? 'rendered' : 'error', error: job.status === 'success' ? null : job.error || `ended ${job.status}` })
         } catch (err) {
           results.push({ ...item, status: 'error', error: err.message })

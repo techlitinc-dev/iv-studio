@@ -2,7 +2,8 @@
 // texture; the rules and the context go to the writer, and an empty answer is an error (the render then goes
 // out as written). The writer round-trip is faked.
 import assert from 'node:assert/strict'
-import { enhancePrompt } from '../src/service/promptenhance.js'
+import { enhancePrompt, enhanceVideoPrompt } from '../src/service/promptenhance.js'
+import { buildShotLookBrief } from '../src/service/lookbrief.js'
 
 let n = 0
 const ok = async (name, fn) => {
@@ -76,6 +77,53 @@ await ok('light strength holds the writer back; full is the default', async () =
   assert.match(system, /Hold back: add at most one sentence/)
   await enhancePrompt({ prompt: 'She turns.' }, { writer: WRITER, call: async (x) => ((system = x.system), 'She turns.') })
   assert.doesNotMatch(system, /Hold back/)
+})
+
+await ok('multimodal brief pass sees reference frames, keeps every LoRA trigger, and reports invariant breaks', async () => {
+  const brief = buildShotLookBrief({
+    form: {
+      mode: 'reference',
+      character: 'mara',
+      media: [{ kind: 'picture', path: '/refs/coat.png', role: 'wardrobe' }],
+      refmods: [{ name: 'places/bus_stop', role: 'place', note: 'Bus stop' }],
+      extraLoras: [{ name: 'camera_motion.safetensors', strength: 0.9, triggers: ['camera motion'] }]
+    },
+    characters: [{ id: 'mara', name: 'Mara', lora: 'mara.safetensors', trigger: 'mara' }]
+  })
+  let seen = null
+  const res = await enhanceVideoPrompt({
+    prompt: '{char} (S1) waits at <RefMod 1> in the <Picture 1> coat. She says: <d>[English] You came.</d>',
+    mode: 'reference',
+    seconds: 5,
+    brief,
+    compiledCamera: 'Medium shot, slow dolly in',
+    images: [{ name: 'reference-1.jpg', data: 'jpeg-data', label: '<Picture 1> (wardrobe reference)' }]
+  }, {
+    writer: { engine: 'hermes' },
+    call: async (req) => {
+      seen = req
+      return { prompt: 'subject_definitions:\n<Subject 1> is {char}.\ndetailed_description:\n[Shot 1] camera motion. Medium shot, slow dolly in. {char} (S1) waits in the <Picture 1> coat at <RefMod 1>. She says: <d>[English] You came.</d>', reply: 'Directed weight and breath.' }
+    }
+  })
+  assert.equal(res.valid, true, res.issues.join(' '))
+  assert.equal(res.reply, 'Directed weight and breath.')
+  assert.match(seen.system, /Ref2VA/)
+  assert.match(seen.user, /<Picture 1>/)
+  assert.match(seen.user, /Compiled camera sentence/)
+  assert.match(seen.user, /camera motion/)
+
+  const broken = await enhanceVideoPrompt({
+    prompt: '{char} (S1) says: <d>[English] You came.</d> at <RefMod 1>.',
+    mode: 'reference',
+    brief,
+    images: [{ name: 'reference-1.jpg', data: 'jpeg-data', label: '<Picture 1>' }]
+  }, {
+    writer: { engine: 'hermes' },
+    call: async () => ({ prompt: 'She stands in the rain.' })
+  })
+  assert.equal(broken.valid, false)
+  assert.ok(broken.missing.some((m) => m.includes('You came.')))
+  assert.ok(broken.missing.includes('{char}'))
 })
 
 console.log(`\n${n} checks`)

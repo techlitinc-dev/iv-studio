@@ -8,6 +8,8 @@ import path from 'node:path'
 import { SPEEDS, isSpeed, speedOf } from './speed.js'
 import { commitJson } from './json-store.js'
 import { validateMuseWorkflow } from './museworkflows.js'
+import { preflight } from './preflight.js'
+import { blocking, lintPrompt } from './lint.js'
 
 const DONE = ['success', 'error', 'cancelled']
 const MODES = ['previz', 'final']
@@ -856,7 +858,7 @@ export class RenderQueue {
         await this.wait(job.id, item)
         return
       }
-      const job = await this.studio().generatePreviews({ ...(item.form || {}), projectId: item.projectId || undefined, projectName: item.projectName || item.title })
+      const job = await this._generateWithBrief({ ...(item.form || {}), projectId: item.projectId || undefined, projectName: item.projectName || item.title }, item)
       item.status = 'rendering'
       item.jobId = job.id
       if (!item.projectId && (job.projectId || this.studio().getJob(job.id)?.projectId)) item.projectId = job.projectId || this.studio().getJob(job.id)?.projectId
@@ -883,7 +885,7 @@ export class RenderQueue {
         form.continueFull = true // a Create continue: hunts its takes and gets the full finish
         form.media = [{ kind: 'video', file: this.chainSource }]
       }
-      const job = await this.studio().generatePreviews({ ...form, projectId: saved.projectId || undefined, projectName: saved.name })
+      const job = await this._generateWithBrief({ ...form, projectId: saved.projectId || undefined, projectName: saved.name }, item)
       item.status = 'rendering'
       item.jobId = job.id
       if (!saved.projectId) {
@@ -912,6 +914,73 @@ export class RenderQueue {
     this.emit()
     await this.wait(job.id, item)
     if (o.mode === 'final' && !this.cancelled) await this.finishStep(item)
+  }
+
+  // Runs generatePreviews with the item's cached enhanced prompt on retries, or marks the item as briefing while
+  // the writer enhances it, then stores the result on the item (persisted by emit) so a resume or retry renders
+  // the exact same words.
+  async _generateWithBrief(req, item) {
+    if (item.enhanceStatus === 'enhanced' && item.enhancedPrompt) req.preEnhancedPrompt = item.enhancedPrompt
+    else if (req.enhance) {
+      item.phase = 'briefing'
+      this.emit()
+    }
+    try {
+      const job = await this.studio().generatePreviews(req)
+      const rec = this.studio().getJob(job.id) || job
+      const status = rec.enhanceStatus || rec.plan?.promptEnhance?.status || null
+      if (status) {
+        item.enhanceStatus = status
+        item.enhancedPrompt = rec.enhancedPrompt ?? rec.plan?.promptEnhance?.enhancedPrompt ?? null
+        item.enhanceWarnings = rec.plan?.promptEnhance?.warnings || []
+      }
+      return job
+    } finally {
+      item.phase = null
+    }
+  }
+
+  // Up-front check for "Approved overnight": every picked approved setup's files, LoRA stack, RefMods, prompt
+  // errors and — when any shot enhances at render time — whether the chosen prompt writer is answering.
+  async preflightApproved({ filmId, actId = null, includeShots = true, includeScenes = false, shotIds = null, sceneIds = null } = {}, { fileExists, loraKnown, briefOf = null, writerStatus = null, recommended = [] } = {}) {
+    const board = await this.approvedBoard(filmId, { actId, includeShots, includeScenes })
+    const wantedShots = shotIds?.length ? new Set(shotIds) : null
+    const wantedScenes = sceneIds?.length ? new Set(sceneIds) : null
+    const picked = board.items.filter((i) => i.queueable && (!wantedShots || wantedShots.has(i.shotId)) && (!wantedScenes || wantedScenes.has(i.sceneId)))
+    const needsWriter = picked.some((i) => i.workflowScope !== 'scene' && i.form?.enhance)
+    const writer = needsWriter && writerStatus ? await writerStatus().catch((e) => ({ ready: false, error: e.message })) : null
+    const items = []
+    for (const i of picked) {
+      if (i.workflowScope === 'scene') {
+        items.push({ key: i.key, shotId: i.shotId, title: i.title, ok: true, issues: [], warnings: [], policy: 'scene' })
+        continue
+      }
+      const brief = i.lookBrief || briefOf?.(i.form) || null
+      const findings = preflight(i.form, { fileExists, loraKnown, brief, recommended })
+      const char = i.form?.character && i.form.character !== 'none' ? brief?.cast?.lead : null
+      const lintErrs = blocking(lintPrompt(i.form?.prompt || '', { mode: i.form?.mode, seconds: i.form?.seconds, media: i.form?.media || [], character: char ? { name: char } : null, voiceLine: i.form?.voiceLine }))
+      const issues = lintErrs.map((f) => f.message)
+      const warnings = findings.filter((f) => f.level !== 'error').map((f) => f.text)
+      for (const f of findings.filter((f) => f.level === 'error')) issues.push(f.text)
+      if (writer && writer.ready === false) warnings.push(`Prompt enhancer is not ready (${writer.error || 'offline'}): this shot will render with its approved prompt unless the writer is started.`)
+      items.push({
+        key: i.key,
+        shotId: i.shotId,
+        title: i.title,
+        ok: issues.length === 0,
+        issues,
+        warnings,
+        policy: i.form?.enhance ? `enhance-${i.form.enhanceStrength === 'light' ? 'light' : 'full'}` : 'approved'
+      })
+    }
+    return {
+      filmId,
+      total: items.length,
+      ready: items.filter((i) => i.ok).length,
+      failed: items.filter((i) => !i.ok).length,
+      writer,
+      items
+    }
   }
 
   // The finish of the take the shot picked (storyboard) or take 1 (saved), as its own job, followed to the end.

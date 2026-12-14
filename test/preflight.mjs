@@ -71,5 +71,28 @@ ok('a beat asked to do everything at once is a warning', () => {
   assert.match(issues[0].text, /Beat 1 packs 5 directions into 2s/)
 })
 
+ok('brief-aware preflight flags total LoRA stack, turnaround sheets and mode mismatches', async () => {
+  const { buildShotLookBrief } = await import('../src/service/lookbrief.js')
+  const { RECOMMENDED } = await import('../src/service/recommended.js')
+  const form = {
+    ...GOOD,
+    mode: 'reference',
+    media: [{ kind: 'picture', file: '/pics/temple.jpg' }],
+    character: 'mara',
+    extraLoras: [
+      { name: 'natural_face_speech_h3_lora_v2_500.safetensors', strength: 0.7 },
+      { name: 'minimax_h3_five_view_512_s1500.safetensors', strength: 1 },
+      { name: 'style_a.safetensors', strength: 0.8 },
+      { name: 'style_b.safetensors', strength: 0.8 }
+    ]
+  }
+  const brief = buildShotLookBrief({ form, characters: [{ id: 'mara', name: 'Mara', lora: 'mara.safetensors', trigger: 'mara' }], recommended: RECOMMENDED })
+  const texts = preflight(form, { brief, recommended: RECOMMENDED }).map((i) => i.text).join(' ')
+  assert.match(texts, /5 LoRAs active in total/)
+  assert.match(texts, /character-sheet \(turnaround\)/)
+  assert.match(texts, /not reference mode/)
+  assert.match(texts, /Two style LoRAs/)
+})
+
 console.log(`\n${n - failed} of ${n} passed`)
 process.exit(failed ? 1 : 0)

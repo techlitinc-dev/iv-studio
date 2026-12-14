@@ -209,4 +209,46 @@ await ok('the previz rewrite asks the writer for camera-and-blocking words and r
   await assert.rejects(() => rewritePrevisPrompt({ prompt: '  ' }, { writer: { engine: 'local' }, call: async () => 'x' }), /nothing to rewrite/)
 })
 
+await ok('an uploaded previs keeps its flag and is named by its real <Video N> position', async () => {
+  const media = [{ kind: 'video', path: '/clips/acting_ref.mp4' }, { kind: 'video', path: '/clips/blender_export.mp4', previs: true }]
+  const req = requestOfForm({ ...FORM, media })
+  assert.equal(req.media[1].previs, true)
+  let seen = null
+  const out = await rewritePrevisPrompt({ prompt: '[Shot 1] Mara waits by the gate.', seconds: 5, mode: 'reference', previs: '/clips/blender_export.mp4', media }, {
+    writer: { engine: 'local' },
+    call: async ({ system, user }) => {
+      seen = { system, user }
+      return '[Shot 1] Mara waits by the gate. Camera and blocking follow <Video 2>, never its look.'
+    }
+  })
+  assert.match(seen.system, /<Video 2>/)
+  assert.doesNotMatch(seen.system, /attached to the shot as video reference <Video 1>/)
+  assert.match(out, /<Video 2>/)
+})
+
+await ok('approved snapshots keep picture roles, RefMod notes and the Look Brief, and role edits turn stale', () => {
+  const dir = tmp()
+  const form = {
+    ...FORM,
+    media: [{ kind: 'picture', path: '/refs/coat.png', role: 'wardrobe', roleHint: 'wardrobe reference' }],
+    refmods: [{ name: 'places/bus_stop', strength: 1, copies: 1, role: 'place', note: 'Shelter' }]
+  }
+  const store = new CreateSetups({
+    dataDir: dir,
+    briefOf: (clean) => ({ version: 2, mode: clean.mode, pictureRoles: clean.media.map((m) => m.role || 'auto') })
+  })
+  const entry = store.approve('f1', 's1', 'a', form)
+  assert.equal(entry.form.media[0].role, 'wardrobe')
+  assert.equal(entry.form.refmods[0].note, 'Shelter')
+  assert.deepEqual(entry.lookBrief.pictureRoles, ['wardrobe'])
+  assert.equal(store.gate('f1', 's1', 'a', form), 'approved')
+  const edited = { ...form, media: [{ ...form.media[0], role: 'face' }] }
+  assert.equal(store.gate('f1', 's1', 'a', edited), 'stale', 'changing a picture role requires re-approval')
+  const req = requestOfForm(entry.form, { lookBrief: entry.lookBrief })
+  assert.equal(req.media[0].role, 'wardrobe')
+  assert.equal(req.media[0].roleHint, 'wardrobe reference')
+  assert.deepEqual(req.lookBrief, entry.lookBrief)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 console.log(`\n${n} ok`)

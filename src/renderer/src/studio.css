@@ -23095,6 +23095,9 @@ h3.h-long {
 .ld-picked-side { display: grid; gap: 9px; align-content: start; }
 .ld-prov, .ld-prompt { margin: 0; }
 .ld-prompt { border-left: 2px solid var(--line); padding-left: 9px; max-height: 160px; overflow-y: auto; }
+.ld-look-dna { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 0; }
+.ld-swatches { display: inline-flex; gap: 3px; }
+.ld-swatch { width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--line); display: inline-block; }
 .ld-status { font: 10px/1 var(--mono); text-transform: uppercase; letter-spacing: 0.06em; padding: 3px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--dim); }
 .ld-status.ld-ready { color: #7dc98f; border-color: #2f5138; }
 .ld-status.ld-generating { color: #e8c776; border-color: #5a4d28; }
