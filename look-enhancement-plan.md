@@ -15,16 +15,28 @@ boilerplate.
   - **LookDev:** picture role chips, director's note, all-reference vision (>6 references via a contact sheet),
     structured Cinema + lookbook + stacked H3 Image LoRAs, Look DNA with palette swatches, prompt history and
     **Undo writer**, **3 variants**, shot/scene **Lock look**, batch brief service/IPC, and a text-only Hermes warning.
-  - **Create:** `previs` / `role` / `roleHint` preserved into requests and approvals, real `<Video N>` previs rewrite
-    with extracted frames, picture role chips and RefMod role/note fields, and an always-available multimodal
+  - **External projects in LookDev:** `+ New external project…` in LookDev's project picker creates standalone
+    image/video look-dev boards outside any film (`data/lookdev-external.json`). Drop an image as `<Picture 1>` or
+    attach a video and scrub to any frame (0–100%); renaming or changing the guide frame stales earlier generations.
+    Every board has the full Hermes refiner, role chips, variants, undo, Look DNA, and **Lock across items**, and
+    hands off to Create via **Use as first frame** or **Send as reference**.
+  - **Create → Video:** `previs` / `role` / `roleHint` preserved into requests and approvals, real `<Video N>` previs
+    rewrite with extracted frames, picture role chips and RefMod role/note fields, and an always-available multimodal
     **Enhance with …** diff (**Use this prompt / Dismiss**) across Text, Frames, Continue, and every References mix.
+  - **Create → Image (`src/service/imageenhance.js`):** **Enhance with Hermes** (or the chosen writer) on Generate
+    and Edit prompts across H3 Image, Flux.2/3 Klein, Krea 2, Qwen Image, Z-Image, ChatGPT Images, GPT Image, and
+    RunPod H3 — seeing attached pictures, preserving LoRA triggers, tidying negative prompts only for families that
+    use them, and showing a diff before applying.
   - **Approval & overnight queue:** approved setups snapshot the Shot Look Brief; brief edits turn setups `stale`;
     render-time enhancement enforces the invariant gate, falls back to the approved prompt on failure or timeout,
     and caches `enhancedPrompt` across resume and retry; Approved mode adds **Check approved shots** preflight,
     policy badges, `Briefing…` status, and an **As approved vs As rendered** diff.
-  - **Verification:** `npm run build` passes; `npm run test:all` passes **131/133** test files, including the new
-    `test/lookbrief.mjs` and expanded `lookdev`, `promptenhance`, `preflight`, `create-setups`, and `renderqueue`
-    suites (`credits` and `muse` fail identically on untouched `main`).
+  - **Installer:** `install.sh --recommended-loras` (`download-models.mjs --loras`) installs the pinned 8-LoRA H3
+    shelf; `--hermes-setup` runs `hermes setup` + `hermes model` with vision-model guidance.
+  - **Verification:** `npm run build` passes; all 668 preload IPC channels have main handlers; `npm run test:all`
+    passes **132/134** test files, including new `test/lookbrief.mjs` and `test/imageenhance.mjs` plus expanded
+    `lookdev`, `promptenhance`, `preflight`, `create-setups`, and `renderqueue` suites (`credits` and `muse` fail
+    identically on untouched `main`).
 - **Remaining future work (Phase 5 UI):** "From your shelf" LoRA stack suggestions, the multi-beat `H3Keyframes`
   handoff UI, and a Progress-view batch-brief button (`lookdev:briefBeats` service and IPC are already in place).
 

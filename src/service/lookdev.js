@@ -10,6 +10,7 @@
 // Every image keeps its prompt, seed, LoRAs and references.
 import fs from 'node:fs'
 import crypto from 'node:crypto'
+import os from 'node:os'
 import path from 'node:path'
 import { beatFingerprint, shotBeats } from './storyOperations.js'
 import { contactSheetOf, jpegOf, localChat, localWriterModel } from './prompter.js'
@@ -91,7 +92,157 @@ export class LookDev {
     this.harness = harness || { isHarness, harnessJson }
     this.loraLibrary = loraLibrary || (() => [])
     this.dataDir = dataDir
+    this.externalFile = dataDir ? path.join(dataDir, 'lookdev-external.json') : null
+    this._externalMem = { projects: [] }
     this.running = new Map() // filmId -> { beatId, cancel, currentImageId }
+  }
+
+  // ---------- external projects (standalone image/video look-dev outside any film) ----------
+  _readExternal() {
+    if (!this.externalFile) return this._externalMem
+    try {
+      const d = JSON.parse(fs.readFileSync(this.externalFile, 'utf8'))
+      return { projects: Array.isArray(d.projects) ? d.projects : [] }
+    } catch {
+      return { projects: [] }
+    }
+  }
+
+  _writeExternal(data) {
+    if (!this.externalFile) {
+      this._externalMem = data
+      return
+    }
+    fs.mkdirSync(path.dirname(this.externalFile), { recursive: true })
+    const tmp = `${this.externalFile}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2))
+    fs.renameSync(tmp, this.externalFile)
+  }
+
+  _isExternal(filmId) {
+    return String(filmId || '').startsWith('ext_')
+  }
+
+  _getFilm(filmId) {
+    if (!this._isExternal(filmId)) return this.films().get(filmId)
+    const p = this._readExternal().projects.find((x) => x.id === filmId)
+    if (!p) throw new Error('No such external project.')
+    return p
+  }
+
+  _patchFilm(filmId, fn) {
+    if (!this._isExternal(filmId)) return this.films().patch(filmId, fn)
+    const data = this._readExternal()
+    const p = data.projects.find((x) => x.id === filmId)
+    if (!p) throw new Error('No such external project.')
+    const out = fn(p)
+    p.updatedAt = now()
+    this._writeExternal(data)
+    return out
+  }
+
+  _fingerprintOf(film, row) {
+    if (!film.external) return beatFingerprint(row.shot, row.beat)
+    return beatFingerprint(
+      { action: row.beat.action, seconds: 0 },
+      { fromFrame: 0, toFrame: 0, action: row.beat.action, lighting: `${row.beat.source || ''}@${row.beat.sourceVideo?.at ?? ''}` }
+    )
+  }
+
+  listExternal() {
+    return this._readExternal().projects.map((p) => ({ id: p.id, name: p.name, count: (p.items || []).length, updatedAt: p.updatedAt || p.createdAt }))
+  }
+
+  createExternal(name) {
+    const data = this._readExternal()
+    const id = `ext_${crypto.randomUUID().slice(0, 8)}`
+    const project = {
+      id,
+      external: true,
+      name: String(name || '').trim() || 'External project',
+      aspect: '16:9',
+      look: { notes: '', lookbook: null },
+      items: [],
+      lookdev: { beats: {} },
+      createdAt: now(),
+      updatedAt: now()
+    }
+    data.projects.push(project)
+    this._writeExternal(data)
+    this.onChange(this.get(id))
+    return { id, project: this.get(id) }
+  }
+
+  updateExternal(filmId, patch = {}) {
+    return this._patchFilm(filmId, (p) => {
+      if (patch.name !== undefined) p.name = String(patch.name || '').trim() || p.name
+      if (patch.aspect && ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'].includes(patch.aspect)) p.aspect = patch.aspect
+      if (patch.lookNotes !== undefined) {
+        p.look ||= {}
+        p.look.notes = String(patch.lookNotes || '').trim()
+      }
+      return this.get(filmId)
+    })
+  }
+
+  removeExternal(filmId) {
+    const data = this._readExternal()
+    data.projects = data.projects.filter((p) => p.id !== filmId)
+    this._writeExternal(data)
+    this.onChange({})
+    return { removed: filmId }
+  }
+
+  addExternalItem(filmId, { title = '', file = null, at = 0.1 } = {}) {
+    const id = `item_${crypto.randomUUID().slice(0, 8)}`
+    this._patchFilm(filmId, (p) => {
+      p.items ||= []
+      const label = String(title || '').trim() || `Look ${p.items.length + 1}`
+      p.items.push({ id, title: label, sourceVideo: null, createdAt: now() })
+      p.lookdev ||= { beats: {} }
+      p.lookdev.beats[id] = { history: [], refs: [], loras: [] }
+    })
+    if (file) return this.setExternalGuide(filmId, id, { file, at })
+    this.onChange(this.get(filmId))
+    return this.get(filmId)
+  }
+
+  removeExternalItem(filmId, itemId) {
+    return this._patchFilm(filmId, (p) => {
+      p.items = (p.items || []).filter((x) => x.id !== itemId)
+      if (p.lookdev?.beats) delete p.lookdev.beats[itemId]
+      return this.get(filmId)
+    })
+  }
+
+  // Sets an external item's <Picture 1> from an image, or extracts a frame from a video at fraction `at` (0..1)
+  // so an external clip can be look-developed frame by frame. Changing the guide stales earlier generations.
+  async setExternalGuide(filmId, itemId, { file, at = 0.1 } = {}) {
+    if (!file || !exists(file)) throw new Error(`No file at ${file}.`)
+    const isVideo = /\.(mp4|mov|webm|mkv|m4v)$/i.test(file)
+    if (!isVideo) {
+      this._patchFilm(filmId, (p) => {
+        const item = (p.items || []).find((x) => x.id === itemId)
+        if (!item) throw new Error('No such look-dev item.')
+        item.sourceVideo = null
+      })
+      return this.setSource(filmId, itemId, file)
+    }
+    const frac = Math.max(0, Math.min(1, Number(at) || 0))
+    const root = this.dataDir || path.join(os.tmpdir(), 'iv-lookdev-external')
+    const dir = path.join(root, 'lookdev-external', filmId)
+    fs.mkdirSync(dir, { recursive: true })
+    const out = path.join(dir, `${itemId}-${Math.round(frac * 1000)}.jpg`)
+    if (!exists(out)) {
+      const data = await this.writer.jpegOf({ file, at: frac })
+      fs.writeFileSync(out, Buffer.from(data, 'base64'))
+    }
+    this._patchFilm(filmId, (p) => {
+      const item = (p.items || []).find((x) => x.id === itemId)
+      if (!item) throw new Error('No such look-dev item.')
+      item.sourceVideo = { file, at: frac }
+    })
+    return this.setSource(filmId, itemId, out)
   }
 
   // MiniMax H3 Image only: its checkpoints, readiness and limits, for the page's header.
@@ -108,7 +259,7 @@ export class LookDev {
 
   beatView(film, row) {
     const record = this.record(film, row.beat.id)
-    const fingerprint = beatFingerprint(row.shot, row.beat)
+    const fingerprint = this._fingerprintOf(film, row)
     const current = record && record.sourceFingerprint === fingerprint
     const history = (record?.history || []).map((item) => ({ ...item, exists: exists(item.file), current: item.sourceFingerprint === fingerprint }))
     const approvedItem = record?.approved != null ? history[record.approved] : null
@@ -118,11 +269,14 @@ export class LookDev {
       sceneId: row.scene.id,
       shotId: row.shot.id,
       beatId: row.beat.id,
+      external: !!film.external,
+      title: row.beat.action || '',
       from: row.beat.fromFrame / 24,
       to: row.beat.toFrame / 24,
       action: row.beat.action || row.shot.action || '',
       camera: typeof row.beat.camera === 'string' ? row.beat.camera : row.shot.camera || '',
       source: exists(record?.source) ? record.source : null,
+      sourceVideo: row.beat.sourceVideo || null,
       storyboardImage: storyboard?.file && exists(storyboard.file) ? storyboard.file : null,
       prompt: record?.prompt ?? lookdevPrompt(film, row.scene, row.shot, row.beat),
       customPrompt: record?.prompt != null,
@@ -136,6 +290,7 @@ export class LookDev {
       megapixels: record?.megapixels || 4,
       count: record?.count || 2,
       seed: record?.seed ?? null,
+      aspect: film.aspect || '16:9',
       status: running?.beatId === row.beat.id ? 'generating' : !record?.history?.length ? (record?.status === 'error' ? 'error' : 'empty') : current ? 'ready' : 'stale',
       stale: !!record?.history?.length && !current,
       history,
@@ -161,9 +316,21 @@ export class LookDev {
   }
 
   get(filmId) {
-    const film = this.films().get(filmId)
-    const rows = shotBeats(film)
+    const film = this._getFilm(filmId)
     const running = this.running.get(filmId) || null
+    if (film.external) {
+      const beats = (film.items || []).map((item) => this.beatView(film, this.rowOf(film, item.id)))
+      return {
+        filmId,
+        external: true,
+        name: film.name,
+        aspect: film.aspect || '16:9',
+        lookNotes: film.look?.notes || '',
+        running: running?.beatId || null,
+        acts: [{ id: 'external', title: film.name, scenes: [{ sceneId: 'external', heading: film.name, shots: [{ shotId: 'external', action: '', seconds: 0, video: 'draft', steps: [], beats }] }] }]
+      }
+    }
+    const rows = shotBeats(film)
     const acts = (film.acts || []).map((act) => ({
       id: act.id,
       title: act.title,
@@ -194,7 +361,7 @@ export class LookDev {
   }
 
   patchBeat(filmId, beatId, fn) {
-    return this.films().patch(filmId, (film) => {
+    return this._patchFilm(filmId, (film) => {
       film.lookdev ||= { beats: {} }
       const record = (film.lookdev.beats[beatId] ||= { history: [], refs: [], loras: [] })
       fn(record, film)
@@ -203,6 +370,16 @@ export class LookDev {
   }
 
   rowOf(film, beatId) {
+    if (film.external) {
+      const item = (film.items || []).find((x) => x.id === beatId)
+      if (!item) throw new Error('No such look-dev item.')
+      const rec = this.record(film, beatId)
+      return {
+        scene: { id: 'external', heading: item.title || film.name, location: '' },
+        shot: { id: 'external', action: item.title, camera: '', seconds: 0 },
+        beat: { id: item.id, fromFrame: 0, toFrame: 0, action: item.title, camera: '', source: rec?.source || null, sourceVideo: item.sourceVideo || null }
+      }
+    }
     const row = shotBeats(film).find((r) => r.beat.id === beatId)
     if (!row) throw new Error('No such beat.')
     return row
@@ -212,12 +389,24 @@ export class LookDev {
   setSource(filmId, beatId, file) {
     if (file && !exists(file)) throw new Error(`No picture at ${file}.`)
     return this.patchBeat(filmId, beatId, (record) => {
+      if (record.source !== (file || null)) record.sentAt = null
       record.source = file || null
     })
   }
 
   // The beat's Create → Image settings: prompt, LoRAs, size, count, seed.
   updateBeat(filmId, beatId, patch = {}) {
+    if (patch.title !== undefined && this._isExternal(filmId)) {
+      this._patchFilm(filmId, (p) => {
+        const item = (p.items || []).find((x) => x.id === beatId)
+        if (item) item.title = String(patch.title || '').trim() || item.title
+      })
+    }
+    if (patch.aspect !== undefined && this._isExternal(filmId)) {
+      this._patchFilm(filmId, (p) => {
+        if (['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'].includes(patch.aspect)) p.aspect = patch.aspect
+      })
+    }
     return this.patchBeat(filmId, beatId, (record) => {
       if (patch.prompt !== undefined) record.prompt = String(patch.prompt ?? '').trim() || null
       if (patch.loras !== undefined) record.loras = (patch.loras || []).filter((l) => l?.name).map((l) => ({ name: l.name, strength: Number(l.strength ?? 1) }))
@@ -307,7 +496,7 @@ export class LookDev {
   _saveRefined(filmId, beatId, out, beforePrompt, why) {
     let prompt = String(out?.prompt || '').trim()
     if (!prompt) throw new Error('The writer gave no prompt back. Try again.')
-    const record = this.record(this.films().get(filmId), beatId) || {}
+    const record = this.record(this._getFilm(filmId), beatId) || {}
     const stack = collectLoraStack({ extraLoras: record.loras || [], loraLibrary: this.loraLibrary() })
     prompt = applyTriggerLedger(prompt, buildTriggerLedger(stack)).prompt
     const lookDna = out.look_summary
@@ -336,7 +525,7 @@ export class LookDev {
   // (Hermes, Claude, ChatGPT) the agent itself sees the pictures as files; the local/OpenAI-compatible writer
   // sees them as images on the chat. The previous prompt is kept on promptHistory so Undo restores it.
   async refinePrompt(filmId, beatId, { engine = 'local', model, note = '', why = 'Hermes refine' } = {}) {
-    const film = this.films().get(filmId)
+    const film = this._getFilm(filmId)
     const row = this.rowOf(film, beatId)
     const view = this.beatView(film, row)
     if (!view.source) throw new Error('Upload the beat’s Blender frame first, so the writer has something to look at.')
@@ -379,7 +568,7 @@ export class LookDev {
   }
 
   async promptVariants(filmId, beatId, { engine = 'local', model, note = '' } = {}) {
-    const film = this.films().get(filmId)
+    const film = this._getFilm(filmId)
     const row = this.rowOf(film, beatId)
     const view = this.beatView(film, row)
     if (!view.source) throw new Error('Upload the beat’s Blender frame first.')
@@ -404,10 +593,12 @@ export class LookDev {
   // Copy an approved beat's Look DNA, Cinema setups, look LoRAs and shared references onto the other beats of its
   // shot (or scene), leaving each beat's own <Picture 1> and action untouched.
   lockLook(filmId, beatId, { scope = 'shot' } = {}) {
-    const film = this.films().get(filmId)
+    const film = this._getFilm(filmId)
     const src = this.rowOf(film, beatId)
     const from = this.record(film, beatId) || {}
-    const targets = shotBeats(film).filter((r) => r.beat.id !== beatId && (scope === 'scene' ? r.scene.id === src.scene.id : r.shot.id === src.shot.id))
+    const targets = film.external
+      ? (film.items || []).filter((x) => x.id !== beatId).map((x) => ({ beat: { id: x.id } }))
+      : shotBeats(film).filter((r) => r.beat.id !== beatId && (scope === 'scene' ? r.scene.id === src.scene.id : r.shot.id === src.shot.id))
     for (const t of targets) {
       this.patchBeat(filmId, t.beat.id, (rec) => {
         rec.cinema = (from.cinema || []).map((c) => ({ ...c }))
@@ -438,7 +629,7 @@ export class LookDev {
   // uploaded Blender frame. The file is copied into the data folder so a later storyboard regenerate can't
   // take a frame the look work already stands on.
   useStoryboardFrame(filmId, beatId) {
-    const film = this.films().get(filmId)
+    const film = this._getFilm(filmId)
     const file = film.storyboard?.images?.[beatId]?.file
     if (!file || !exists(file)) throw new Error('No storyboard frame for this beat yet — draw the storyboard first, or upload your Blender frame.')
     let source = file
@@ -457,7 +648,7 @@ export class LookDev {
     if (this.running.has(filmId)) throw new Error('A beat is already generating in this film.')
     const st = await this.status()
     if (!st.ready) throw new Error(`MiniMax H3 Image isn't ready: ${[...st.missing, st.editNote].filter(Boolean).join('; ')}.`)
-    const film = this.films().get(filmId)
+    const film = this._getFilm(filmId)
     const row = this.rowOf(film, beatId)
     const view = this.beatView(film, row)
     if (!view.source) throw new Error('Upload the beat’s Blender frame first.')
@@ -482,7 +673,7 @@ export class LookDev {
 
   async _run(filmId, beatId, { model, prompt, refs, view, run }) {
     try {
-      const film = this.films().get(filmId)
+      const film = this._getFilm(filmId)
       const created = await this.images().create({ mode: 'edit', model, prompt, aspect: film.aspect || '16:9', keepAspect: true, megapixels: view.megapixels, count: view.count, seed: view.seed, loras: view.loras, refs, name: `${film.name} ${beatId} look`, tag: `lookdev:${filmId}` })
       run.currentImageId = created.id
       let result = created
@@ -496,8 +687,8 @@ export class LookDev {
       }
       const files = (result.files || []).filter(exists)
       if (result.status !== 'success' || !files.length) throw new Error(result.error || 'The image model returned no picture.')
-      const row = this.rowOf(this.films().get(filmId), beatId)
-      const fingerprint = beatFingerprint(row.shot, row.beat)
+      const row = this.rowOf(this._getFilm(filmId), beatId)
+      const fingerprint = this._fingerprintOf(this._getFilm(filmId), row)
       const items = files.map((file) => ({ file, sha256: sha256(file), imageId: created.id, model: result.model || model, prompt, seed: result.seed ?? created.seed ?? null, megapixels: view.megapixels, loras: view.loras, refs: refs.slice(1), source: view.source, sourceFingerprint: fingerprint, createdAt: now() }))
       this.patchBeat(filmId, beatId, (record) => {
         record.history = [...(record.history || []), ...items].slice(-HISTORY_MAX)
@@ -523,7 +714,7 @@ export class LookDev {
       const item = record.history?.[index]
       if (!item || !exists(item.file)) throw new Error('Generate images before approving one.')
       const row = this.rowOf(film, beatId)
-      if (item.sourceFingerprint !== beatFingerprint(row.shot, row.beat)) throw new Error('This image is stale: the beat changed after it was made. Regenerate before approving.')
+      if (item.sourceFingerprint !== this._fingerprintOf(film, row)) throw new Error('This image is stale: the guide changed after it was made. Regenerate before approving.')
       record.approved = index
       record.sentAt = null
     })
@@ -538,21 +729,26 @@ export class LookDev {
   }
 
   // Send to video: the approved image becomes the shot's opening frame (the slot Create's frames mode and the
-  // Ref2VA references read), and the beat is marked sent for the step timeline.
+  // Ref2VA references read), and the beat is marked sent for the step timeline. External items return the file
+  // directly so Create can open it as a first frame or reference.
   useImage(filmId, beatId) {
     let used = null
-    this.films().patch(filmId, (film) => {
+    this._patchFilm(filmId, (film) => {
       const record = film.lookdev?.beats?.[beatId]
-      const row = shotBeats(film).find((r) => r.beat.id === beatId)
+      const row = this.rowOf(film, beatId)
       if (!record || !row) throw new Error('Generate and approve an image first.')
       const item = record.approved != null ? record.history?.[record.approved] : null
       if (!item || !exists(item.file)) throw new Error('Approve an image first.')
-      if (item.sourceFingerprint !== beatFingerprint(row.shot, row.beat)) throw new Error('This image is stale: the beat changed after it was made. Regenerate before sending it to video.')
+      if (item.sourceFingerprint !== this._fingerprintOf(film, row)) throw new Error('This image is stale: the guide changed after it was made. Regenerate before sending it to video.')
+      record.sentAt = now()
+      if (film.external) {
+        used = { file: item.file, external: true, itemId: beatId }
+        return
+      }
       const { sh } = this.films().find(film, row.shot.id)
       if (sh.sketch && sh.sketch !== item.file) sh.sketchSet = sh.sketch
       sh.sketch = item.file
       sh.sketchStale = false
-      record.sentAt = now()
       used = { shotId: sh.id, file: item.file }
     })
     this.onChange(this.get(filmId))

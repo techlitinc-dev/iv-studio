@@ -60,6 +60,7 @@ import { RenderQueue, estimate as queueEstimate } from '../service/renderqueue'
 import { SavedShots } from '../service/savedshots'
 import { enhanceVideoPrompt } from '../service/promptenhance'
 import { buildShotLookBrief } from '../service/lookbrief'
+import { enhanceImagePrompt } from '../service/imageenhance'
 import { rewritePrevisPrompt } from '../service/previzrewrite'
 import { DEFAULT_TRACKS } from '../service/timeline'
 import { SCENE_KINDS, SIZZLE_FORMATS, Sizzles } from '../service/sizzle'
@@ -1123,6 +1124,23 @@ app.whenReady().then(() => {
   // ---------- Create -> Image: pictures from the person's own image models ----------
   images = new Images({ studio, dataDir: DATA, imageKey: () => unseal(readSettings(BASE).imageApiKey), imageUrl: () => readSettings(BASE).imageApiUrl, imageModel: () => readSettings(BASE).imageApiModel || 'gpt-image-1-mini' })
   handle('images:status', async () => ({ ...(await images.status()), runpod: { setup: !!(readSettings(BASE).runpodKey && readSettings(BASE).runpod?.modelsAt) } }))
+  handle('images:enhancePrompt', async (req) => {
+    const st = await images.status().catch(() => null)
+    const fam = (st?.families || []).find((f) => f.id === req.family) || (req.family === 'runpod-h3' ? { id: 'runpod-h3', label: 'MiniMax H3 Image (RunPod)', tips: null, noNegative: true } : null)
+    const refs = (req.refs || []).filter(Boolean)
+    const frames = []
+    for (const [i, file] of refs.slice(0, 8).entries()) {
+      try { frames.push({ name: `reference-${i + 1}.jpg`, data: await jpegOf({ file }), label: i === 0 && req.mode === 'edit' ? '<Picture 1> (the picture to edit)' : `<Picture ${i + 1}> (reference)` }) } catch {}
+    }
+    return enhanceImagePrompt({
+      ...req,
+      familyLabel: fam?.label || req.family,
+      tips: fam?.tips || null,
+      noNegative: fam?.noNegative ?? true,
+      images: frames,
+      loraLibrary: civitai?.library?.() || null
+    }, { writer: writerOf(readSettings(BASE)), gpuBusy: () => studio.gpuBusy?.() })
+  })
   handle('images:create', async (opts) => {
     await voices.release()
     return images.create(opts)
@@ -1893,6 +1911,13 @@ app.whenReady().then(() => {
   handle('lookdev:variants', (filmId, beatId, opts) => lookdev.promptVariants(filmId, beatId, { ...(opts || {}), ...writerOf(readSettings(BASE)) }))
   handle('lookdev:lockLook', (filmId, beatId, opts) => lookdev.lockLook(filmId, beatId, opts))
   handle('lookdev:briefBeats', (filmId, beatIds, opts) => lookdev.briefBeats(filmId, beatIds, { ...(opts || {}), ...writerOf(readSettings(BASE)) }))
+  handle('lookdev:listExternal', () => lookdev.listExternal())
+  handle('lookdev:createExternal', (name) => lookdev.createExternal(name))
+  handle('lookdev:updateExternal', (filmId, patch) => lookdev.updateExternal(filmId, patch))
+  handle('lookdev:removeExternal', (filmId) => lookdev.removeExternal(filmId))
+  handle('lookdev:addExternalItem', (filmId, opts) => lookdev.addExternalItem(filmId, opts))
+  handle('lookdev:removeExternalItem', (filmId, itemId) => lookdev.removeExternalItem(filmId, itemId))
+  handle('lookdev:setExternalGuide', (filmId, itemId, opts) => lookdev.setExternalGuide(filmId, itemId, opts))
   handle('lookdev:useStoryboardFrame', (filmId, beatId) => lookdev.useStoryboardFrame(filmId, beatId))
   handle('lookdev:addRef', (filmId, beatId, file) => lookdev.addRef(filmId, beatId, file))
   handle('lookdev:removeRef', (filmId, beatId, file) => lookdev.removeRef(filmId, beatId, file))
@@ -4497,6 +4522,7 @@ app.whenReady().then(() => {
     const filters = {
       picture: [{ name: 'Pictures', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
       video: [{ name: 'Videos', extensions: ['mp4', 'mov', 'webm', 'mkv'] }],
+      guide: [{ name: 'Pictures and videos', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'mp4', 'mov', 'webm', 'mkv', 'm4v'] }],
       audio: [{ name: 'Audio', extensions: ['wav', 'mp3', 'flac', 'm4a', 'ogg'] }],
       // the chat's paperclip: anything it can pass on (agentchat.js attachmentOf)
       chat: [{ name: 'Pictures, videos, sound and scripts', extensions: ATTACH_EXTENSIONS }],
